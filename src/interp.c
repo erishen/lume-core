@@ -1593,6 +1593,7 @@ void bridge_seed_builtins(VM *vm) {
         {"json", b_json},
         {"stringify", b_stringify},
         {"now", b_now},
+        {"hex_decode", b_hex_decode},
         {"env", b_env},
         {"argv", b_argv},
         {"files", b_files},

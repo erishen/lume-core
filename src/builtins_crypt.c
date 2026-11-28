@@ -475,3 +475,42 @@ static void native_const_time_eq(VM *vm, int argc, Value *args, Value *out) {
 Value b_const_time_eq(VM *vm, int argc, Value *args) {
     return vm_native(vm, argc, args, native_const_time_eq);
 }
+
+/* ---- hex_decode(s) -> 原始字节串（2026-11-28，SigV4 支撑）----
+ * 把 hex 字符串解码为二进制安全字符串（可含 NUL，供 hmac_sha256 链式 key）。
+ * 用途：AWS Signature V4 的派生密钥链需要「上一轮 HMAC 的原始字节」作下一轮
+ * key——hmac_sha256 只返回 hex，需此内建还原原始字节。长度必须为偶数，
+ * 非法 hex 一律 vm_set_error。复用 ed25519_unhex（长度精确校验）。 */
+static void native_hex_decode(VM *vm, int argc, Value *args, Value *out) {
+    if (argc != 1) {
+        vm_set_error(vm, "hex_decode(): expects 1 argument (hex string)");
+        return;
+    }
+    const char *s;
+    if (!arg_string(vm, args[0], &s)) return;
+    size_t n = obj_string_len(AS_OBJ(args[0]));
+    if (n % 2 != 0) {
+        vm_set_error(vm, "hex_decode(): odd-length hex string");
+        *out = val_null();
+        return;
+    }
+    size_t bytes = n / 2;
+    uint8_t *buf = malloc(bytes ? bytes : 1);
+    if (!buf) {
+        vm_set_error(vm, "hex_decode(): out of memory");
+        *out = val_null();
+        return;
+    }
+    if (ed25519_unhex(s, buf, bytes) != 0) {
+        free(buf);
+        vm_set_error(vm, "hex_decode(): invalid hex string");
+        *out = val_null();
+        return;
+    }
+    *out = make_string(vm, (const char *)buf, bytes);
+    free(buf);
+}
+
+Value b_hex_decode(VM *vm, int argc, Value *args) {
+    return vm_native(vm, argc, args, native_hex_decode);
+}
