@@ -450,6 +450,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     /* math builtins (2026-09-28, builtins_math.c) */
     "abs", "sqrt", "exp", "log", "ln", "pow", "floor", "ceil", "round",
     "min", "max", "pi", "e",
+    "hex_decode", /* hex → 原始字节串（2026-11-28，SigV4 派生密钥链支撑） */
     /* 整数除法/求模 (语言演进提案 P0-2, 2026-11-01) */
     "div", "mod",
     /* 整数位运算 (语言演进提案 P1-5, 2026-11-01) */
@@ -556,6 +557,7 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"matmul",2,2},
     {"sql_tx_begin",1,1}, {"sql_tx_exec",2,3}, {"sql_tx_commit",1,1}, {"sql_tx_rollback",1,1},
     {"normcdf",1,1}, {"norminv",1,1}, {"erf",1,1}, {"gamma",1,1}, {"lgamma",1,1},
+    {"hex_decode",1,1},
     {"seed",1,1}, {"rand",0,0}, {"rand_range",2,2}, {"rand_int",2,2}, {"rand_normal",2,2},
     {"rand_bool",1,1}, {"rand_exponential",1,1}, {"rand_poisson",1,1}, {"shuffle",1,1},
     {"rand_cauchy",2,2}, {"rand_gamma",2,2}, {"rand_beta",2,2}, {"rand_chisq",1,1}, {"rand_student_t",1,1},
