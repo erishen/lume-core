@@ -2,6 +2,10 @@
  * Textually included by llvm_codegen.c (single translation unit).
  * Do not compile this file on its own. */
 
+static int llvm_fill_defaults(CG *g, Sig *s, int argc, LLVMValueRef **avs,
+                              LLVMTypeRef **ats, const char *name, size_t line);
+
+
 /* `fn(<object>, <args...>)`: the object is always the opaque i8* the runtime
  * hands back, the remaining arguments are spelled by the caller so that a
  * map's key (i8*) and value (i64/double/i8*) can differ, and the result is
@@ -176,17 +180,27 @@ static LLVMValueRef cg_clo_invoke_sig(CG *g, Type *sig, LLVMValueRef clo,
 static Val cg_clo_call(CG *g, Node *n, Node *lambda)
 {
     AT(g);
-    if (n->as.call.argc != lambda->as.funclit.arity)
-        ERRV(g, "line %zu: this closure expects %d argument(s), got %d",
-             n->line, lambda->as.funclit.arity, n->as.call.argc);
+    if (n->as.call.argc < lambda->as.funclit.required ||
+        n->as.call.argc > lambda->as.funclit.arity) {
+        if (lambda->as.funclit.required == lambda->as.funclit.arity)
+            ERRV(g, "line %zu: this closure expects %d argument(s), got %d",
+                 n->line, lambda->as.funclit.arity, n->as.call.argc);
+        else
+            ERRV(g, "line %zu: this closure expects %d to %d argument(s), got %d",
+                 n->line, lambda->as.funclit.required, lambda->as.funclit.arity,
+                 n->as.call.argc);
+    }
 
     Val clo = cg_expr(g, n->as.call.callee);
     if (!clo.v) ERRV(g, "line %zu: cannot evaluate the closure", n->line);
 
     LLVMValueRef *avs = NULL;
+    LLVMTypeRef *cats = NULL;
     if (n->as.call.argc > 0) {
         avs = (LLVMValueRef *)xmalloc(
             sizeof(LLVMValueRef) * (size_t)n->as.call.argc);
+        cats = (LLVMTypeRef *)xmalloc(
+            sizeof(LLVMTypeRef) * (size_t)n->as.call.argc);
         for (int i = 0; i < n->as.call.argc; i++) {
             /* Same expect pinning as a named call: the checker threads the
              * parameter type into the argument (ck_expr(arg, param)), so a
@@ -205,14 +219,34 @@ static Val cg_clo_call(CG *g, Node *n, Node *lambda)
             Type *pt = lambda->as.funclit.param_types
                 ? lambda->as.funclit.param_types[i] : NULL;
             if (pt) a = coerce(g, pt, a, n->line);
-            if (!a.v) { free(avs); ERRV(g, "line %zu: bad argument %d for the "
+            if (!a.v) { free(avs); free(cats); ERRV(g, "line %zu: bad argument %d for the "
                                         "closure", n->line, i + 1); }
             avs[i] = a.v;
+            cats[i] = ptr_of(g, a.ty);
         }
     }
 
-    LLVMValueRef r = cg_clo_invoke(g, lambda, clo.v, avs, n->as.call.argc);
-    free(avs);
+    /* Defaults: fill the omitted trailing params via a Sig-shaped view. */
+    Sig ls;
+    memset(&ls, 0, sizeof ls);
+    ls.ret = lambda->as.funclit.ret;
+    ls.params = lambda->as.funclit.param_types;
+    ls.pnames = lambda->as.funclit.names;
+    ls.arity = lambda->as.funclit.arity;
+    ls.required = lambda->as.funclit.required;
+    ls.defaults = lambda->as.funclit.defaults;
+    ls.name = "(anonymous)";
+    int total_args = n->as.call.argc;
+    if (n->as.call.argc < lambda->as.funclit.arity) {
+        if (!cats) cats = (LLVMTypeRef *)xmalloc(
+            sizeof(LLVMTypeRef) * (size_t)n->as.call.argc);
+        total_args = llvm_fill_defaults(g, &ls, n->as.call.argc, &avs, &cats,
+                                        "(anonymous)", n->line);
+        if (total_args < 0) { free(avs); free(cats); return (Val){ NULL, NULL }; }
+    }
+
+    LLVMValueRef r = cg_clo_invoke(g, lambda, clo.v, avs, total_args);
+    free(avs); free(cats);
     if (!r) ERRV(g, "line %zu: cannot call through this closure", n->line);
     Type *ret = lambda->as.funclit.ret;
     /* A closure whose body yields no value is null when its result is used
@@ -3070,6 +3104,68 @@ static int struct_is_addr(LLVMValueRef v)
     return v && LLVMTypeOf(v) && LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMPointerTypeKind;
 }
 
+/* Evaluate the default expressions for the params a call omitted, mirroring
+ * cg_fill_defaults in codegen_call.c but against the LLVM C API: the callee's
+ * earlier params are bound into alloca'd slots under their parameter names so
+ * a default expression can read them (`h(a, b = a * 2)` binds `a`). Grows
+ * `avs`/`ats` to the total (arity) count and returns it, or -1 with g->err set. */
+static int llvm_fill_defaults(CG *g, Sig *s, int argc, LLVMValueRef **avs,
+                              LLVMTypeRef **ats, const char *name, size_t line)
+{
+    if (argc >= s->arity || !s->defaults) return argc;
+    int saved = g->locals.n;
+    int total = argc;
+#define LDF_FAIL(fmt, ...) do { if ((g)->err[0] == '\0') \
+                                   snprintf((g)->err, sizeof (g)->err, fmt, \
+                                            ##__VA_ARGS__); \
+                                g->locals.n = saved; return -1; } while (0)
+
+    /* Bind the real arguments under the callee's parameter names. */
+    for (int k = 0; k < argc; k++) {
+        Type *kt = s->params ? s->params[k] : NULL;
+        if (kt && kt->kind == TY_STRUCT && kt->name) {
+            /* Named struct: the arg is already the aggregate address, which
+             * cg_var returns directly — bind it as the slot. */
+            asg_push(&g->locals, s->pnames[k], kt, (*avs)[k], 0);
+        } else {
+            LLVMValueRef slot = LLVMBuildAlloca(g->ab, ty_of(g, kt), "dp");
+            LLVMBuildStore(g->ab, (*avs)[k], slot);
+            asg_push(&g->locals, s->pnames[k], kt, slot, 0);
+        }
+    }
+
+    for (int i = argc; i < s->arity; i++) {
+        if (!s->defaults[i])
+            LDF_FAIL("line %zu: '%s' missing argument '%s'", line, name,
+                     s->pnames && s->pnames[i] ? s->pnames[i] : "?");
+        Type *prev = g->expect;
+        g->expect = s->params ? s->params[i] : NULL;
+        Val dv = cg_expr(g, s->defaults[i]);
+        g->expect = prev;
+        if (s->params[i] && dv.v) dv = coerce(g, s->params[i], dv, line);
+        if (!dv.v) LDF_FAIL("line %zu: cannot evaluate the default for '%s'", line, name);
+        Type *dt = s->params ? s->params[i] : dv.ty;
+        if (!dt) LDF_FAIL("line %zu: bad default type for '%s'", line, name);
+        /* Grow the argument vectors by one. */
+        *avs = (LLVMValueRef *)xrealloc(*avs, (size_t)(total + 1) * sizeof **avs);
+        *ats = (LLVMTypeRef *)xrealloc(*ats, (size_t)(total + 1) * sizeof **ats);
+        (*avs)[total] = dv.v;
+        (*ats)[total] = ptr_of(g, dt);
+        total++;
+        /* Bind this param too: a later default may reference it. */
+        if (dt->kind == TY_STRUCT && dt->name) {
+            asg_push(&g->locals, s->pnames[i], dt, dv.v, 0);
+        } else {
+            LLVMValueRef slot = LLVMBuildAlloca(g->ab, ty_of(g, dt), "dp");
+            LLVMBuildStore(g->ab, dv.v, slot);
+            asg_push(&g->locals, s->pnames[i], dt, slot, 0);
+        }
+    }
+    g->locals.n = saved;
+    return total;
+#undef LDF_FAIL
+}
+
 static Val cg_call(CG *g, Node *n)
 {
     AT(g);
@@ -3241,9 +3337,14 @@ static Val cg_call(CG *g, Node *n)
      * codegen_call.c). Entry functions keep their source name (cname NULL). */
     if (s->node && s->node->as.func.cname)
         name = s->node->as.func.cname;
-    if (n->as.call.argc != s->arity)
-        ERRV(g, "line %zu: '%s' expects %d argument(s), got %d",
-            n->line, name, s->arity, n->as.call.argc);
+    if (n->as.call.argc < s->required || n->as.call.argc > s->arity) {
+        if (s->required == s->arity)
+            ERRV(g, "line %zu: '%s' expects %d argument(s), got %d",
+                 n->line, name, s->arity, n->as.call.argc);
+        else
+            ERRV(g, "line %zu: '%s' expects %d to %d argument(s), got %d",
+                 n->line, name, s->required, s->arity, n->as.call.argc);
+    }
 
     LLVMTypeRef rty = ty_of(g, s->ret);
     /* Named struct returns need their aggregate defined; anonymous ones are
@@ -3311,6 +3412,15 @@ static Val cg_call(CG *g, Node *n)
         if (!ats[i]) ERRV(g, "line %zu: bad argument type for '%s'", n->line, name);
     }
 
+    /* Defaults: fill the omitted trailing params so the fixed-arity callee
+     * gets every argument. On error g->err already holds the message. */
+    int total_args = llvm_fill_defaults(g, s, n->as.call.argc, &avs, &ats,
+                                        name, n->line);
+    if (total_args < 0) {
+        free(ats); free(avs);
+        return (Val){ NULL, NULL };
+    }
+
     char fname[160];
     if (snprintf(fname, sizeof fname, "L_%s", name) >= (int)sizeof fname)
         ERRV(g, "line %zu: function name too long for symbol: '%s'", n->line, name);
@@ -3341,7 +3451,7 @@ static Val cg_call(CG *g, Node *n)
      * segfaults on it), so an empty string is the only safe spelling — see the
      * L_top call in llvm_codegen_module. */
     LLVMValueRef res = LLVMBuildCall2(g->ab, ft, fcallee, avs,
-                                      (unsigned)argc, s->ret ? "c" : "");
+                                      (unsigned)total_args, s->ret ? "c" : "");
     free(ats); free(avs);
     if (!res) ERRV(g, "line %zu: failed to emit the call to '%s'", n->line, name);
     /* Only the captured call survives past cg_function: it is the value the

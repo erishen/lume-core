@@ -282,11 +282,13 @@ Value make_map(VM *vm) { return val_obj(gc_alloc(vm, OBJ_MAP, sizeof(KVPair))); 
 Value make_list(VM *vm) { return val_obj(gc_alloc(vm, OBJ_LIST, sizeof(ObjList))); }
 
 Value make_func(VM *vm, const char *name, char **params, int arity,
-                void *body, Env *closure) {
+                int required, void **defaults, void *body, Env *closure) {
     Obj *o = gc_alloc(vm, OBJ_FUNC, sizeof(ObjFunc));
     o->as.fn.name = gc_cstr(vm, name);
     o->as.fn.params = params;
     o->as.fn.arity = arity;
+    o->as.fn.required = required;
+    o->as.fn.defaults = defaults;
     o->as.fn.body = body;
     o->as.fn.closure = closure;
     return val_obj(o);

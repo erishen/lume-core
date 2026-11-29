@@ -250,12 +250,15 @@ static Node *parse_block_impl(Parser *p) {
 /* func ( a, b ) — params consumed, names + types + arity returned.
  * A param type (nullable Type*) is NULL when unannotated. */
 bool parse_params(Parser *p, char ***names_out, Type ***types_out,
-                         int *arity_out) {
+                         Node ***defaults_out, int *arity_out, int *required_out) {
     char **names = NULL;
     Type **types = NULL;
+    Node **defaults = NULL;
     int arity = 0;
+    int required = 0;
     if (!expect(p, TOK_LPAREN)) return false;
     if (!check(p, TOK_RPAREN)) {
+        bool seen_default = false;
         do {
             if (!check(p, TOK_IDENT)) {
                 /* Reached by the comma continuation with arity ≥ 1 live
@@ -271,8 +274,11 @@ bool parse_params(Parser *p, char ***names_out, Type ***types_out,
                                sizeof(char *) * ((size_t)arity + 1));
             types = arena_grow(types, sizeof(Type *) * (size_t)arity,
                                sizeof(Type *) * ((size_t)arity + 1));
+            defaults = arena_grow(defaults, sizeof(Node *) * (size_t)arity,
+                                  sizeof(Node *) * ((size_t)arity + 1));
             names[arity] = ident_name(p, pt);
             types[arity] = NULL;
+            defaults[arity] = NULL;
             if (match(p, TOK_COLON)) {
                 types[arity] = parse_type(p);
                 if (!types[arity]) {
@@ -280,6 +286,23 @@ bool parse_params(Parser *p, char ***names_out, Type ***types_out,
                      * the param whose annotation failed). */
                     return false;
                 }
+            }
+            /* `= expr` — optional default. Once a default appears every
+             * later param must default too (trailing defaults), so the
+             * required count is the index of the first default. */
+            if (match(p, TOK_EQ)) {
+                Node *d = parse_expression(p);
+                if (!d) return false;
+                defaults[arity] = d;
+                seen_default = true;
+            } else {
+                if (seen_default) {
+                    perror_at(p, pt.line,
+                              "parameter without a default follows a default parameter",
+                              NULL);
+                    return false;
+                }
+                required++;
             }
             arity++;
         } while (match(p, TOK_COMMA));
@@ -292,7 +315,9 @@ bool parse_params(Parser *p, char ***names_out, Type ***types_out,
     }
     *names_out = names;
     *types_out = types;
+    *defaults_out = defaults;
     *arity_out = arity;
+    *required_out = required;
     return true;
 }
 
@@ -310,7 +335,8 @@ Node *parse_func_literal(Parser *p, size_t kw_line) {
     /* TOK_FUNC already consumed. */
     Node *n = nalloc(N_FUNC_LIT, kw_line);
     if (!parse_params(p, &n->as.funclit.names, &n->as.funclit.param_types,
-                      &n->as.funclit.arity)) return NULL;
+                      &n->as.funclit.defaults,
+                      &n->as.funclit.arity, &n->as.funclit.required)) return NULL;
     n->as.funclit.ret = parse_optional_ret(p);
     if (peek(p).type == TOK_EOF && !n->as.funclit.ret) {
         perror_at(p, kw_line, "expected function body or return type", NULL);

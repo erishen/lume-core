@@ -91,6 +91,8 @@ static const Bi BUILTINS[] = {
 static const Bi *builtin_find(const char *name);
 static Val cg_builtin(CG *g, Node *n);
 Val cg_call(CG *g, Node *n);
+static int cg_fill_defaults(CG *g, Sig *s, int argc, Val **args,
+                            const char ***ats, const char *name, size_t line);
 
 static void clo_fn_type(Node *lambda, char *buf, size_t n)
 {
@@ -342,9 +344,16 @@ static Val cg_annotated_fn_call(CG *g, Node *n, Type *sig)
 
 static Val cg_clo_call(CG *g, Node *n, Node *lambda)
 {
-    if (n->as.call.argc != lambda->as.funclit.arity)
-        ERRV(g, "line %zu: this closure expects %d argument(s), got %d",
-             n->line, lambda->as.funclit.arity, n->as.call.argc);
+    if (n->as.call.argc < lambda->as.funclit.required ||
+        n->as.call.argc > lambda->as.funclit.arity) {
+        if (lambda->as.funclit.required == lambda->as.funclit.arity)
+            ERRV(g, "line %zu: this closure expects %d argument(s), got %d",
+                 n->line, lambda->as.funclit.arity, n->as.call.argc);
+        else
+            ERRV(g, "line %zu: this closure expects %d to %d argument(s), got %d",
+                 n->line, lambda->as.funclit.required, lambda->as.funclit.arity,
+                 n->as.call.argc);
+    }
 
     Val clo = cg_expr(g, n->as.call.callee);
     if (!clo.v) ERRV(g, "line %zu: cannot evaluate the closure", n->line);
@@ -390,10 +399,39 @@ static Val cg_clo_call(CG *g, Node *n, Node *lambda)
         }
     }
 
-    char *res = cg_clo_invoke(g, lambda, clo.v, args, n->as.call.argc);
+    /* Defaults: a closure call may omit trailing params too; fill them from
+     * the lambda's default expressions (the same machinery as a named call,
+     * via a Sig-shaped view of the lambda). */
+    Sig ls;
+    memset(&ls, 0, sizeof ls);
+    ls.ret = lambda->as.funclit.ret;
+    ls.params = lambda->as.funclit.param_types;
+    ls.pnames = lambda->as.funclit.names;
+    ls.arity = lambda->as.funclit.arity;
+    ls.required = lambda->as.funclit.required;
+    ls.defaults = lambda->as.funclit.defaults;
+    ls.name = "(anonymous)";
+    const char **cats = NULL;
+    int total_args = n->as.call.argc;
+    if (n->as.call.argc < lambda->as.funclit.arity) {
+        /* Rebuild the arg-type vector the named path keeps alongside args. */
+        cats = (const char **)xmalloc((size_t)n->as.call.argc * sizeof *cats);
+        for (int i = 0; i < n->as.call.argc; i++)
+            cats[i] = llvm_ptr_type_of(args[i].ty);
+        total_args = cg_fill_defaults(g, &ls, n->as.call.argc, &args, &cats,
+                                      "(anonymous)", n->line);
+        if (total_args < 0) {
+            for (int i = 0; i < n->as.call.argc; i++) free(args[i].v);
+            free(args); free((void *)cats); free(clo.v);
+            return (Val){ NULL, NULL, 0 };
+        }
+    }
+
+    char *res = cg_clo_invoke(g, lambda, clo.v, args, total_args);
     free(clo.v);
-    for (int i = 0; i < n->as.call.argc; i++) free(args[i].v);
+    for (int i = 0; i < total_args; i++) free(args[i].v);
     free(args);
+    free((void *)cats);
     if (!res) ERRV(g, "line %zu: cannot call through this closure", n->line);
 
     Type *ret = lambda->as.funclit.ret;
@@ -3645,6 +3683,82 @@ static Val cg_builtin(CG *g, Node *n)
     return (Val){ NULL, NULL, 0 };
 }
 
+/* Evaluate the default expressions for the params a call omitted. The callee's
+ * earlier params exist at the call site only as the already-evaluated argument
+ * values, so each is bound into a temp slot under its parameter name for a
+ * default expression to read (`h(a, b = a * 2)` binds `a` to the first
+ * argument). Grows `args`/`ats` to hold the total (arity) values and returns
+ * the total count, which the caller emits as the call's argument list. The
+ * temp bindings are popped on return. */
+static int cg_fill_defaults(CG *g, Sig *s, int argc, Val **args,
+                            const char ***ats, const char *name, size_t line)
+{
+    if (argc >= s->arity || !s->defaults) return argc;
+    int saved = g->locals.n;
+    int total = argc;
+#define DF_FAIL(fmt, ...) do { ERR_SET(g, fmt, ##__VA_ARGS__); \
+                               g->locals.n = saved; return -1; } while (0)
+
+    /* Bind the real arguments under the callee's parameter names. */
+    for (int k = 0; k < argc; k++) {
+        const char *vty = (*ats)[k];
+        if (!vty || !(*args)[k].v)
+            DF_FAIL("line %zu: bad argument for '%s'", line, name);
+        if ((*args)[k].ty && (*args)[k].ty->kind == TY_STRUCT &&
+            (*args)[k].ty->name) {
+            /* Named struct: the slot IS the aggregate address (cg_var returns
+             * it directly), so bind the pointer value as the slot. */
+            char slot[64];
+            snprintf(slot, sizeof slot, "%s", (*args)[k].v);
+            asg_push(&g->locals, s->pnames[k], s->params[k], slot, 0);
+        } else {
+            char slot[64];
+            snprintf(slot, sizeof slot, "%%dp%d", g->tid++);
+            EMIT(g, "  %s = alloca %s\n", slot, vty);
+            EMIT(g, "  store %s %s, %s* %s\n", vty, (*args)[k].v, vty, slot);
+            asg_push(&g->locals, s->pnames[k], s->params[k], slot, 0);
+        }
+    }
+
+    for (int i = argc; i < s->arity; i++) {
+        if (!s->defaults[i])
+            DF_FAIL("line %zu: '%s' missing argument '%s'", line, name,
+                    s->pnames && s->pnames[i] ? s->pnames[i] : "?");
+        Type *prev = g->expect;
+        g->expect = s->params ? s->params[i] : NULL;
+        Val dv = cg_expr(g, s->defaults[i]);
+        g->expect = prev;
+        if (s->params[i] && dv.v) dv = coerce(g, s->params[i], dv, line);
+        if (!dv.v)
+            DF_FAIL("line %zu: cannot evaluate the default for '%s'", line, name);
+        if (dv.ty && dv.ty->kind == TY_STRUCT) struct_addr(g, &dv);
+        const char *dvty = llvm_ptr_type_of(dv.ty);
+        if (!dvty) { free(dv.v);
+                     DF_FAIL("line %zu: bad default type for '%s'", line, name); }
+        /* Grow the argument vectors by one. */
+        *args = (Val *)xrealloc(*args, (size_t)(total + 1) * sizeof **args);
+        *ats  = (const char **)xrealloc(*ats, (size_t)(total + 1) * sizeof **ats);
+        (*args)[total] = dv;
+        (*ats)[total]  = dvty;
+        total++;
+        /* Bind this param too: a later default may reference it. */
+        if (dv.ty && dv.ty->kind == TY_STRUCT && dv.ty->name) {
+            char slot[64];
+            snprintf(slot, sizeof slot, "%s", dv.v);
+            asg_push(&g->locals, s->pnames[i], s->params[i], slot, 0);
+        } else {
+            char slot[64];
+            snprintf(slot, sizeof slot, "%%dp%d", g->tid++);
+            EMIT(g, "  %s = alloca %s\n", slot, dvty);
+            EMIT(g, "  store %s %s, %s* %s\n", dvty, dv.v, dvty, slot);
+            asg_push(&g->locals, s->pnames[i], s->params[i], slot, 0);
+        }
+    }
+    g->locals.n = saved;
+    return total;
+#undef DF_FAIL
+}
+
 Val cg_call(CG *g, Node *n)
 {
     /* print() is the one builtin we lower directly to printf */
@@ -3796,9 +3910,14 @@ Val cg_call(CG *g, Node *n)
      * "__lume_" cname through lf_rename_calls and re-resolve to themselves. */
     if (s->node && s->node->as.func.cname)
         name = s->node->as.func.cname;
-    if (n->as.call.argc != s->arity)
-        ERRV(g, "line %zu: '%s' expects %d argument(s), got %d",
-            n->line, name, s->arity, n->as.call.argc);
+    if (n->as.call.argc < s->required || n->as.call.argc > s->arity) {
+        if (s->required == s->arity)
+            ERRV(g, "line %zu: '%s' expects %d argument(s), got %d",
+                 n->line, name, s->arity, n->as.call.argc);
+        else
+            ERRV(g, "line %zu: '%s' expects %d to %d argument(s), got %d",
+                 n->line, name, s->required, s->arity, n->as.call.argc);
+    }
 
     const char *rty = llvm_type_of(s->ret);
     /* A *named* struct return needs its aggregate defined before the call
@@ -3853,13 +3972,25 @@ Val cg_call(CG *g, Node *n)
         }
     }
 
+    /* Defaults: a call may omit the trailing params; evaluate their default
+     * expressions here and append the values so the fixed-arity callee gets
+     * every argument. On error the message is already in g->err. */
+    int total_args = cg_fill_defaults(g, s, n->as.call.argc, &args, &ats,
+                                      name, n->line);
+    if (total_args < 0) {
+        for (int i = 0; i < n->as.call.argc; i++) free(args[i].v);
+        free(args);
+        free((void *)ats);
+        return (Val){ NULL, NULL, 0 };
+    }
+
     char name_res[48];
     snprintf(name_res, sizeof name_res, "%%c%d", g->tid++);
 
     if (rty) EMIT(g, "  %s = call %s @L_%s(", name_res, rty, name);
     else     EMIT(g, "  call void @L_%s(", name);
 
-    for (int i = 0; i < n->as.call.argc; i++) {
+    for (int i = 0; i < total_args; i++) {
         if (i) EMIT(g, ", ");
         EMIT(g, "%s %s", ats[i], args[i].v);
         free(args[i].v);

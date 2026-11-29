@@ -819,3 +819,89 @@ for leg in "${RAN[@]}"; do
     mp_ran+=("$leg")
 done
 pass "multipart: parsed parts agree with the interpreter on every leg"
+
+# Default parameters (`func f(a, b = 3)` and `(x, y = x + 1) => ...`): the
+# interpreter fills the omitted trailing args from the default expressions;
+# both native emitters must do the same at the CALL SITE (fixed-arity callee
+# ABI), across a plain function, a function that defaults from an earlier
+# param and an outer local, and an arrow closure. Covers the module leg too,
+# where the module function's signature is injected from a shared table.
+DP="$WORK/default-params.lume"
+cat > "$DP" <<'LUME'
+func f(a, b = 3) { return a + b; }
+let base = 100;
+func h(a, b = a * 2, c = base) { return a + b + c; }
+let k = (x, y = x + 1) => x * y;
+print(str(f(1)));
+print(str(f(1, 10)));
+print(str(h(1)));
+print(str(h(1, 10)));
+print(str(k(3)));
+print(str(k(3, 4)));
+LUME
+dp_want=$("$TARGET" "$DP" 2>/dev/null | tr -d '\r')
+[ -n "$dp_want" ] ||
+    fail "default-params: the interpreter produced no output for the fixture"
+dp_ran=()
+for leg in "${RAN[@]}"; do
+    case "$leg" in
+        text) flag=--compile-text ;;
+        llvm) flag=--compile-llvm ;;
+        *)    continue ;;
+    esac
+    "$TARGET" "$flag" "$DP" -o "$WORK/default-params-$leg" >/dev/null 2>&1 ||
+        fail "default-params: $leg refused a default-parameter function (emitter gap)"
+    got=$("$WORK/default-params-$leg" 2>/dev/null | tr -d '\r')
+    [ "$got" = "$dp_want" ] || {
+        echo "got: $got"
+        echo "want: $dp_want"
+        fail "default-params: $leg disagrees with the interpreter on the defaults"
+    }
+    dp_ran+=("$leg")
+done
+[ -n "$dp_ran" ] ||
+    echo "ok   default-params: no emitter leg ran, nothing to assert"
+[ -z "$dp_ran" ] ||
+    pass "default-params: defaulted trailing args agree with the interpreter on every leg"
+
+# The module leg: an exported function with defaults, called through a member
+# alias (`u.add(1)`). The module's signatures are injected into the entry's
+# table, and that copy must carry the required/default counts too.
+DPMOD_DIR="$WORK/dpmod"
+mkdir -p "$DPMOD_DIR"
+cat > "$DPMOD_DIR/util.lume" <<'LUME'
+export func add(a, b = 10) { return a + b; }
+let scale = 5;
+export func triple(x, y = x * 2, z = scale) { return x + y + z; }
+LUME
+cat > "$DPMOD_DIR/main.lume" <<'LUME'
+import "util.lume" as u;
+print(str(u.add(1)));
+print(str(u.add(1, 2)));
+print(str(u.triple(1)));
+print(str(u.triple(1, 2)));
+LUME
+dpm_want=$("$TARGET" "$DPMOD_DIR/main.lume" 2>/dev/null | tr -d '\r')
+[ -n "$dpm_want" ] ||
+    fail "default-params-module: the interpreter produced no output for the fixture"
+dpm_ran=()
+for leg in "${RAN[@]}"; do
+    case "$leg" in
+        text) flag=--compile-text ;;
+        llvm) flag=--compile-llvm ;;
+        *)    continue ;;
+    esac
+    "$TARGET" "$flag" "$DPMOD_DIR/main.lume" -o "$WORK/dpm-$leg" >/dev/null 2>&1 ||
+        fail "default-params-module: $leg refused a defaulted module function"
+    got=$("$WORK/dpm-$leg" 2>/dev/null | tr -d '\r')
+    [ "$got" = "$dpm_want" ] || {
+        echo "got: $got"
+        echo "want: $dpm_want"
+        fail "default-params-module: $leg disagrees with the interpreter on module defaults"
+    }
+    dpm_ran+=("$leg")
+done
+[ -n "$dpm_ran" ] ||
+    echo "ok   default-params-module: no emitter leg ran, nothing to assert"
+[ -z "$dpm_ran" ] ||
+    pass "default-params-module: defaulted module args agree with the interpreter on every leg"

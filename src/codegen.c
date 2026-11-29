@@ -181,6 +181,8 @@ void sig_push(Sigs *s, const char *name, Type *ret, Type **params, int arity)
      * under some binaries: the garbage byte decided which branch ran. */
     s->v[s->n].is_lambda = 0;
     s->v[s->n].phmask    = 0;
+    s->v[s->n].required  = arity;   /* no defaults unless a caller says so */
+    s->v[s->n].defaults  = NULL;
     s->n++;
 }
 
@@ -428,6 +430,8 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
             cg.sigs.v[cg.sigs.n - 1].body   = n->as.func.body;
             cg.sigs.v[cg.sigs.n - 1].pnames = n->as.func.names;
             cg.sigs.v[cg.sigs.n - 1].node   = n;
+            cg.sigs.v[cg.sigs.n - 1].required = n->as.func.required;
+            cg.sigs.v[cg.sigs.n - 1].defaults = n->as.func.defaults;
         }
         free(allfns);
     }
@@ -798,6 +802,8 @@ char *codegen_emit_ir_multi(const char *mod_name, Node **mods,
                     cg.sigs.v[cg.sigs.n - 1].body   = n->as.func.body;
                     cg.sigs.v[cg.sigs.n - 1].pnames = n->as.func.names;
                     cg.sigs.v[cg.sigs.n - 1].node   = n;
+                    cg.sigs.v[cg.sigs.n - 1].required = n->as.func.required;
+                    cg.sigs.v[cg.sigs.n - 1].defaults = n->as.func.defaults;
                 }
                 continue;
             }
@@ -806,6 +812,8 @@ char *codegen_emit_ir_multi(const char *mod_name, Node **mods,
             cg.sigs.v[cg.sigs.n - 1].body   = n->as.func.body;
             cg.sigs.v[cg.sigs.n - 1].pnames = n->as.func.names;
             cg.sigs.v[cg.sigs.n - 1].node   = n;
+            cg.sigs.v[cg.sigs.n - 1].required = n->as.func.required;
+            cg.sigs.v[cg.sigs.n - 1].defaults = n->as.func.defaults;
         }
         free(allfns);
     }

@@ -95,7 +95,8 @@ static void bind_func_decl(VM *vm, Env *env, Node *n)
     const char *fname = n->as.func.cname ? n->as.func.cname
                                          : n->as.func.name;
     Value f = make_func(vm, fname, n->as.func.names,
-                        n->as.func.arity, n->as.func.body, env);
+                        n->as.func.arity, n->as.func.required,
+                        (void **)n->as.func.defaults, n->as.func.body, env);
     env_set(vm, env, fname, f);
 }
 
@@ -213,10 +214,15 @@ void call_function(VM *vm, Value callee, int argc) {
         return;
     }
 
-    /* user function */
-    if (f->as.fn.arity != argc) {
-        vm_set_error(vm, "function '%s' expects %d arguments, got %d",
-                     f->as.fn.name, f->as.fn.arity, argc);
+    /* user function — accept `required..arity` args; missing trailing args
+     * (the defaulted params) are filled from their default expressions. */
+    if (argc < f->as.fn.required || argc > f->as.fn.arity) {
+        if (f->as.fn.required == f->as.fn.arity)
+            vm_set_error(vm, "function '%s' expects %d arguments, got %d",
+                         f->as.fn.name, f->as.fn.arity, argc);
+        else
+            vm_set_error(vm, "function '%s' expects %d to %d arguments, got %d",
+                         f->as.fn.name, f->as.fn.required, f->as.fn.arity, argc);
         vm->stack_count = slot;
         vm_push(vm, val_null());
         vm->loop_break = saved_brk;
@@ -232,6 +238,22 @@ void call_function(VM *vm, Value callee, int argc) {
     for (int i = 0; i < argc; i++)
         env_set(vm, frame, f->as.fn.params[i], vm->stack[slot + 1 + i]);
     if (vm->error) goto user_done;
+
+    /* Fill defaulted trailing params not supplied by the caller. Defaults are
+     * evaluated in the call frame (parent = closure), so they can read outer
+     * locals and earlier params. */
+    for (int i = argc; i < f->as.fn.arity; i++) {
+        Node *d = f->as.fn.defaults ? (Node *)f->as.fn.defaults[i] : NULL;
+        if (!d) {
+            vm_set_error(vm, "function '%s' missing argument '%s'",
+                         f->as.fn.name, f->as.fn.params[i]);
+            goto user_done;
+        }
+        eval_expr(vm, d, frame);
+        if (vm->error) goto user_done;
+        env_set(vm, frame, f->as.fn.params[i], vm_pop(vm));
+        if (vm->error) goto user_done;
+    }
 
     /* Locals of this body bind before the body runs, matching the native
      * backends' pre-built signature tables (forward calls and recursion). */
@@ -410,7 +432,8 @@ static void eval_expr(VM *vm, Node *n, Env *env) {
         }
         case N_FUNC_LIT: {
             Value f = make_func(vm, "(anonymous)", n->as.funclit.names,
-                                n->as.funclit.arity, n->as.funclit.body, env);
+                                n->as.funclit.arity, n->as.funclit.required,
+                                (void **)n->as.funclit.defaults, n->as.funclit.body, env);
             vm_push(vm, f);
             return;
         }
@@ -983,9 +1006,14 @@ static void exec_statement(VM *vm, Node *n, Env *env) {
             return;
         }
         case N_LET: {
-            eval_expr(vm, n->as.let.init, env);
-            if (vm->error) return;
-            Value v = vm_pop(vm);
+            Value v;
+            if (n->as.let.init) {
+                eval_expr(vm, n->as.let.init, env);
+                if (vm->error) return;
+                v = vm_pop(vm);
+            } else {
+                v = val_null();
+            }
             /* Keep the named struct type on the object when a map literal is
              * bound to it: `.len` then reads the declared field (which is
              * what the compiler emits) instead of answering with the key
@@ -1142,7 +1170,8 @@ static void exec_statement(VM *vm, Node *n, Env *env) {
             const char *fname = n->as.func.cname ? n->as.func.cname
                                                  : n->as.func.name;
             Value f = make_func(vm, fname, n->as.func.names,
-                                n->as.func.arity, n->as.func.body, env);
+                                n->as.func.arity, n->as.func.required,
+                                (void **)n->as.func.defaults, n->as.func.body, env);
             env_set(vm, env, fname, f);
             if (n->is_export && vm->export_env)
                 env_set(vm, vm->export_env, fname, f);
@@ -1564,6 +1593,7 @@ void bridge_seed_builtins(VM *vm) {
         {"crypt_sha512", b_crypt_sha512},
         {"sha256", b_sha256},
         {"hmac_sha256", b_hmac_sha256},
+        {"hex_decode", b_hex_decode},
         {"base64_encode", b_base64_encode},
         {"base64_decode", b_base64_decode},
         {"ed25519_pubkey", b_ed25519_pubkey},
@@ -1592,8 +1622,9 @@ void bridge_seed_builtins(VM *vm) {
         {"sql_tx_rollback", b_sql_tx_rollback},
         {"json", b_json},
         {"stringify", b_stringify},
+        {"typeof", b_typeof},
+        {"error", b_error},
         {"now", b_now},
-        {"hex_decode", b_hex_decode},
         {"env", b_env},
         {"argv", b_argv},
         {"files", b_files},

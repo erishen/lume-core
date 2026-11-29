@@ -101,9 +101,15 @@ Type *type_func_arity(int min_arity, int variadic, int max_args, Type **params, 
      * misaligned-load UB under UBSan (ASan's 0xbe fill makes it fire).
      * NULL means "no static constraint", which expect_compat already
      * treats as loose, exactly like the old TY_ANY seeding. */
-    t->types = min_arity > 0 ? calloc((size_t)min_arity, sizeof(Type *)) : NULL;
+    /* Copy out every param slot the type can be called with: for a defaulted
+     * parameter list max_args is the total arity and count is the required
+     * minimum, and the call checker reads types[i] for i < argc (a call
+     * supplying the defaulted params too). A variadic's unbounded tail
+     * (max_args == -1) is checked loosely and never indexes types. */
+    int ntypes = (max_args > min_arity) ? max_args : min_arity;
+    t->types = ntypes > 0 ? calloc((size_t)ntypes, sizeof(Type *)) : NULL;
     if (t->types && params)
-        memcpy(t->types, params, (size_t)min_arity * sizeof(Type *));
+        memcpy(t->types, params, (size_t)ntypes * sizeof(Type *));
     t->ret = ret;
     ty_keep(t);
     return t;
@@ -427,7 +433,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     /* SQLite transactions (2026-10-20, P6): sql_tx_begin returns a
      * GC-finalized handle; sql_tx_exec / commit / rollback take it. */
     "sql_tx_begin", "sql_tx_exec", "sql_tx_commit", "sql_tx_rollback",
-    "json", "stringify", "now", "el", "render", "html",
+    "json", "stringify", "typeof", "error", "now", "el", "render", "html",
     "float", "bool", "string", "type", "Result", /* type words usable as idents */
     "write", "read", /* built-in verb groups (see seed_verb_groups) */
     "env", "argv", "files", "read_file", "read_stdin", "write_file", "mkdir", "strftime", "put",
@@ -444,13 +450,13 @@ const char *const LUME_BUILTIN_NAMES[] = {
     "substr", /* string tools (2026-10-08, P4a codegen) */
     "crypt_sha512", /* sha512 crypt hash (2026-09-29) */
     "sha256", "hmac_sha256", /* message digests, hex out (2026-10-15, payment signing) */
+    "hex_decode", /* hex → 原始字节串（2026-11-28，SigV4 派生密钥链支撑） */
     "base64_encode", "base64_decode", /* RFC 4648, binary-safe (2026-10-16, PayPal OAuth2 Basic) */
     "ed25519_pubkey", "ed25519_sign", "ed25519_verify", "ed25519_keypair", /* RFC 8032, hex in/out (2026-10-31) */
     "crypt_verify", "const_time_eq", /* strong-hash verify + ct compare (2026-11-04, P3) */
     /* math builtins (2026-09-28, builtins_math.c) */
     "abs", "sqrt", "exp", "log", "ln", "pow", "floor", "ceil", "round",
     "min", "max", "pi", "e",
-    "hex_decode", /* hex → 原始字节串（2026-11-28，SigV4 派生密钥链支撑） */
     /* 整数除法/求模 (语言演进提案 P0-2, 2026-11-01) */
     "div", "mod",
     /* 整数位运算 (语言演进提案 P1-5, 2026-11-01) */
@@ -547,9 +553,11 @@ typedef struct { const char *name; int min; int max; } BuiltinSig;
 static const BuiltinSig LUME_BUILTIN_SIG[] = {
     /* exact arity */
     {"len",1,1}, {"keys",1,1}, {"json",1,-1}, {"stringify",1,-1},
+    {"typeof",1,1}, {"error",1,1},
     {"render",1,1}, {"sort",1,1}, {"str_match",2,2}, {"regex",2,2},
     {"multipart",2,2},
     {"sha256",1,1}, {"base64_encode",1,1}, {"base64_decode",1,1},
+    {"hex_decode",1,1},
     {"ed25519_pubkey",1,1}, {"ed25519_sign",2,2}, {"ed25519_verify",3,3}, {"ed25519_keypair",0,0},
     {"crypt_verify",2,2}, {"const_time_eq",2,2},
     {"pow",2,2}, {"hmac_sha256",2,2}, {"push",2,2}, {"map",2,2}, {"filter",2,2},
@@ -557,7 +565,6 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"matmul",2,2},
     {"sql_tx_begin",1,1}, {"sql_tx_exec",2,3}, {"sql_tx_commit",1,1}, {"sql_tx_rollback",1,1},
     {"normcdf",1,1}, {"norminv",1,1}, {"erf",1,1}, {"gamma",1,1}, {"lgamma",1,1},
-    {"hex_decode",1,1},
     {"seed",1,1}, {"rand",0,0}, {"rand_range",2,2}, {"rand_int",2,2}, {"rand_normal",2,2},
     {"rand_bool",1,1}, {"rand_exponential",1,1}, {"rand_poisson",1,1}, {"shuffle",1,1},
     {"rand_cauchy",2,2}, {"rand_gamma",2,2}, {"rand_beta",2,2}, {"rand_chisq",1,1}, {"rand_student_t",1,1},
@@ -1139,7 +1146,8 @@ bool type_check_module(struct Module *self, struct Module **mods, int mod_count,
             if (s->as.func.ret)
                 s->as.func.ret = ret;   /* same write-back, for the emitters */
             scope_decl(&c, c.scope, fname,
-                       type_func(s->as.func.arity, params, ret), s->line);
+                       type_func_arity(s->as.func.required, 0, s->as.func.arity,
+                                       params, ret), s->line);
             /* Only a top-level function can be exported; a local's export
              * flag is never set by the parser, and its cname must not leak
              * into the module surface anyway. */

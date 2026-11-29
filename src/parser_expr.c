@@ -269,14 +269,19 @@ static Node *parse_primary_impl(Parser *p) {
         bool err_was_empty = !p->errbuf[0];
         char **arrow_names = NULL;
         Type **arrow_types = NULL;
+        Node **arrow_defaults = NULL;
         int arrow_arity = 0;
-        if (parse_params(p, &arrow_names, &arrow_types, &arrow_arity) &&
+        int arrow_required = 0;
+        if (parse_params(p, &arrow_names, &arrow_types, &arrow_defaults,
+                         &arrow_arity, &arrow_required) &&
             check(p, TOK_ARROW)) {
             advance(p); /* consume `=>` */
             Node *n = nalloc(N_FUNC_LIT, t.line);
             n->as.funclit.names = arrow_names;
             n->as.funclit.param_types = arrow_types;
+            n->as.funclit.defaults = arrow_defaults;
             n->as.funclit.arity = arrow_arity;
+            n->as.funclit.required = arrow_required;
             n->as.funclit.ret = NULL;    /* arrows carry no return annotation */
             if (check(p, TOK_LBRACE)) {
                 n->as.funclit.body = parse_block(p);  /* `=> { ... }` 块体 */

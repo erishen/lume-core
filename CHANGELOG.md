@@ -4,6 +4,34 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`typeof(v)` — runtime type introspection builtin.** Returns
+  `null`/`bool`/`int`/`float`/`string`/`list`/`map`/`function`/`native`/`env` as a
+  name string. `type` is the compile-time type word; `typeof` complements it for
+  runtime introspection (typing a `json()` result or an unknown map value without
+  guessing).
+- **`error(msg)` — raise a runtime error deliberately.** Sets a sticky VM error;
+  uncaught it aborts with a non-zero exit, `try(() => error("..."))` catches it
+  (returns `{ ok: null, err: msg }`). Replaces the `1/0` crash hack.
+- **`let x;` / `let x: T;` — declaration without initializer.** Unannotated types
+  as `any` (free later assignment), annotated keeps `T`; runtime starts `null`.
+- **Default parameters `func f(a, b = 3)`.** Trailing params may carry a default
+  (once a default appears every later param must default too); a call omits the
+  trailing args and the defaults fill them. A default expression may reference
+  outer locals and earlier params (`b = a * 2`, `c = base`). Works for `func`,
+  arrow and closure forms. Arity checks as a `required..arity` range
+  (`expects 1 to 2 argument(s)`); default values are checked against the param
+  annotation. Both native emitters (IR text and libLLVM) fill the defaults at
+  the call site against the same fixed-arity callee ABI, across plain
+  functions, arrow closures and imported module functions (`u.add(1)`).
+- **`let x = null;` without an annotation unifies to `any`.** The declared type
+  loosens to `any`, so a later assignment of any value is accepted
+  (`best = {...}` or `best = "s"`); the runtime value stays `null` until
+  assigned. An annotation (`let x: map = null`) keeps the declared type.
+
 ## [0.15.0] - 2026-11-26
 
 ### Added
