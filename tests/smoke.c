@@ -1464,6 +1464,85 @@ int main(void) {
     }
 #endif /* !_WIN32 — no builtins_http.c in the Windows/mingw port */
 
+    /* ── 2026-11-27: typeof / error / let-without-init (lume + lume-core) ── */
+    check("typeof scalar + container kinds",
+          "let m = {\"a\": 1, \"b\": [1, 2]};\n"
+          "print(typeof(1)); print(typeof(1.5)); print(typeof(\"x\"));\n"
+          "print(typeof(true)); print(typeof(null));\n"
+          "print(typeof([1, 2])); print(typeof(m)); print(typeof((x) => x));",
+          "int\nfloat\nstring\nbool\nnull\nlist\nmap\nfunction\n");
+    reject("typeof needs an argument", "print(typeof());", "expects 1 argument");
+    check("error() is caught by try",
+          "let r = try(() => error(\"boom\"));\n"
+          "print(str(get(r, \"ok\", \"x\") == null)); print(str(get(r, \"err\", \"\")));",
+          "true\nboom\n");
+    reject("error needs a message", "error();", "expects 1 argument");
+    check("let without init: any then map/string",
+          "let tr;\ntr = {\"a\": 1};\n"
+          "let y;\ny = \"hello\";\n"
+          "print(str(get(tr, \"a\", 0))); print(y);",
+          "1\nhello\n");
+    check("let with annotation, no init, then typed assign",
+          "let x: int;\nx = 5;\nprint(str(x));",
+          "5\n");
+    check("let without init stays null until assigned",
+          "let x;\nprint(typeof(x));\nx = 1;\nprint(str(x));",
+          "null\n1\n");
+
+    /* ── 2026-11-27: default parameters (lume + lume-core) ── */
+    check("default param fills the missing trailing arg",
+          "func f(a, b = 3) { return a + b; }\n"
+          "print(str(f(1))); print(str(f(1, 10)));",
+          "4\n11\n");
+    check("default param: annotated types + multiple defaults",
+          "func g(a: int, b: int = 5, c: string = \"z\") {\n"
+          "  return str(a + b) + c;\n}\n"
+          "print(g(2)); print(g(2, 7)); print(g(2, 7, \"q\"));",
+          "7z\n9z\n9q\n");
+    check("default param can read earlier params and outer locals",
+          "let base = 100;\n"
+          "func h(a, b = a * 2, c = base) { return a + b + c; }\n"
+          "print(str(h(1))); print(str(h(1, 10)));",
+          "103\n111\n");
+    check("default param works on arrow functions",
+          "let k = (x, y = 5) => x + y;\nprint(str(k(1))); print(str(k(1, 9)));",
+          "6\n10\n");
+    reject("too few args with defaults is a compile error",
+           "func f(a, b = 3) { return a + b; }\nf();",
+           "expects 1 to 2 argument");
+    reject("too many args with defaults is a compile error",
+           "func f(a, b = 3) { return a + b; }\nf(1, 2, 3);",
+           "expects 1 to 2 argument");
+    reject("default value must match the param type",
+           "func f(a: int, b: string = 5) { return b; }\n",
+           "default value for 'b' is not assignable to 'string'");
+    reject("default cannot reference itself",
+           "func f(a, b = b) { return b; }\n",
+           "undefined variable 'b'");
+    reject("a non-default param cannot follow a defaulted one",
+           "func f(a = 1, b) { return a + b; }\n",
+           "parameter without a default follows a default parameter");
+
+    /* ── 2026-11-27: null-init unification (lume + lume-core) ── */
+    check("let x = null unifies to any for later map assign",
+          "let x = null;\nx = {\"a\": 1};\nprint(str(x.a));",
+          "1\n");
+    check("null-init: best-of-two-branches pattern",
+          "let best = null;\n"
+          "if (true) { best = {\"v\": 1}; } else { best = {\"v\": 2}; }\n"
+          "print(str(best.v));",
+          "1\n");
+    check("null-init: reassign to string / int / null freely",
+          "let x = null;\nx = \"s\";\nprint(x);\nx = 5;\nprint(str(x));\n"
+          "x = null;\nprint(typeof(x));",
+          "s\n5\nnull\n");
+    check("null-init with an annotation keeps the declared type",
+          "let x: map = null;\nx = {\"a\": 1};\nprint(\"ok\");",
+          "ok\n");
+    reject("null-init annotation still enforces the declared type",
+           "let x: string = null;\nx = 5;\n",
+           "assignment type mismatch for 'x'");
+
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }

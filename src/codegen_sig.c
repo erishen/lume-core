@@ -474,6 +474,8 @@ static void ensure_lambda_registered(CG *g, Node *lambda)
     s->body   = lambda->as.funclit.body;
     s->pnames = lambda->as.funclit.names;
     s->node   = lambda;
+    s->required = lambda->as.funclit.required;
+    s->defaults = lambda->as.funclit.defaults;
 }
 
 /* Register every lambda in the tree before inference starts.
@@ -1624,6 +1626,18 @@ static void infer_one_sig(CG *g, Sig *s)
     }
     collect_known(g, s->body, &t);
     g->scope = t;                 /* readable by infer_node_type */
+    /* Seed a defaulted parameter's type from its default expression when the
+     * param is still untyped — `b = 3` pins b to int, `c = base` to base's
+     * type. A default that depends on a still-untyped earlier param
+     * (`b = a * 2`) yields nothing this round and is pinned on a later one,
+     * once a call site typed `a`; the fixed point drives that. */
+    if (s->defaults) {
+        for (int i = 0; i < s->arity; i++) {
+            if (!s->defaults[i] || s->params[i]) continue;
+            Type *dt = infer_node_type(g, s->defaults[i]);
+            if (dt) s->params[i] = dt;
+        }
+    }
     walk_sigs(g, s->body, &t, s);
     g->scope = (LTys){0};
     lt_free(&t);
@@ -1766,6 +1780,8 @@ static int infer_program(CG *g, Node *prog, int check_unresolved_params,
         s->body   = n->as.func.body;
         s->pnames = n->as.func.names;
         s->node   = n;
+        s->required = n->as.func.required;
+        s->defaults = n->as.func.defaults;
     }
     free(fns);
     Node **top  = prog->as.program.stmts;
@@ -1855,6 +1871,8 @@ static void multi_collect_lambdas(Node *n, Sigs *shared)
             s->body   = n->as.funclit.body;
             s->pnames = n->as.funclit.names;
             s->node   = n;
+            s->required = n->as.funclit.required;
+            s->defaults = n->as.funclit.defaults;
         }
         multi_collect_lambdas(n->as.funclit.body, shared);
         return;
@@ -1942,6 +1960,8 @@ int codegen_infer_signatures_multi(Node **mods, const char ***alias_list,
                     ss->body   = n->as.func.body;
                     ss->pnames = n->as.func.names;
                     ss->node   = n;
+                    ss->required = n->as.func.required;
+                    ss->defaults = n->as.func.defaults;
                     free(q);
                 }
             }
@@ -1977,6 +1997,9 @@ int codegen_infer_signatures_multi(Node **mods, const char ***alias_list,
             s->pnames   = ms->pnames;
             s->node     = ms->node;
             s->is_lambda = ms->is_lambda;
+            s->phmask   = ms->phmask;
+            s->required = ms->required;
+            s->defaults = ms->defaults;
         }
         if (infer_program(&g, mods[0], 1, err, err_size) != 0) rc = -1;
         cleanup_cg(&g);

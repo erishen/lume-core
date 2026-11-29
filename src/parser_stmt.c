@@ -379,15 +379,23 @@ Node *parse_statement(Parser *p) {
             annot = parse_type(p);
             if (!annot) return NULL;
         }
-        if (!expect(p, TOK_EQ)) return NULL;
-        Node *init = parse_expression(p);
-        if (!init) return NULL;
+        /* `let x;` / `let x: T;` — 无初始化声明(类型 any 或 annot, 运行时 null);
+         * `let x = e;` 常规绑定; `let x = e1 in e2` 表达式形式需初始化。 */
+        Node *init = NULL;
+        if (match(p, TOK_EQ)) {
+            init = parse_expression(p);
+            if (!init) return NULL;
+        }
         if (match(p, TOK_IN)) {
             /* `let x = e1 in e2;` — the expression form at statement
              * position: the binding lives only in e2 and the whole thing
              * is an expr-statement (its value is dropped). A plain `let
              * x = e1;` binding never sees this: it ends with `;`, not
              * `in`. */
+            if (!init) {
+                perror_at(p, peek(p).line, "expected '=' before 'in'", NULL);
+                return NULL;
+            }
             Node *body = parse_expression(p);
             if (!body) return NULL;
             if (!expect(p, TOK_SEMI)) return NULL;
@@ -677,7 +685,8 @@ Node *parse_statement(Parser *p) {
         Node *n = nalloc(N_FUNC_DECL, t.line);
         n->as.func.name = ident_name(p, name);
         if (!parse_params(p, &n->as.func.names, &n->as.func.param_types,
-                          &n->as.func.arity)) return NULL;
+                          &n->as.func.defaults,
+                          &n->as.func.arity, &n->as.func.required)) return NULL;
         n->as.func.ret = parse_optional_ret(p);
         n->as.func.body = parse_block(p);
         if (!n->as.func.body) return NULL;

@@ -16,7 +16,7 @@ void ck_blk(Checker *c, Node *n) {
 }
 
 /* Check a function body with its params bound and its return type current. */
-void ck_fn(Checker *c, char **names, Type *ft, Node *body) {
+void ck_fn(Checker *c, char **names, Type *ft, Node *body, Node **defaults) {
     CScope *saved = c->scope;
     Type *ret_saved = c->cur_ret;
     bool in_saved = c->in_func;
@@ -24,8 +24,23 @@ void ck_fn(Checker *c, char **names, Type *ft, Node *body) {
     c->scope = scope_new(saved);
     c->scope->fn_root = 1;   /* P1-3: for-init 遮蔽检查只走到这里——更外层是
                               * 模块全局/内置，局部遮蔽它们三后端一致安全 */
-    for (int i = 0; i < ft->count; i++) {
+    int nparams = (ft->max_args > ft->count) ? ft->max_args : ft->count;
+    for (int i = 0; i < nparams; i++) {
         ck_ctor_shadow(c, names[i], body ? body->line : 0);
+        /* Check a default expression *before* declaring this param, so it can
+         * see only the earlier params (`b = a * 2`) and the enclosing module
+         * locals (`c = base`) — never itself or a later param. Enforce the
+         * param type the same way N_LET does. Runs in both walks, so a bad
+         * default is reported once. */
+        if (defaults && defaults[i]) {
+            Type *dt = ck_expr(c, defaults[i], ft->types[i]);
+            if (!type_compat(c, dt, ft->types[i], defaults[i]->line)) {
+                ck_fail(c, defaults[i]->line,
+                        "default value for '%s' is not assignable to '%s'",
+                        names[i], ty_str(ft->types[i]));
+                goto ck_fn_done;
+            }
+        }
         /* Same reason as the top-level `let` in ck_stmt: the body is walked
          * twice, and re-running scope_decl on the parameters would report a
          * duplicate binding the second time around. */
@@ -39,6 +54,7 @@ void ck_fn(Checker *c, char **names, Type *ft, Node *body) {
     c->in_func = true;
     c->loop_depth = 0;
     ck_blk(c, body);
+ck_fn_done:
     c->loop_depth = loop_saved;
     c->in_func = in_saved;
     c->cur_ret = ret_saved;
@@ -164,7 +180,16 @@ void ck_stmt(Checker *c, Node *n) {
              * reproduce ck_fail's "unknown type" and the noted error dies.
              * Pass C's param/ret write-back is safe: it never runs collecting. */
             if (n->as.let.annot && !c->collecting) n->as.let.annot = annot;
-            Type *it = ck_expr(c, n->as.let.init, annot);
+            Type *it = n->as.let.init ? ck_expr(c, n->as.let.init, annot)
+                                      : (annot ? annot : any_type());
+            /* `let x = null;` without an annotation unifies to `any`: the
+             * declared type must accept the later assignment (`best = {...}`
+             * or `best = "s"`), which TY_NULL would reject — null is only
+             * compatible one-way (null→T, see type_compat). The runtime value
+             * stays null until assigned; only the static type is loosened. */
+            if (!annot && n->as.let.init && n->as.let.init->type == N_LITERAL &&
+                n->as.let.init->as.lit.kind == LIT_NULL)
+                it = any_type();
             if (annot && !type_compat(c, it, annot, n->line)) {
                 ck_fail(c, n->line, "'%s' is not assignable to the declared type '%s' of '%s'",
                         ty_str(it), ty_str(annot), n->as.let.name);
@@ -369,7 +394,8 @@ void ck_stmt(Checker *c, Node *n) {
                                                  : n->as.func.name;
             Type *ft = scope_get(c->scope, fname);
             if (ft && ft->kind == TY_FUNC)
-                ck_fn(c, n->as.func.names, ft, n->as.func.body);
+                ck_fn(c, n->as.func.names, ft, n->as.func.body,
+                      n->as.func.defaults);
             return;
         }
         case N_TYPE_DECL:

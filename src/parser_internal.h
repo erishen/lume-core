@@ -44,7 +44,7 @@ bool is_field_token(TokenType t);
 Type *any_type(void);          /* defined in typecheck.c; the "anything" type */
 Type *parse_type(Parser *p);
 bool parse_params(Parser *p, char ***names_out, Type ***types_out,
-                  int *arity_out);
+                  Node ***defaults_out, int *arity_out, int *required_out);
 Type *parse_optional_ret(Parser *p);
 Node *parse_block(Parser *p);
 Node *parse_func_literal(Parser *p, size_t kw_line);

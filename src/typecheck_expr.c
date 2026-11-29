@@ -332,8 +332,10 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
                                              : any_type());
             Type *ret = n->as.funclit.ret ? resolve(c, n->as.funclit.ret,
                                                     n->line) : any_type();
-            Type *ft = type_func(n->as.funclit.arity, params, ret);
-            ck_fn(c, n->as.funclit.names, ft, n->as.funclit.body);
+            Type *ft = type_func_arity(n->as.funclit.required, 0,
+                                       n->as.funclit.arity, params, ret);
+            ck_fn(c, n->as.funclit.names, ft, n->as.funclit.body,
+                  n->as.funclit.defaults);
             return ft;
         }
 
@@ -797,9 +799,17 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
                  * the arguments are type-checked loosely. */
                 for (int i = 0; i < n->as.call.argc; i++)
                     ck_expr(c, n->as.call.args[i], NULL);
-            } else if (callee_t->count != n->as.call.argc) {
-                ck_fail(c, n->line, "function expects %d argument(s), got %d",
-                        callee_t->count, n->as.call.argc);
+            } else if (n->as.call.argc < callee_t->count ||
+                       (callee_t->max_args >= 0 &&
+                        n->as.call.argc > callee_t->max_args)) {
+                if (callee_t->count == callee_t->max_args)
+                    ck_fail(c, n->line, "function expects %d argument(s), got %d",
+                            callee_t->count, n->as.call.argc);
+                else
+                    ck_fail(c, n->line,
+                            "function expects %d to %d argument(s), got %d",
+                            callee_t->count, callee_t->max_args,
+                            n->as.call.argc);
                 return any_type();
             } else {
                 for (int i = 0; i < n->as.call.argc; i++)

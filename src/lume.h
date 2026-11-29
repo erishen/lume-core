@@ -244,6 +244,8 @@ typedef struct {
     char *name;
     char **params;
     int arity;
+    int required;          /* params without defaults (min arity); == arity when none */
+    void **defaults;       /* per-param default expr (Node*), NULL if none; arena-owned */
     void *body;            /* Node* block — set in interp, opaque here */
     Env *closure;
 } ObjFunc;
@@ -364,7 +366,7 @@ Value make_string_cstr(VM *vm, const char *s);
 Value make_map(VM *vm);
 Value make_list(VM *vm);
 Value make_func(VM *vm, const char *name, char **params, int arity,
-                void *body, Env *closure);
+                int required, void **defaults, void *body, Env *closure);
 Value make_native(VM *vm, const char *name, NativeFn fn);
 Value make_env(VM *vm, Env *parent);
 
@@ -711,7 +713,8 @@ typedef struct Node {
         struct { char *name; char *desc; struct Node *params;
                  struct Node *handler; } tool;
         struct { char *name; char **names; Type **param_types; Type *ret;
-                 int arity; struct Node *body;
+                 int arity; int required; Node **defaults;
+                 struct Node *body;
                  char *cname; /* local function only: synthetic module-level
                                * name assigned by lume_resolve_localfns();
                                * call sites inside the enclosing function are
@@ -802,6 +805,7 @@ typedef struct Node {
                                  * homogeneous list of tuples by their shape. */ } map;
         struct { struct Node **items; int count; } list;
         struct { char **names; Type **param_types; Type *ret; int arity;
+                 int required; Node **defaults;
                  struct Node *body;
                  char *cname; /* synthetic mangled name for the closure's
                                * emitted `define`, assigned by the signature

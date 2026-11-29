@@ -121,6 +121,6 @@ Type *ck_expr(Checker *c, Node *n, Type *expected);
 void ck_stmt(Checker *c, Node *n);
 void ck_stmt_mode(Checker *c, Node *n, bool collect);
 void ck_blk(Checker *c, Node *n);
-void ck_fn(Checker *c, char **names, Type *ft, Node *body);
+void ck_fn(Checker *c, char **names, Type *ft, Node *body, Node **defaults);
 
 #endif /* LUME_TYPECHECK_INTERNAL_H */

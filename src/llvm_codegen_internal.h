@@ -51,7 +51,8 @@ Type *lt_find(LTys *t, const char *name);
  * body, is_lambda) are carried for parity so the next mirrored change does
  * not have to touch this struct again — sig_push below must set every one. */
 typedef struct { char *name; Type *ret; Type **params; char **pnames;
-                 int arity; struct Node *body; struct Node *node;
+                 int arity; int required; Node **defaults;
+                 struct Node *body; struct Node *node;
                  int is_lambda;
                  /* Bit i set: params[i] is a placeholder pinned from an
                   * any/empty list element type (INT), not a real element
