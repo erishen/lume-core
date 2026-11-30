@@ -2,6 +2,32 @@
  * 归属：字符串变换类函数后续都放这里（lower/upper/trim/split/join…）。 */
 
 #include "builtins_internal.h"
+#include <string.h>
+
+/* arg_string_len: like arg_string but also yields the object's STORED byte
+ * length. Interpreter strings carry explicit lengths (binary payloads contain
+ * NULs), so string builtins must never fall back to strlen — that truncation
+ * was exactly the class of bug nul-binary-safe.lume pins. */
+static bool arg_string_len(VM *vm, Value v, const char **out, size_t *outlen) {
+    if (!IS_OBJ(v) || AS_OBJ(v)->type != OBJ_STRING) {
+        vm_set_error(vm, "expected string argument");
+        return false;
+    }
+    Obj *o = AS_OBJ(v);
+    *out = obj_string(o);
+    *outlen = obj_string_len(o);
+    return true;
+}
+
+/* NUL-safe substring search over explicit lengths (strstr would stop at the
+ * first embedded NUL in either argument). */
+static const char *str_memstr(const char *h, size_t n, const char *nd, size_t m)
+{
+    if (!m || n < m) return NULL;
+    for (size_t i = 0; i + m <= n; i++)
+        if (memcmp(h + i, nd, m) == 0) return h + i;
+    return NULL;
+}
 
 /* replace(s, from, to)：字面量全局替换。
  * - from 为空 → 返回原串（不做字符间插入）
@@ -11,17 +37,16 @@
 void native_replace(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 3) { vm_set_error(vm, "replace() needs (s, from, to)"); return; }
     const char *s = NULL, *from = NULL, *to = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    if (!arg_string(vm, args[1], &from)) return;
-    if (!arg_string(vm, args[2], &to)) return;
-    size_t slen = strlen(s), flen = strlen(from);
-    if (flen == 0) { *out = make_string_cstr(vm, s); return; }
+    size_t slen = 0, flen = 0, tlen = 0;
+    if (!arg_string_len(vm, args[0], &s, &slen)) return;
+    if (!arg_string_len(vm, args[1], &from, &flen)) return;
+    if (!arg_string_len(vm, args[2], &to, &tlen)) return;
+    if (flen == 0) { *out = make_string(vm, s, slen); return; }
     sbuf b = {0};
     const char *p = s, *end = s + slen;
     int matched = 0;
     while (p < end) {
         if ((size_t)(end - p) >= flen && memcmp(p, from, flen) == 0) {
-            size_t tlen = strlen(to);
             if (b.len + tlen > (16u << 20)) {
                 free(b.p);
                 vm_set_error(vm, "replace() result too large");
@@ -36,7 +61,7 @@ void native_replace(VM *vm, int argc, Value *args, Value *out) {
             p++;
         }
     }
-    if (!matched) { free(b.p); *out = make_string_cstr(vm, s); return; }
+    if (!matched) { free(b.p); *out = make_string(vm, s, slen); return; }
     if (b.oom) { free(b.p); *out = val_null(); return; }
     if (!b.p) { *out = make_string(vm, "", 0); return; }
     *out = make_string(vm, b.p, b.len);
@@ -53,13 +78,14 @@ Value b_replace(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args
 static void native_upper(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 1) { vm_set_error(vm, "upper() needs a string"); return; }
     const char *s = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    size_t n = strlen(s);
+    size_t n = 0;
+    if (!arg_string_len(vm, args[0], &s, &n)) return;
     char *p = malloc(n + 1);
     if (!p) { vm_set_error(vm, "upper() out of memory"); *out = val_null(); return; }
     for (size_t i = 0; i < n; i++) p[i] = (s[i] >= 'a' && s[i] <= 'z') ? (char)(s[i] - 32) : s[i];
-    p[n] = '\0';
-    *out = make_string_cstr(vm, p);
+    /* make_string with the explicit length: make_string_cstr would strlen()
+     * the result and truncate at the first embedded NUL. */
+    *out = make_string(vm, p, n);
     free(p);
 }
 
@@ -67,13 +93,12 @@ static void native_upper(VM *vm, int argc, Value *args, Value *out) {
 static void native_lower(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 1) { vm_set_error(vm, "lower() needs a string"); return; }
     const char *s = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    size_t n = strlen(s);
+    size_t n = 0;
+    if (!arg_string_len(vm, args[0], &s, &n)) return;
     char *p = malloc(n + 1);
     if (!p) { vm_set_error(vm, "lower() out of memory"); *out = val_null(); return; }
     for (size_t i = 0; i < n; i++) p[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + 32) : s[i];
-    p[n] = '\0';
-    *out = make_string_cstr(vm, p);
+    *out = make_string(vm, p, n);
     free(p);
 }
 
@@ -81,14 +106,13 @@ static void native_lower(VM *vm, int argc, Value *args, Value *out) {
 static void native_capitalize(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 1) { vm_set_error(vm, "capitalize() needs a string"); return; }
     const char *s = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    size_t n = strlen(s);
+    size_t n = 0;
+    if (!arg_string_len(vm, args[0], &s, &n)) return;
     char *p = malloc(n + 1);
     if (!p) { vm_set_error(vm, "capitalize() out of memory"); *out = val_null(); return; }
     for (size_t i = 0; i < n; i++) p[i] = s[i];
     if (n > 0 && p[0] >= 'a' && p[0] <= 'z') p[0] = (char)(p[0] - 32);
-    p[n] = '\0';
-    *out = make_string_cstr(vm, p);
+    *out = make_string(vm, p, n);
     free(p);
 }
 
@@ -96,8 +120,9 @@ static void native_capitalize(VM *vm, int argc, Value *args, Value *out) {
 static void native_trim(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 1) { vm_set_error(vm, "trim() needs a string"); return; }
     const char *s = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    size_t n = strlen(s), start = 0;
+    size_t n = 0;
+    if (!arg_string_len(vm, args[0], &s, &n)) return;
+    size_t start = 0;
     while (start < n && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' ||
                          s[start] == '\r' || s[start] == '\f' || s[start] == '\v'))
         start++;
@@ -111,18 +136,19 @@ static void native_trim(VM *vm, int argc, Value *args, Value *out) {
 static void native_contains(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 2) { vm_set_error(vm, "contains() needs (s, sub)"); return; }
     const char *s = NULL, *sub = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    if (!arg_string(vm, args[1], &sub)) return;
-    *out = val_bool(sub[0] == '\0' || strstr(s, sub) != NULL);
+    size_t sn = 0, subn = 0;
+    if (!arg_string_len(vm, args[0], &s, &sn)) return;
+    if (!arg_string_len(vm, args[1], &sub, &subn)) return;
+    *out = val_bool(subn == 0 || str_memstr(s, sn, sub, subn) != NULL);
 }
 
 /* split(s, sep) — byte-based split into a list. Empty sep yields [s]. */
 static void native_split(VM *vm, int argc, Value *args, Value *out) {
     if (argc < 2) { vm_set_error(vm, "split() needs (s, sep)"); return; }
     const char *s = NULL, *sep = NULL;
-    if (!arg_string(vm, args[0], &s)) return;
-    if (!arg_string(vm, args[1], &sep)) return;
-    size_t slen = strlen(s), flen = strlen(sep);
+    size_t slen = 0, flen = 0;
+    if (!arg_string_len(vm, args[0], &s, &slen)) return;
+    if (!arg_string_len(vm, args[1], &sep, &flen)) return;
     Obj *list = AS_OBJ(make_list(vm));
     /* Root the list for the whole fill: every make_string below can cross
      * gc_threshold and collect, and an unrooted list was swept mid-loop
@@ -130,14 +156,14 @@ static void native_split(VM *vm, int argc, Value *args, Value *out) {
      * confirmed via nsgm's template renderer on large CJK templates). */
     vm_push(vm, val_obj(list));
     if (flen == 0) {
-        list_push(vm, list, make_string_cstr(vm, s));
+        list_push(vm, list, make_string(vm, s, slen));
         vm_pop(vm);
         *out = val_obj(list);
         return;
     }
     const char *p = s, *end = s + slen;
     for (;;) {
-        const char *hit = strstr(p, sep);
+        const char *hit = str_memstr(p, (size_t)(end - p), sep, flen);
         if (!hit) { list_push(vm, list, make_string(vm, p, (size_t)(end - p))); break; }
         list_push(vm, list, make_string(vm, p, (size_t)(hit - p)));
         p = hit + flen;
@@ -155,9 +181,9 @@ static void native_join(VM *vm, int argc, Value *args, Value *out) {
         return;
     }
     const char *sep = NULL;
-    if (!arg_string(vm, args[1], &sep)) return;
+    size_t flen = 0;
+    if (!arg_string_len(vm, args[1], &sep, &flen)) return;
     Obj *list = AS_OBJ(args[0]);
-    size_t flen = strlen(sep);
     sbuf b = {0};
     for (int i = 0; i < list->as.list.count; i++) {
         if (i && flen) sb_mem(&b, sep, flen);
@@ -165,7 +191,7 @@ static void native_join(VM *vm, int argc, Value *args, Value *out) {
         /* strings join verbatim; non-strings go through str_of_value */
         if (IS_OBJ(v) && AS_OBJ(v)->type == OBJ_STRING) {
             const char *ps = obj_string(AS_OBJ(v));
-            size_t psn = strlen(ps);
+            size_t psn = obj_string_len(AS_OBJ(v));
             if (b.len + psn > (16u << 20)) {
                 free(b.p);
                 vm_set_error(vm, "join() result too large");
@@ -178,7 +204,7 @@ static void native_join(VM *vm, int argc, Value *args, Value *out) {
             str_of_value(vm, v, &sv);
             if (IS_OBJ(sv) && AS_OBJ(sv)->type == OBJ_STRING) {
                 const char *ps = obj_string(AS_OBJ(sv));
-                size_t psn = strlen(ps);
+                size_t psn = obj_string_len(AS_OBJ(sv));
                 if (b.len + psn > (16u << 20)) {
                     free(b.p);
                     vm_set_error(vm, "join() result too large");

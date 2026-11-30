@@ -2709,7 +2709,10 @@ too_big:
 char *lume_bi_replace(const char *s, const char *from, const char *to)
 {
     if (!s) s = "";
-    if (!from || !*from) return lume_dup_str(s);
+    /* Empty `from` must be judged by the header length: a payload whose
+     * first byte is NUL is a real 1+ byte search string, not "" (that
+     * misjudgment made replace() return the haystack verbatim). */
+    if (!from || lume_str_len(from) == 0) return lume_dup_str(s);
     if (!to) to = "";
     size_t slen = (size_t)lume_str_len(s);
     size_t flen = (size_t)lume_str_len(from);

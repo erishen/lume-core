@@ -1,0 +1,95 @@
+// tests/nul-binary-safe.lume —— 内嵌 NUL / 二进制字符串的断言合集
+//
+// 把散落在 test-crypto / test-crypt / multipart / builtins-sort-regex /
+// native_backends.sh 里的 NUL 断言收拢到一处，覆盖 P13 ABI 重构与
+// regex_nul.h 与 builtins_str.c/rt.c 修复后的全部已支持路径：字面量、
+// 变量、链式桥、crypto、const_time_eq、str_match/regex、multipart、
+// split/join/replace/upper/lower/trim/contains。三后端行为一致。
+//
+// 运行：
+//   ./bin/lume-core tests/nul-binary-safe.lume
+//   ./bin/lume-core --compile-text tests/nul-binary-safe.lume -o /tmp/nul-text && /tmp/nul-text
+//   ./bin/lume-core --compile-llvm tests/nul-binary-safe.lume -o /tmp/nul-llvm && /tmp/nul-llvm
+// 判定：输出中不应出现 FAIL。
+
+func check(name, cond) {
+  if (cond) { print("PASS " + name); }
+  else      { print("FAIL " + name); }
+}
+
+let nul = "a\0b";
+let sha_nul = "59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138";
+
+// ---- 1. 字符串基础：字面量 / 变量 / 链式操作 ----
+check("len 字面量含 NUL", len("a\0b") == 3);
+check("len 变量含 NUL", len(nul) == 3);
+check("相等按字节比较", nul == "a\0b");
+check("NUL 后字节参与比较", nul != "a\0X");
+check("拼接保留 NUL", len(nul + "X") == 4);
+check("拼接结果可编码", base64_encode(nul + "X") == "YQBiWA==");
+check("substr 含 NUL", base64_encode(substr(nul, 0, 3)) == "YQBi");
+
+// ---- 2. base64 / sha256 / hmac ----
+check("base64 编码含 NUL", base64_encode(nul) == "YQBi");
+check("base64 解码含 NUL", base64_decode("YQBi") == nul);
+check("base64 往返含 NUL", base64_decode(base64_encode(nul)) == nul);
+check("sha256 字面量含 NUL", sha256("a\0b") == sha_nul);
+check("sha256 变量含 NUL", sha256(nul) == sha_nul);
+check("sha256(base64_decode) 链式", sha256(base64_decode("YQBi")) == sha_nul);
+check("hmac message 含 NUL",
+      hmac_sha256("key", nul)
+        == "29c5f0eea2d0a51b661193b3a56191192b2861f543ea0499a7f9725f7e7062fc");
+check("hmac key 含 NUL",
+      hmac_sha256(nul, "msg")
+        == "d056a5d043fa6f38932b1af43d07a5609dc8da00065fb7b48facf1055acaef97");
+
+// ---- 3. const_time_eq：NUL 后字节不能被 strlen 吞掉 ----
+check("const_time_eq 字面量相同", const_time_eq("a\0X", "a\0X") == true);
+check("const_time_eq 字面量不同", const_time_eq("a\0X", "a\0Y") == false);
+check("const_time_eq 链式不同", const_time_eq("a\0" + "X", "a\0" + "Y") == false);
+check("const_time_eq 链式相同", const_time_eq("a\0" + "X", "a\0" + "X") == true);
+check("const_time_eq 变量不同", const_time_eq(nul, "a\0X") == false);
+check("const_time_eq 变量相同", const_time_eq(nul, "a\0b") == true);
+
+// ---- 4. ed25519：消息含 NUL 仍按全字节签名 ----
+let sk = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+let pk = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+let sig = ed25519_sign(nul, sk);
+check("ed25519 含 NUL 消息签名确定值",
+      sig == "6e6ca4811edc475a97e917706615004c0bd03109e3cd1c1e5dd2e2491a404b6f4481daa60a0a1925da1d0eeee2760cdb8469d78917f83c1722d51b42abb1c509");
+check("ed25519 含 NUL 消息验签", ed25519_verify(nul, sig, pk) == true);
+check("ed25519 NUL 后篡改拒绝", ed25519_verify("a\0c", sig, pk) == false);
+
+// ---- 5. str_match / regex：pattern 与 haystack 都可含 NUL ----
+let rows = str_match(nul, "x" + nul + "y" + nul);
+check("str_match NUL 命中数", len(rows) == 2);
+check("str_match NUL 文本", get(rows[0], "text") == nul);
+check("str_match NUL 偏移", get(rows[0], "index") == 1);
+check("str_match NUL 第二处偏移", get(rows[1], "index") == 5);
+let gr = str_match("(a\0)(b+)", "za\0bbb");
+check("str_match NUL 捕获组", len(gr) == 1 && get(gr[0], "groups")[0] == "a\0");
+check("str_match 点号跨 NUL", len(str_match("a.b", nul)) == 1);
+check("regex 别名 haystack 含 NUL", len(regex("[0-9]+", "x\012y345")) == 2);
+
+// ---- 6. multipart：二进制 part body 含 NUL ----
+let body = "--N\r\n" +
+           "Content-Disposition: form-data; name=\"bin\"; filename=\"b.bin\"\r\n" +
+           "Content-Type: application/octet-stream\r\n\r\n" +
+           "A\0B" + "\r\n--N--\r\n";
+let parts = multipart(body, "multipart/form-data; boundary=N");
+check("multipart 解析含 NUL 的 part", len(parts) == 1);
+check("multipart part body 长度", len(get(parts[0], "body")) == 3);
+check("multipart part body 内容", get(parts[0], "body") == "A\0B");
+
+// ---- 7. 字符串工具：split/join/replace/upper/lower/trim/contains ----
+let sp = split(nul, "\0");
+check("split 以 NUL 分隔", len(sp) == 2 && sp[0] == "a" && sp[1] == "b");
+check("join 以 NUL 连接", join(["a", "b"], "\0") == nul);
+check("replace 替换 NUL", replace(nul, "\0", "-") == "a-b");
+check("replace 搜索串以 NUL 开头", replace("xa\0b", nul, "-") == "x-");
+check("upper 保留 NUL", upper(nul) == "A\0B");
+check("lower 保留 NUL", lower("A\0B") == nul);
+check("trim 保留 NUL", trim(" a\0b ") == nul);
+check("contains 命中 NUL", contains(nul, "\0") == true);
+check("contains 区分 NUL 后字节", contains("a\0X", "\0Y") == false);
+check("contains NUL 后匹配", contains("xa\0b", "a\0b") == true);
