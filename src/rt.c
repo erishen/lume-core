@@ -2141,6 +2141,36 @@ int64_t lume_any_eq(void *a, void *b)
     }
 }
 
+/* any against a scalar literal: box the scalar into a LumeSlot and reuse
+ * lume_any_eq's tag-aware comparison. Needed where an untyped value (a
+ * json()/sql_query() cell) is compared to a numeric or string literal —
+ * the scalar arrives as an IR i64/double/i8* and cannot be handed to
+ * lume_any_eq directly, which expects two pointers. */
+int64_t lume_any_eq_i64(void *a, int64_t v)
+{
+    LumeSlot s;
+    memset(&s, 0, sizeof s);
+    s.tag = LUME_SLOT_INT;
+    s.num = v;
+    return lume_any_eq(a, &s);
+}
+int64_t lume_any_eq_f64(void *a, double v)
+{
+    LumeSlot s;
+    memset(&s, 0, sizeof s);
+    s.tag = LUME_SLOT_FLOAT;
+    memcpy(&s.num, &v, sizeof v);
+    return lume_any_eq(a, &s);
+}
+int64_t lume_any_eq_str(void *a, const char *v)
+{
+    LumeSlot s;
+    memset(&s, 0, sizeof s);
+    s.tag = LUME_SLOT_STR;
+    s.str = v;
+    return lume_any_eq(a, &s);
+}
+
 /* ============ 13. Map helpers: len / print ============ */
 double lume_map_get_f(const LumeMap *m, const char *k, double dflt)
 {
