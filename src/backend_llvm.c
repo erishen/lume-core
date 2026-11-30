@@ -40,6 +40,11 @@
  * so the helper link must include them wherever the runtime object is used. */
 #define REGEX_OBJS "build/compat/regex/regcomp.o build/compat/regex/regexec.o " \
                    "build/compat/regex/regerror.o build/compat/regex/tre-mem.o"
+/* Keep in step with backend.c: the rt.c crypt bridges link the pure-C
+ * sha256/sha512/ed25519 cores built by `make all`. */
+#define CRYPTO_OBJS "build/compat/sha256/sha256.o " \
+                    "build/compat/sha512/sha512.o " \
+                    "build/compat/ed25519/ed25519.o"
 
 /* Requested by --no-pass; reset per process, so a single flag never leaks
  * from one compile into the next. */
@@ -323,14 +328,14 @@ int backend_llvm_native(const char *src_path, struct Node *prog,
 #if LUME_HAS_SQLITE
     /* sqlite lib dir comes as its own macro (whitespace-free by contract);
      * empty means the compiler's default paths (-lsqlite3 alone). */
-    snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s%s -lsqlite3",
+    snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s %s%s -lsqlite3",
              pick_cc(), out_path, obj_path, RT_OBJ, NATIVE_OBJ,
-             REGEX_OBJS, win_link ? "-lws2_32" : "-lm",
+             REGEX_OBJS, CRYPTO_OBJS, win_link ? "-lws2_32" : "-lm",
              LUME_SQLITE_LIBDIR[0] ? "-L" : "",
              LUME_SQLITE_LIBDIR[0] ? LUME_SQLITE_LIBDIR : "");
 #else
-    snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s", pick_cc(), out_path,
-             obj_path, RT_OBJ, NATIVE_OBJ, REGEX_OBJS,
+    snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s", pick_cc(), out_path,
+             obj_path, RT_OBJ, NATIVE_OBJ, REGEX_OBJS, CRYPTO_OBJS,
              win_link ? "-lws2_32" : "-lm");
 #endif
     if (run_cmd(cmd) != 0) {

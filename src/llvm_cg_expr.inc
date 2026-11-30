@@ -130,8 +130,21 @@ static Val cg_unary(CG *g, Node *n)
     Val o = cg_expr(g, n->as.unary.operand);
     if (!o.v) ERRV(g, "line %zu: bad unary operand", n->line);
 
-    if (n->as.unary.op == OP_NOT)
-        return val_make(type_prim(TY_BOOL), LLVMBuildNot(g->ab, o.v, "n"));
+    if (n->as.unary.op == OP_NOT) {
+        /* !x is type-dependent: bool is i1 (bitwise not); an int slot from
+         * get(m,k,0) needs `x == 0`, a float `x == 0.0`, a pointer `isNull`. */
+        TypeKind k = o.ty ? o.ty->kind : TY_ANY;
+        LLVMValueRef r;
+        if (k == TY_BOOL)
+            r = LLVMBuildNot(g->ab, o.v, "n");
+        else if (k == TY_INT)
+            r = LLVMBuildICmp(g->ab, LLVMIntEQ, o.v, LLVMConstInt(g->i64, 0, 0), "n");
+        else if (k == TY_FLOAT)
+            r = LLVMBuildFCmp(g->ab, LLVMRealOEQ, o.v, LLVMConstReal(g->dbl, 0.0), "n");
+        else
+            r = LLVMBuildIsNull(g->ab, o.v, "n");
+        return val_make(type_prim(TY_BOOL), r);
+    }
 
     if (!o.ty || (o.ty->kind != TY_INT && o.ty->kind != TY_FLOAT))
         ERRV(g, "line %zu: unary '-' needs a numeric operand", n->line);
@@ -197,6 +210,9 @@ static LLVMValueRef cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
         LLVMTypeRef at2[2] = { g->i8ptr,
                                scalar_k == TY_FLOAT ? g->dbl :
                                scalar_k == TY_STRING ? g->i8ptr : g->i64 };
+        /* bool literal is an i1; the i64 helper needs it widened. */
+        if (scalar_k == TY_BOOL)
+            scalar_v = LLVMBuildZExt(g->ab, scalar_v, g->i64, "anyeqb");
         LLVMValueRef eq64 = LLVMBuildCall2(g->ab,
                 LLVMFunctionType(g->i64, at2, 2, 0),
                 rt_decl(g, fn, g->i64, at2, 2),
@@ -232,15 +248,24 @@ static LLVMValueRef cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
         (ak == TY_BOOL && bk == TY_BOOL) ||
         ((ak == TY_NULL || bk == TY_NULL) && a_ptr && b_ptr) ||
         (ak == TY_FUNC && bk == TY_FUNC);
-    if (self_typed || ((ak == TY_INT || ak == TY_FLOAT) &&
-                       (bk == TY_INT || bk == TY_FLOAT))) {
-        /* Numeric: cg_binary's promotion already widened a mixed int/float
-         * pair to double, so a float here means both sides are float. */
+    if (self_typed || ((ak == TY_INT || ak == TY_FLOAT || ak == TY_BOOL) &&
+                       (bk == TY_INT || bk == TY_FLOAT || bk == TY_BOOL))) {
+        /* bool == bool is self_typed (i1 compare); an int/bool mix widens
+         * the i1 to i64 (get(m,"ok",false) == true). Numeric: cg_binary's
+         * promotion already widened mixed int/float to double. */
         unsigned pred[2] = { 0, 0 };
-        if (ak == TY_FLOAT) {
+        if (!self_typed && (ak == TY_FLOAT || bk == TY_FLOAT)) {
+            if (ak == TY_BOOL) a.v = LLVMBuildZExt(g->ab, a.v, g->i64, "bz");
+            if (bk == TY_BOOL) b.v = LLVMBuildZExt(g->ab, b.v, g->i64, "bz");
+            if (ak != TY_FLOAT) a.v = LLVMBuildSIToFP(g->ab, a.v, g->dbl, "if");
+            if (bk != TY_FLOAT) b.v = LLVMBuildSIToFP(g->ab, b.v, g->dbl, "if");
             pred[0] = LLVMRealOEQ; pred[1] = LLVMRealONE;
             return LLVMBuildFCmp(g->ab, (LLVMRealPredicate)pred[ne ? 1 : 0],
                                  a.v, b.v, "c");
+        }
+        if (!self_typed) {
+            if (ak == TY_BOOL) a.v = LLVMBuildZExt(g->ab, a.v, g->i64, "bz");
+            if (bk == TY_BOOL) b.v = LLVMBuildZExt(g->ab, b.v, g->i64, "bz");
         }
         pred[0] = LLVMIntEQ; pred[1] = LLVMIntNE;
         return LLVMBuildICmp(g->ab, (LLVMIntPredicate)pred[ne ? 1 : 0],
