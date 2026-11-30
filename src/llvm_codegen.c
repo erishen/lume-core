@@ -43,6 +43,7 @@
 
 #include "lume.h"
 #include "llvm_codegen.h"
+#include "lume_str_abi.h"
 
 /* The checker's ANY singleton. A list is spelled the same whatever it holds,
  * but a Val still needs a Type and `any` is the honest one. */
@@ -350,24 +351,41 @@ static LLVMTypeRef ty_from_spelling(CG *g, const char *s)
     return NULL;
 }
 
-/* Build `@lume.strN` from an explicit length (the lexer's token is not
- * guaranteed to be NUL-terminated) and return an i8* to its first byte. */
+/* Build `@lume.strN` with the P13 header followed by the payload (the lexer's
+ * token is not guaranteed to be NUL-terminated). Return an i8* to DATA, i.e.
+ * header + LUME_STR_HDR — the same pointer shape rt.c's lume_alloc_str gives. */
 static LLVMValueRef cg_string_val(CG *g, const char *text, size_t len)
 {
-    LLVMTypeRef arr = LLVMArrayType(LLVMInt8TypeInContext(g->ctx), (unsigned)len + 1);
-    LLVMValueRef init = LLVMConstStringInContext(g->ctx, text, (unsigned)len, 0);
+    size_t cap = len + 1 < LUME_STR_HDR ? LUME_STR_HDR : len + 1;
+    size_t total = LUME_STR_HDR + cap;
+    char *raw = (char *)calloc(1, total);
+    if (!raw) { fprintf(stderr, "lume: string global allocation failed\n"); exit(70); }
+    LumeStrHdr sh;
+    sh.len = (int64_t)len;
+    sh.cap = (int64_t)cap;
+    sh.magic = LUME_STR_MAGIC;
+    sh.reserved = 0;
+    memcpy(raw, &sh, sizeof sh);
+    if (len) memcpy(raw + LUME_STR_HDR, text, len);
+
+    /* LLVMConstStringInContext appends a terminator even with AddNull=0 on
+     * this build, so the array must be one byte longer than `total`. */
+    LLVMTypeRef arr = LLVMArrayType(LLVMInt8TypeInContext(g->ctx), (unsigned)total + 1);
+    LLVMValueRef init = LLVMConstStringInContext(g->ctx, raw, (unsigned)total, 0);
+    free(raw);
     LLVMValueRef gv = LLVMAddGlobal(g->mod, arr, "lume.str");
     LLVMSetInitializer(gv, init);
     LLVMSetLinkage(gv, LLVMPrivateLinkage);
     LLVMSetUnnamedAddr(gv, 1);
 
     LLVMValueRef zero = LLVMConstInt(g->i64, 0, 0);
-    LLVMValueRef idx[2] = { zero, zero };
+    LLVMValueRef off = LLVMConstInt(g->i64, LUME_STR_HDR, 0);
+    LLVMValueRef idx[2] = { zero, off };
     AT(g);
-    /* LLVM 23 dropped the pointer-typed legacy overloads in favour of the
-     * explicit element type, so GEPs are spelled ...2 and pass Ty by hand.
-     * Here the element type is i8 (the array is [len+1 x i8]). */
-    return LLVMBuildInBoundsGEP2(g->ab, LLVMInt8TypeInContext(g->ctx), gv, idx, 2, "s");
+    /* LLVM 23's GEP2 takes the *source element type* of the pointer. The
+     * global is [total+1 x i8], so that type — not i8 — must be passed here;
+     * using i8 with a non-zero second index crashes the builder. */
+    return LLVMBuildInBoundsGEP2(g->ab, arr, gv, idx, 2, "s");
 }
 
 static Val val_make(Type *ty, LLVMValueRef v)
