@@ -36,6 +36,8 @@
  * which pass arguments in plain integer registers.
  */
 
+#include "lume_str_abi.h"
+
 #include <math.h>
 #include <regex.h>
 #include <stdint.h>
@@ -145,20 +147,65 @@ int64_t lume_print_null(void)
  * checker is what keeps them honest.
  * ------------------------------------------------------------------ */
 
+/* ============ 2. String allocation & runtime helpers (P13 ABI) ============
+ *
+ * P13: every runtime string is a 32-byte header followed by its bytes. The
+ * pointer handed to IR / bridges points at the DATA, so existing fputs/%s
+ * code keeps working; the byte length lives at s-32. Keeping the data pointer
+ * (rather than the header pointer) as the ABI value is what preserves the
+ * +16 tag probe in ctr_kind()/ptr_is_slot(): short strings still have zeroed
+ * padding past their data, exactly as under the old LUME_STR_MIN scheme.
+ */
+static char *lume_alloc_str(const void *src, size_t len)
+{
+    size_t cap = len + 1 < LUME_STR_HDR ? LUME_STR_HDR : len + 1;
+    char *p = (char *)calloc(1, LUME_STR_HDR + cap);
+    if (!p) return NULL;
+    LumeStrHdr *h = (LumeStrHdr *)(void *)p;
+    h->len = (int64_t)len;
+    h->cap = (int64_t)cap;
+    h->magic = LUME_STR_MAGIC;
+    if (src && len) memcpy(p + LUME_STR_HDR, src, len);
+    return p + LUME_STR_HDR;
+}
+
+/* Length of a runtime string. The magic check keeps the helper usable on the
+ * handful of plain C strings that still live inside rt.c (error text, printf
+ * formats); every value crossing the IR/bridge boundary carries the header. */
+static int64_t lume_str_len(const char *s)
+{
+    if (!s) return 0;
+    const LumeStrHdr *h = (const LumeStrHdr *)(void *)(s - LUME_STR_HDR);
+    return h->magic == LUME_STR_MAGIC ? h->len : (int64_t)strlen(s);
+}
+
+/* Fix up the header when a caller allocates with an upper-bound capacity and
+ * writes fewer bytes (base64 padding, JSON escape buffers). */
+static void lume_str_set_len(char *s, int64_t n)
+{
+    if (s) ((LumeStrHdr *)(void *)(s - LUME_STR_HDR))->len = n;
+}
+
+/* P13 strings hand out the DATA pointer, so free() must step back over the
+ * header. Calling free() on the data pointer corrupts the heap. */
+static void lume_str_free(char *s)
+{
+    if (s) free((void *)(s - LUME_STR_HDR));
+}
+
+/* Duplicate preserving embedded NULs. Use this instead of dup_str() when the
+ * source is a runtime string; dup_str() remains the C-literal helper. */
+static char *lume_dup_str(const char *s)
+{
+    if (!s) return lume_alloc_str(NULL, 0);
+    int64_t n = lume_str_len(s);
+    return lume_alloc_str(s, (size_t)n);
+}
+
 static char *dup_str(const char *s)
 {
-/* ============ 2. String allocation & runtime helpers (LUME_STR_MIN) ============ */
-    /* Every heap string gets at least LUME_STR_MIN zeroed bytes, even a
-     * 1-char one: lume_any_eq tells a string from a container by reading the
-     * container `kind` tag at a fixed offset, and a short malloc would make
-     * that read run off the allocation. calloc also keeps those bytes
-     * determinate rather than indeterminate. */
-    enum { LUME_STR_MIN = 32 };
-    size_t n = strlen(s) + 1;
-    if (n < LUME_STR_MIN) n = LUME_STR_MIN;
-    char *p = (char *)calloc(1, n);
-    if (p) memcpy(p, s, strlen(s) + 1);
-    return p;
+    if (!s) return lume_alloc_str(NULL, 0);
+    return lume_alloc_str(s, strlen(s));
 }
 
 char *lume_bi_str_i64(int64_t v)
@@ -248,11 +295,10 @@ char *lume_bi_cat(const char *a, const char *b, int64_t alen, int64_t blen)
 {
     size_t na = rt_str_len(a, alen);
     size_t nb = rt_str_len(b, blen);
-    char *p = malloc(na + nb + 1);
+    char *p = lume_alloc_str(NULL, na + nb);
     if (!p) return NULL;
     memcpy(p, a, na);
     memcpy(p + na, b, nb);
-    p[na + nb] = '\0';
     lume_rt_str_remember(p, na + nb);
     return p;
 }
@@ -2054,7 +2100,9 @@ int64_t lume_str_eq(const char *a, const char *b)
 {
     if (a == b) return 1;
     if (!a || !b) return 0;
-    return strcmp(a, b) == 0;
+    int64_t na = lume_str_len(a), nb = lume_str_len(b);
+    if (na != nb) return 0;
+    return na == 0 || memcmp(a, b, (size_t)na) == 0;
 }
 
 /* ---- structural equality (SPEC 1.8) ------------------------------------
@@ -2790,10 +2838,8 @@ char *lume_bi_substr(const char *s, int64_t start, int64_t len, int64_t slen)
     if (start < 0) start = 0;
     if (start > n) start = n;
     if (len < 0 || start + len > n) len = n - start;
-    char *p = malloc((size_t)len + 1);
+    char *p = lume_alloc_str(s + start, (size_t)len);
     if (!p) return NULL;
-    memcpy(p, s + start, (size_t)len);
-    p[len] = '\0';
     lume_rt_str_remember(p, (size_t)len);
     return p;
 }
@@ -5545,7 +5591,7 @@ char *lume_bi_base64_encode(const char *s, int64_t len)
     size_t n = rt_str_len(s, len);
     if (n == 0) return dup_str("");
     size_t outlen = ((n + 2) / 3) * 4;
-    char *buf = (char *)calloc(1, outlen + 1);
+    char *buf = lume_alloc_str(NULL, outlen);
     if (!buf) return rt_crypt_badarg("base64_encode(): out of memory");
     size_t o = 0, i = 0;
     while (i < n) {
@@ -5574,7 +5620,7 @@ char *lume_bi_base64_decode(const char *s, int64_t len)
     if (n % 4 != 0)
         return rt_crypt_badarg("base64_decode(): length must be a multiple of 4");
     size_t outcap = (n / 4) * 3;
-    char *buf = (char *)calloc(1, outcap + 1);
+    char *buf = lume_alloc_str(NULL, outcap);
     if (!buf) return rt_crypt_badarg("base64_decode(): out of memory");
     size_t o = 0;
     for (size_t g = 0; g < n; g += 4) {
@@ -5583,15 +5629,15 @@ char *lume_bi_base64_decode(const char *s, int64_t len)
             char c = s[g + k];
             if (c == '=') { pad++; pad_seen = 1; v[k] = 0; }
             else {
-                if (pad_seen) { free(buf);
+                if (pad_seen) { lume_str_free(buf);
                     return rt_crypt_badarg("base64_decode(): misplaced padding"); }
                 int idx = rt_b64_index(c);
-                if (idx < 0) { free(buf);
+                if (idx < 0) { lume_str_free(buf);
                     return rt_crypt_badarg("base64_decode(): invalid character"); }
                 v[k] = idx;
             }
         }
-        if (pad > 2) { free(buf);
+        if (pad > 2) { lume_str_free(buf);
             return rt_crypt_badarg("base64_decode(): misplaced padding"); }
         unsigned int triple = ((unsigned)v[0] << 18) | ((unsigned)v[1] << 12)
                             | ((unsigned)v[2] << 6) | (unsigned)v[3];
@@ -5600,6 +5646,7 @@ char *lume_bi_base64_decode(const char *s, int64_t len)
         if (pad < 1) buf[o++] = (char)(triple & 0xff);
     }
     buf[o] = '\0';
+    lume_str_set_len(buf, o);        /* padding makes o < outcap */
     lume_rt_str_remember(buf, o);
     return buf;
 }

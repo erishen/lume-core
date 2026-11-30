@@ -19,6 +19,7 @@
 #include "lume.h"
 #include "irbuf.h"
 #include "codegen_internal.h"
+#include "lume_str_abi.h"
 
 static Val cg_binary(CG *g, Node *n);
 static char *cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line);
@@ -41,14 +42,30 @@ char *cg_string_val(CG *g, const char *text, size_t len)
 {
     int id = g->sid++;
 
-    /* Escape into a scratch buffer first: the `[N x i8]` size depends on the
-     * *escaped* length (a source newline becomes 4 escaped bytes), and the
-     * header has to be written before its own payload. */
+    /* P13: the IR global carries the string header AND its bytes, so a
+     * literal has a provable byte length at runtime without any allocation
+     * or registration. The returned pointer is the DATA pointer (offset 32),
+     * matching every heap string produced by rt.c's lume_alloc_str(). */
+    size_t cap = len + 1 < LUME_STR_HDR ? LUME_STR_HDR : len + 1;
+    size_t total = LUME_STR_HDR + cap;
+    unsigned char *raw = (unsigned char *)calloc(1, total);
+    if (!raw) ERR(g, "internal: string global allocation failed");
+    LumeStrHdr sh;
+    sh.len = (int64_t)len;
+    sh.cap = (int64_t)cap;
+    sh.magic = LUME_STR_MAGIC;
+    sh.reserved = 0;
+    memcpy(raw, &sh, sizeof sh);
+    if (len) memcpy(raw + LUME_STR_HDR, text, len);
+
+    /* Escape into a scratch buffer first: header bytes include NULs and
+     * control bytes, so the `[N x i8]` size depends on the escaped form. */
     IrBuf esc;
     irbuf_init(&esc);
-    size_t esclen = irbuf_emit_ir_string(&esc, text, len);
-    if (esclen > len * 4)
-        ERR(g, "internal: string escape grew too much (%zu > %zu)", esclen, len * 4);
+    size_t esclen = irbuf_emit_ir_string(&esc, (const char *)raw, total);
+    free(raw);
+    if (esclen != total)
+        ERR(g, "internal: string escape length mismatch (%zu != %zu)", esclen, total);
 
     /* The global belongs to the module-globals section, never to the function
      * body that first mentions it. Text goes through irbuf_puts because it
@@ -63,8 +80,8 @@ char *cg_string_val(CG *g, const char *text, size_t len)
 
     char name[48];
     snprintf(name, sizeof name, "%%s%d", id);
-    EMIT(g, "  %s = getelementptr inbounds [%zu x i8], [%zu x i8]* @.str%d, i64 0, i64 0\n",
-         name, esclen + 1, esclen + 1, id);
+    EMIT(g, "  %s = getelementptr inbounds [%zu x i8], [%zu x i8]* @.str%d, i64 0, i64 %d\n",
+         name, esclen + 1, esclen + 1, id, LUME_STR_HDR);
     return xstrdup(name);
 }
 
