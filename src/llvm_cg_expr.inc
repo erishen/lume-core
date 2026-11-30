@@ -3,18 +3,20 @@
  * Do not compile this file on its own. */
 
 /* Unescaped byte length of a string-literal argument (embedded NUL counted),
- * or -1 for non-literals. Defined here (not llvm_cg_call.inc) so the string
- * `+` branch below can use it — expr.inc is included before call.inc. */
+ * or -2 for non-literals (ask rt.c's registry, fall back to strlen). Defined
+ * here (not llvm_cg_call.inc) so the string `+` branch below can use it —
+ * expr.inc is included before call.inc. */
+#define LUME_LEN_DYNAMIC (-2)
 static int64_t cg_str_literal_len(Node *arg)
 {
     if (!arg || arg->type != N_LITERAL || arg->as.lit.kind != LIT_STR)
-        return -1;
+        return LUME_LEN_DYNAMIC;
     const char *t = arg->as.lit.text;
     size_t len = (size_t)arg->as.lit.len;
     if (len >= 2 && t[0] == '"' && t[len - 1] == '"') { t++; len -= 2; }
     size_t ulen = 0;
     char *u = lume_unescape(t, len, &ulen);
-    if (!u) return -1;
+    if (!u) return LUME_LEN_DYNAMIC;
     free(u);
     return (int64_t)ulen;
 }

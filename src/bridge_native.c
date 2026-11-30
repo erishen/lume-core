@@ -292,6 +292,13 @@ char *lume_bi_read_file(const char *path)
 /* write_file(path, data): atomically replace (tmp + rename); true on
  * success. Mirror of native_write_file, including the Windows rename quirk
  * (MSVCRT refuses to replace an existing file). */
+#if LUME_HAS_SQLITE
+/* Only the native backend links rt.o; the interpreter's bridge_native.o does
+ * not, so keep the registry lookup behind the same flag that marks the native
+ * build (backend.c compiles that object with -DLUME_HAS_SQLITE=1). */
+extern size_t lume_rt_str_len(const char *s, int64_t len);
+#endif
+
 long long lume_bi_write_file(const char *path, const char *data, int64_t dlen)
 {
     if (!path || !data) return 0;
@@ -300,9 +307,14 @@ long long lume_bi_write_file(const char *path, const char *data, int64_t dlen)
     snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
-    /* dlen>=0 is the literal's byte length (embedded NUL counted); -1 asks
-     * for strlen(), matching the native C-string contract. */
+    /* dlen>=0 is the literal's byte length (embedded NUL counted); -2 asks
+     * rt.c's registry for bridge-produced binary data, -1 keeps the plain
+     * native C-string contract. */
+#if LUME_HAS_SQLITE
+    size_t len = lume_rt_str_len(data, dlen);
+#else
     size_t len = dlen >= 0 ? (size_t)dlen : strlen(data);
+#endif
     size_t wrote = len ? fwrite(data, 1, len, f) : 0;
     int ok = (fclose(f) == 0) && (wrote == len);
     if (ok) {

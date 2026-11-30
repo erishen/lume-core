@@ -1281,19 +1281,21 @@ static char *cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
 }
 
 /* Byte length of a string literal AFTER language-level unescaping, so a
- * literal like "a\0b" reports 3 (embedded NUL counted). Returns -1 for any
- * non-literal argument — the native string ABI is a bare i8* with no length,
- * so only literals carry a provable length to the base64 bridges. */
+ * literal like "a\0b" reports 3 (embedded NUL counted). Returns -2 for any
+ * non-literal argument: the native string ABI is still a bare i8*, so the
+ * bridge asks rt.c's best-effort registry whether that pointer came from
+ * cat()/substr()/base64_decode() and carries a known byte length. */
+#define LUME_LEN_DYNAMIC (-2)
 int64_t cg_str_literal_len(Node *arg)
 {
     if (!arg || arg->type != N_LITERAL || arg->as.lit.kind != LIT_STR)
-        return -1;
+        return LUME_LEN_DYNAMIC;
     const char *t = arg->as.lit.text;
     size_t len = (size_t)arg->as.lit.len;
     if (len >= 2 && t[0] == '"' && t[len - 1] == '"') { t++; len -= 2; }
     size_t ulen = 0;
     char *u = lume_unescape(t, len, &ulen);
-    if (!u) return -1;
+    if (!u) return LUME_LEN_DYNAMIC;
     free(u);
     return (int64_t)ulen;
 }
