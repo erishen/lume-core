@@ -2,24 +2,6 @@
  * Textually included by llvm_codegen.c (single translation unit).
  * Do not compile this file on its own. */
 
-/* Unescaped byte length of a string-literal argument (embedded NUL counted),
- * or -2 for non-literals (ask rt.c's registry, fall back to strlen). Defined
- * here (not llvm_cg_call.inc) so the string `+` branch below can use it —
- * expr.inc is included before call.inc. */
-#define LUME_LEN_DYNAMIC (-2)
-static int64_t cg_str_literal_len(Node *arg)
-{
-    if (!arg || arg->type != N_LITERAL || arg->as.lit.kind != LIT_STR)
-        return LUME_LEN_DYNAMIC;
-    const char *t = arg->as.lit.text;
-    size_t len = (size_t)arg->as.lit.len;
-    if (len >= 2 && t[0] == '"' && t[len - 1] == '"') { t++; len -= 2; }
-    size_t ulen = 0;
-    char *u = lume_unescape(t, len, &ulen);
-    if (!u) return LUME_LEN_DYNAMIC;
-    free(u);
-    return (int64_t)ulen;
-}
 
 /* The vendored frontend exports no node-name helper; keep a local table so
  * "not supported yet" errors point at the actual construct. */
@@ -473,18 +455,13 @@ static Val cg_binary(CG *g, Node *n)
             if (!fn) fn = LLVMAddFunction(g->mod, "lume_slot_str_scalar", sft);
             av = LLVMBuildCall2(g->ab, sft, fn, (LLVMValueRef[]){ a.v }, 1, "astr");
         }
-        LLVMTypeRef at[4] = { g->i8ptr, g->i8ptr, g->i64, g->i64 };
-        LLVMTypeRef ft = LLVMFunctionType(g->i8ptr, at, 4, 0);
+        LLVMTypeRef at[2] = { g->i8ptr, g->i8ptr };
+        LLVMTypeRef ft = LLVMFunctionType(g->i8ptr, at, 2, 0);
         LLVMValueRef fn = LLVMGetNamedFunction(g->mod, "lume_bi_cat");
         if (!fn) fn = LLVMAddFunction(g->mod, "lume_bi_cat", ft);
-        int64_t alen = cg_str_literal_len(n->as.binary.left);
-        int64_t blen = cg_str_literal_len(n->as.binary.right);
         return val_make(type_prim(TY_STRING),
                         LLVMBuildCall2(g->ab, ft, fn,
-                                       (LLVMValueRef[]){ av, bv,
-                                           LLVMConstInt(g->i64, (uint64_t)alen, 1),
-                                           LLVMConstInt(g->i64, (uint64_t)blen, 1) },
-                                       4, "cat"));
+                                       (LLVMValueRef[]){ av, bv }, 2, "cat"));
     }
 
     if (n->as.binary.op >= OP_EQ && n->as.binary.op <= OP_GE) {
@@ -566,20 +543,12 @@ static Val cg_binary(CG *g, Node *n)
 
 static Val cg_len_of(CG *g, const char *fn, LLVMValueRef obj, Node *arg)
 {
+    (void)arg;   /* P13: length now lives in the string header, not the AST */
     AT(g);
-    /* Only the string helper takes the extra literal-length arg; list/map
-     * length helpers keep their single i8* parameter. */
-    int is_str = strcmp(fn, "lume_bi_len_s") == 0;
-    LLVMTypeRef p[2] = { g->i8ptr, g->i64 };
-    LLVMValueRef v[2] = { obj, NULL };
-    int np = 1;
-    if (is_str) {
-        v[1] = LLVMConstInt(g->i64,
-                            (uint64_t)cg_str_literal_len(arg), 1);
-        np = 2;
-    }
-    LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p, np, 0),
-                                    rt_decl(g, fn, g->i64, p, np), v, np, "len");
+    LLVMTypeRef p[1] = { g->i8ptr };
+    LLVMValueRef v[1] = { obj };
+    LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p, 1, 0),
+                                    rt_decl(g, fn, g->i64, p, 1), v, 1, "len");
     return r ? val_make(type_prim(TY_INT), r) : (Val){ NULL, NULL };
 }
 

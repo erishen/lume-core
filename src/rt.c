@@ -149,63 +149,16 @@ int64_t lume_print_null(void)
 
 /* ============ 2. String allocation & runtime helpers (P13 ABI) ============
  *
- * P13: every runtime string is a 32-byte header followed by its bytes. The
- * pointer handed to IR / bridges points at the DATA, so existing fputs/%s
- * code keeps working; the byte length lives at s-32. Keeping the data pointer
- * (rather than the header pointer) as the ABI value is what preserves the
- * +16 tag probe in ctr_kind()/ptr_is_slot(): short strings still have zeroed
- * padding past their data, exactly as under the old LUME_STR_MIN scheme.
+ * The ABI helpers (lume_alloc_str / lume_str_len / lume_dup_str / ...) live in
+ * lume_str_abi.h so bridge_native.c can use them without linking rt.o.
+ *
+ * dup_str() is the C-literal helper: it copies up to the first NUL. Runtime
+ * strings crossing the IR boundary already carry a header, so lume_dup_str()
+ * is the one to use when an embedded NUL must survive.
  */
-static char *lume_alloc_str(const void *src, size_t len)
-{
-    size_t cap = len + 1 < LUME_STR_HDR ? LUME_STR_HDR : len + 1;
-    char *p = (char *)calloc(1, LUME_STR_HDR + cap);
-    if (!p) return NULL;
-    LumeStrHdr *h = (LumeStrHdr *)(void *)p;
-    h->len = (int64_t)len;
-    h->cap = (int64_t)cap;
-    h->magic = LUME_STR_MAGIC;
-    if (src && len) memcpy(p + LUME_STR_HDR, src, len);
-    return p + LUME_STR_HDR;
-}
-
-/* Length of a runtime string. The magic check keeps the helper usable on the
- * handful of plain C strings that still live inside rt.c (error text, printf
- * formats); every value crossing the IR/bridge boundary carries the header. */
-static int64_t lume_str_len(const char *s)
-{
-    if (!s) return 0;
-    const LumeStrHdr *h = (const LumeStrHdr *)(void *)(s - LUME_STR_HDR);
-    return h->magic == LUME_STR_MAGIC ? h->len : (int64_t)strlen(s);
-}
-
-/* Fix up the header when a caller allocates with an upper-bound capacity and
- * writes fewer bytes (base64 padding, JSON escape buffers). */
-static void lume_str_set_len(char *s, int64_t n)
-{
-    if (s) ((LumeStrHdr *)(void *)(s - LUME_STR_HDR))->len = n;
-}
-
-/* P13 strings hand out the DATA pointer, so free() must step back over the
- * header. Calling free() on the data pointer corrupts the heap. */
-static void lume_str_free(char *s)
-{
-    if (s) free((void *)(s - LUME_STR_HDR));
-}
-
-/* Duplicate preserving embedded NULs. Use this instead of dup_str() when the
- * source is a runtime string; dup_str() remains the C-literal helper. */
-static char *lume_dup_str(const char *s)
-{
-    if (!s) return lume_alloc_str(NULL, 0);
-    int64_t n = lume_str_len(s);
-    return lume_alloc_str(s, (size_t)n);
-}
-
 static char *dup_str(const char *s)
 {
-    if (!s) return lume_alloc_str(NULL, 0);
-    return lume_alloc_str(s, strlen(s));
+    return lume_cstr_dup(s);
 }
 
 char *lume_bi_str_i64(int64_t v)
@@ -224,82 +177,19 @@ char *lume_bi_str_double(double v)
 
 char *lume_bi_str_bool(int64_t v) { return dup_str(v ? "true" : "false"); }
 
-/* Native bridges take an optional explicit byte length for string arguments.
- *
- *   len >= 0  the emitter proved the argument is a string literal; the value
- *             is its unescaped byte count (embedded NUL included).
- *   len == -1 plain native C-string contract: strlen().
- *   len == -2 DYNAMIC: look up a bridge-produced string in the registry
- *             below, and fall back to strlen() when it was never registered.
- *
- * -2 is what the emitters pass for every non-literal argument. It closes the
- * common chaining gap ("sha256(base64_decode(...))", "cat(...)" fed to len()
- * or write_file) without changing the i8* / i64 bridge signatures or taking
- * on the P13 value-representation redesign. The registry is strictly
- * best-effort: a collision or an unregistered pointer only restores the old
- * strlen() truncation, it can never produce a wrong length. Entries are never
- * removed because native strings are not freed (no GC in the compiled ABI). */
-#define LUME_LEN_DYNAMIC (-2)
-#define RT_LEN_CACHE_BITS 12
-#define RT_LEN_CACHE_SIZE (1u << RT_LEN_CACHE_BITS)
-#define RT_LEN_PROBE_MAX 8
+/* P13: every string crossing the IR boundary carries its byte length in
+ * the header, so bridges no longer need an explicit i64 length argument or
+ * the old pointer->length registry. lume_str_len() reads the header directly;
+ * plain C strings kept inside this TU still fall back to strlen(). */
 
-static struct { const char *p; size_t n; } rt_len_cache[RT_LEN_CACHE_SIZE];
-
-static size_t rt_len_slot(const char *p)
+char *lume_bi_cat(const char *a, const char *b)
 {
-    uintptr_t h = (uintptr_t)p;
-    h ^= h >> 33;
-    h *= (uintptr_t)0xff51afd7ed558ccdULL;
-    h ^= h >> 33;
-    return (size_t)h & (RT_LEN_CACHE_SIZE - 1);
-}
-
-void lume_rt_str_remember(const char *s, size_t n)
-{
-    if (!s) return;
-    size_t i = rt_len_slot(s);
-    for (size_t k = 0; k < RT_LEN_PROBE_MAX; k++) {
-        size_t at = (i + k) & (RT_LEN_CACHE_SIZE - 1);
-        if (rt_len_cache[at].p == s || !rt_len_cache[at].p) {
-            rt_len_cache[at].p = s;
-            rt_len_cache[at].n = n;
-            return;
-        }
-    }
-    /* Table locally full: overwrite the home slot. Losing an entry only
-     * degrades that pointer to strlen(), never a memory-safety issue. */
-    rt_len_cache[i].p = s;
-    rt_len_cache[i].n = n;
-}
-
-static size_t rt_str_len(const char *s, int64_t len)
-{
-    if (len >= 0) return (size_t)len;
-    if (len == LUME_LEN_DYNAMIC && s) {
-        size_t i = rt_len_slot(s);
-        for (size_t k = 0; k < RT_LEN_PROBE_MAX; k++) {
-            size_t at = (i + k) & (RT_LEN_CACHE_SIZE - 1);
-            if (!rt_len_cache[at].p) break;
-            if (rt_len_cache[at].p == s) return rt_len_cache[at].n;
-        }
-    }
-    return s ? strlen(s) : 0;
-}
-
-/* bridge_native.c is compiled into the interpreter too, where rt.o is absent.
- * It links against this wrapper only in native builds (LUME_HAS_SQLITE). */
-size_t lume_rt_str_len(const char *s, int64_t len) { return rt_str_len(s, len); }
-
-char *lume_bi_cat(const char *a, const char *b, int64_t alen, int64_t blen)
-{
-    size_t na = rt_str_len(a, alen);
-    size_t nb = rt_str_len(b, blen);
+    size_t na = (size_t)lume_str_len(a);
+    size_t nb = (size_t)lume_str_len(b);
     char *p = lume_alloc_str(NULL, na + nb);
     if (!p) return NULL;
-    memcpy(p, a, na);
-    memcpy(p + na, b, nb);
-    lume_rt_str_remember(p, na + nb);
+    if (na) memcpy(p, a, na);
+    if (nb) memcpy(p + na, b, nb);
     return p;
 }
 
@@ -909,8 +799,8 @@ double lume_bi_chisq_cdf(double x, double df)
 
 int64_t   lume_bi_int(double v)  { return (int64_t)v; }
 double lume_bi_float(int64_t v)  { return (double)v; }
-int64_t lume_bi_len_s(const char *s, int64_t len)
-{ return (int64_t)rt_str_len(s, len); }
+int64_t lume_bi_len_s(const char *s)
+{ return lume_str_len(s); }
 
 /* ------------------------------------------------------------------ *
  * List and map objects.
@@ -1215,10 +1105,28 @@ static void jb_putc(JsonBuf *b, char c)
 
 static void jb_puts(JsonBuf *b, const char *s) { while (*s) jb_putc(b, *s++); }
 
+static void jb_putn(JsonBuf *b, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) jb_putc(b, s[i]);
+}
+
+/* Hand a finished JsonBuf back as a P13 string. `\0` was appended by the
+ * caller, so it is not part of the byte length. */
+static char *jb_take(JsonBuf *b)
+{
+    size_t n = b->len ? b->len - 1 : 0;
+    char *s = lume_alloc_str(b->p, n);
+    free(b->p);
+    b->p = NULL; b->len = b->cap = 0;
+    return s;
+}
+
 static void jb_escape(JsonBuf *b, const char *s)
 {
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        switch (*p) {
+    size_t n = (size_t)lume_str_len(s);
+    for (size_t k = 0; k < n; k++) {
+        const unsigned char c = (const unsigned char)s[k];
+        switch (c) {
         case '"':  jb_puts(b, "\\\""); break;
         case '\\': jb_puts(b, "\\\\"); break;
         case '\n': jb_puts(b, "\\n");  break;
@@ -1227,12 +1135,12 @@ static void jb_escape(JsonBuf *b, const char *s)
         case '\b': jb_puts(b, "\\b");  break;
         case '\f': jb_puts(b, "\\f");  break;
         default:
-            if (*p < 0x20) {
+            if (c < 0x20) {
                 char tmp[8];
-                snprintf(tmp, sizeof tmp, "\\u%04x", *p);
+                snprintf(tmp, sizeof tmp, "\\u%04x", c);
                 jb_puts(b, tmp);
             } else {
-                jb_putc(b, (char)*p);
+                jb_putc(b, (char)c);
             }
         }
     }
@@ -1305,7 +1213,7 @@ char *lume_rt_to_json_obj(const void *obj)
     s.num = (int64_t)(intptr_t)obj;
     slot_to_json(&b, s);
     jb_putc(&b, '\0');
-    return b.p;
+    return jb_take(&b);
 }
 
 /* Entry point for stringify() on a string: the interpreter's json_append_value
@@ -1318,7 +1226,7 @@ char *lume_rt_quote_str(const char *s)
     if (s) jb_escape(&b, s);
     jb_putc(&b, '"');
     jb_putc(&b, '\0');
-    return b.p;
+    return jb_take(&b);
 }
 
 /* Element access for the three statically known element types — the call
@@ -2619,7 +2527,7 @@ char *lume_slot_str(const LumeSlot *s)
     JsonBuf b = { 0, 0, 0 };
     slot_to_json(&b, *s);
     jb_putc(&b, '\0');
-    return b.p;
+    return jb_take(&b);
 }
 
 /* str() on a boxed slot in a scalar position (str(j["k"])): the
@@ -2631,11 +2539,11 @@ char *lume_slot_str_scalar(const LumeSlot *s)
 {
     if (!s) return dup_str("null");
     if (s->tag == LUME_SLOT_STR)
-        return dup_str(s->str ? s->str : "");
+        return lume_dup_str(s->str ? s->str : "");
     JsonBuf b = { 0, 0, 0 };
     slot_to_json(&b, *s);
     jb_putc(&b, '\0');
-    return b.p;
+    return jb_take(&b);
 }
 
 /* ------------------------------------------------------------------ *
@@ -2664,16 +2572,15 @@ char *lume_slot_str_scalar(const LumeSlot *s)
 static char *case_map(const char *s, int dir)
 {
     if (!s) return dup_str("");
-    size_t n = strlen(s);
-    char *p = malloc(n + 1);
+    size_t n = (size_t)lume_str_len(s);
+    char *p = lume_alloc_str(s, n);        /* copy, then map in place */
     if (!p) return NULL;
     for (size_t i = 0; i < n; i++) {
-        char c = s[i];
+        char c = p[i];
         if (dir > 0 && c >= 'a' && c <= 'z') c = (char)(c - 32);
         else if (dir < 0 && c >= 'A' && c <= 'Z') c = (char)(c + 32);
         p[i] = c;
     }
-    p[n] = '\0';
     return p;
 }
 
@@ -2699,25 +2606,31 @@ static int rt_is_space(char c)
 char *lume_bi_trim(const char *s)
 {
     if (!s) return dup_str("");
-    size_t n = strlen(s), a = 0;
+    size_t n = (size_t)lume_str_len(s), a = 0;
     while (a < n && rt_is_space(s[a])) a++;
     size_t b = n;
     while (b > a && rt_is_space(s[b - 1])) b--;
-    char *p = malloc(b - a + 1);
-    if (!p) return NULL;
-    memcpy(p, s + a, b - a);
-    p[b - a] = '\0';
-    return p;
+    return lume_alloc_str(s + a, b - a);
 }
 
 /* contains(s, sub): an empty sub is contained in everything, like the
  * interpreter's native_contains. */
 /* ============ 15. Builtins: contains / log / parse / bool ============ */
+static const char *rt_memstr(const char *h, size_t n, const char *nd, size_t m)
+{
+    if (!m || n < m) return NULL;
+    for (size_t i = 0; i + m <= n; i++)
+        if (memcmp(h + i, nd, m) == 0) return h + i;
+    return NULL;
+}
+
 int64_t lume_bi_contains(const char *s, const char *sub)
 {
-    if (!sub || !*sub) return 1;
+    if (!sub) return 1;
+    size_t sn = (size_t)lume_str_len(sub);
+    if (!sn) return 1;
     if (!s) return 0;
-    return strstr(s, sub) != NULL;
+    return rt_memstr(s, (size_t)lume_str_len(s), sub, sn) != NULL;
 }
 
 /* split(s, sep): byte-based, strstr-driven. An empty sep yields [s]
@@ -2728,24 +2641,20 @@ LumeList *lume_bi_split(const char *s, const char *sep)
     LumeList *out = lume_list_new();
     if (!out) return NULL;
     if (!s) s = "";
-    size_t flen = sep ? strlen(sep) : 0;
+    size_t flen = sep ? (size_t)lume_str_len(sep) : 0;
     if (flen == 0) {
-        lume_list_push_s(out, dup_str(s));
+        lume_list_push_s(out, lume_dup_str(s));
         return out;
     }
-    const char *p = s, *end = s + strlen(s);
+    const char *p = s, *end = s + lume_str_len(s);
     for (;;) {
-        const char *hit = strstr(p, sep);
+        const char *hit = rt_memstr(p, (size_t)(end - p), sep, flen);
         if (!hit) {
-            lume_list_push_s(out, dup_str(p));
+            lume_list_push_s(out, lume_dup_str(p));
             return out;
         }
         size_t n = (size_t)(hit - p);
-        char *piece = malloc(n + 1);
-        if (!piece) return out;
-        memcpy(piece, p, n);
-        piece[n] = '\0';
-        lume_list_push_s(out, piece);
+        lume_list_push_s(out, lume_alloc_str(p, n));
         p = hit + flen;
         if (p > end) p = end;
     }
@@ -2758,19 +2667,19 @@ char *lume_bi_join(const LumeList *l, const char *sep)
 {
     JsonBuf b = { 0, 0, 0 };
     if (!l) return dup_str("");
-    size_t flen = sep ? strlen(sep) : 0;
+    size_t flen = sep ? (size_t)lume_str_len(sep) : 0;
     for (int64_t i = 0; i < l->len; i++) {
         if (i && flen) {
             if (b.len + flen > LUME_STR_CAP) goto too_big;
-            jb_puts(&b, sep);
+            jb_putn(&b, sep, flen);
         }
         LumeSlot s = l->items[i];
         switch (s.tag) {
         case LUME_SLOT_STR:
             if (s.str) {
-                size_t n = strlen(s.str);
+                size_t n = (size_t)lume_str_len(s.str);
                 if (b.len + n > LUME_STR_CAP) goto too_big;
-                jb_puts(&b, s.str);
+                jb_putn(&b, s.str, n);
             }
             break;
         case LUME_SLOT_FLOAT:
@@ -2787,7 +2696,7 @@ char *lume_bi_join(const LumeList *l, const char *sep)
         }
     }
     jb_putc(&b, '\0');
-    return b.p ? b.p : dup_str("");
+    return jb_take(&b);
 too_big:
     free(b.p);
     lume_error_set("join() result too large");
@@ -2799,16 +2708,18 @@ too_big:
 char *lume_bi_replace(const char *s, const char *from, const char *to)
 {
     if (!s) s = "";
-    if (!from || !*from) return dup_str(s);
+    if (!from || !*from) return lume_dup_str(s);
     if (!to) to = "";
-    size_t slen = strlen(s), flen = strlen(from), tlen = strlen(to);
+    size_t slen = (size_t)lume_str_len(s);
+    size_t flen = (size_t)lume_str_len(from);
+    size_t tlen = (size_t)lume_str_len(to);
     JsonBuf b = { 0, 0, 0 };
     const char *p = s, *end = s + slen;
     int matched = 0;
     while (p < end) {
         if ((size_t)(end - p) >= flen && memcmp(p, from, flen) == 0) {
             if (b.len + tlen > LUME_STR_CAP) goto too_big;
-            jb_puts(&b, to);
+            jb_putn(&b, to, tlen);
             p += flen;
             matched = 1;
         } else {
@@ -2817,31 +2728,28 @@ char *lume_bi_replace(const char *s, const char *from, const char *to)
             p++;
         }
     }
-    if (!matched) { free(b.p); return dup_str(s); }
+    if (!matched) { free(b.p); return lume_dup_str(s); }
     jb_putc(&b, '\0');
-    return b.p ? b.p : dup_str("");
+    return jb_take(&b);
 too_big:
     free(b.p);
     lume_error_set("replace() result too large");
-    return dup_str(s);
+    return lume_dup_str(s);
 }
 
 /* substr(s, start, len): byte-based; a negative start counts from the
  * end and both bounds clamp. len < 0 means "to the end of the string"
  * — the spelling the emitters use for the two-argument form, where the
  * interpreter defaults len to n - start. */
-char *lume_bi_substr(const char *s, int64_t start, int64_t len, int64_t slen)
+char *lume_bi_substr(const char *s, int64_t start, int64_t len)
 {
     if (!s) return dup_str("");
-    int64_t n = (int64_t)rt_str_len(s, slen);
+    int64_t n = lume_str_len(s);
     if (start < 0) start = n + start;
     if (start < 0) start = 0;
     if (start > n) start = n;
     if (len < 0 || start + len > n) len = n - start;
-    char *p = lume_alloc_str(s + start, (size_t)len);
-    if (!p) return NULL;
-    lume_rt_str_remember(p, (size_t)len);
-    return p;
+    return lume_alloc_str(s + start, (size_t)len);
 }
 
 /* ================= multipart(body, content_type) — RFC 7578 =================
@@ -2855,11 +2763,9 @@ char *lume_bi_substr(const char *s, int64_t start, int64_t len, int64_t slen)
  * The multipart legs of tests/native_backends.sh diff all three backends on
  * the same fixture, so a copy that drifts turns make test red.
  *
- * Input is (buf, len), not a C string: the interpreter's strings carry an
- * explicit length (read_file() is NUL-safe), so a part body containing NUL
- * survives. The native runtime passes strlen(body) because its
- * LumeSlot.str is a NUL-terminated C string — compiled programs keep the
- * platform's existing binary-string boundary (documented in TODO.md P13).
+ * Input is (buf, len), not a C string: both the interpreter and the P13
+ * native ABI carry an explicit byte length, so a part body containing NUL
+ * survives on every backend.
  */
 
 #define MP_MAX_PARTS     4096
@@ -3194,11 +3100,8 @@ fail:
 }
 
 /* multipart(body, content_type) -> list of {name, filename, type, body}.
- * Native mirror of native_multipart (builtins.c). LumeSlot.str is a
- * NUL-terminated C string, so `body` is strlen-bound here; a part carrying
- * an embedded NUL therefore stops at that byte in a compiled program.
- * That is the platform's existing binary-string boundary (read_file /
- * str_match have it too), documented in TODO.md P13. */
+ * Native mirror of native_multipart (builtins.c). P13 strings carry their
+ * byte length, so the native parser owns the full body including NULs. */
 LumeList *lume_bi_multipart(const char *body, const char *content_type)
 {
     LumeList *out = lume_list_new();
@@ -3210,8 +3113,8 @@ LumeList *lume_bi_multipart(const char *body, const char *content_type)
     if (!body) body = "";
     if (!content_type) content_type = "";
     cts.p = content_type;
-    cts.n = strlen(content_type);
-    parts = mp_parse(body, strlen(body), cts, &n, &err);
+    cts.n = (size_t)lume_str_len(content_type);
+    parts = mp_parse(body, (size_t)lume_str_len(body), cts, &n, &err);
     if (!parts) {
         lume_error_set(err ? err : "multipart(): parse failed");
         return out;
@@ -3229,11 +3132,7 @@ LumeList *lume_bi_multipart(const char *body, const char *content_type)
          * interpreter's native_multipart for the parity reason. */
         lume_map_put_s(m, "filename", dup_str(filename));
         lume_map_put_s(m, "type", dup_str(type));
-        b = (char *)malloc(parts[i].body.n + 1);
-        if (b) {
-            memcpy(b, parts[i].body.p, parts[i].body.n);
-            b[parts[i].body.n] = '\0';
-        }
+        b = lume_alloc_str(parts[i].body.p, parts[i].body.n);
         lume_map_put_s(m, "body", b ? b : dup_str(""));
         lume_list_push_obj(out, m);
     }
@@ -3266,10 +3165,8 @@ LumeList *lume_bi_str_match(const char *pat, const char *txt)
         size_t start = (size_t)(p - txt) + (size_t)so;
         size_t mlen = (size_t)eo - (size_t)so;
         LumeMap *mo = lume_map_new();
-        char *text = malloc(mlen + 1);
+        char *text = lume_alloc_str(txt + start, mlen);
         if (!mo || !text) { if (mo) free(mo); break; }
-        memcpy(text, txt + start, mlen);
-        text[mlen] = '\0';
         lume_map_put_s(mo, "text", text);
         lume_map_put_i(mo, "index", (int64_t)start);
         LumeList *gs = lume_list_new();
@@ -3277,10 +3174,8 @@ LumeList *lume_bi_str_match(const char *pat, const char *txt)
             if (m[gi].rm_so == -1) break;
             int gso = m[gi].rm_so, geo = m[gi].rm_eo;
             size_t glen = (size_t)geo - (size_t)gso;
-            char *g = malloc(glen + 1);
+            char *g = lume_alloc_str(p + gso, glen);
             if (!g) break;
-            memcpy(g, p + gso, glen);
-            g[glen] = '\0';
             lume_list_push_s(gs, g);
         }
         lume_map_put_obj(mo, "groups", gs);
@@ -3325,7 +3220,7 @@ double lume_bi_parse_double(const char *s)
 /* bool(x) — value_truthy per static type, so the emitters pick the
  * flavour from the operand's type the way len() does. The slot flavour
  * dispatches on the runtime tag for an `any` (json()) value. */
-int64_t lume_bi_bool_s(const char *s) { return s && *s; }
+int64_t lume_bi_bool_s(const char *s) { return s && lume_str_len(s) > 0; }
 int64_t lume_bi_bool_i(int64_t v) { return v != 0; }
 int64_t lume_bi_bool_f(double v) { return v != 0.0; }
 int64_t lume_bi_bool_obj(const void *p)
@@ -3482,7 +3377,11 @@ LumeSlot *lume_slot_get_any(const LumeSlot *s, const char *k, LumeSlot *dflt)
  * only sees containers; asking anything else reads 0 there too). */
 int64_t lume_slot_len(const LumeSlot *s)
 {
-    if (!s || s->tag != LUME_SLOT_OBJ) return 0;
+    if (!s) return 0;
+    /* get() off a dynamic map yields an any-typed string slot; P13's header
+     * gives its true byte length, including embedded NULs. */
+    if (s->tag == LUME_SLOT_STR) return lume_str_len(s->str);
+    if (s->tag != LUME_SLOT_OBJ) return 0;
     const LumeList *c = (const LumeList *)(intptr_t)s->num;
     if (!c) return 0;
     return c->kind == LUME_CTR_MAP ? lume_map_len((const LumeMap *)c)
@@ -5487,14 +5386,13 @@ int64_t lume_bi_crypt_verify(const char *hash, const char *pw)
     return r == 1 ? 1 : 0;
 }
 
-int64_t lume_bi_const_time_eq(const char *a, const char *b,
-                              int64_t alen, int64_t blen)
+int64_t lume_bi_const_time_eq(const char *a, const char *b)
 {
     if (!a || !b) {
         lume_error_set("const_time_eq(): expects 2 arguments (a, b)");
         return 0;
     }
-    size_t na = rt_str_len(a, alen), nb = rt_str_len(b, blen);
+    size_t na = (size_t)lume_str_len(a), nb = (size_t)lume_str_len(b);
     if (na != nb) return 0;
     return rt_ct_eq_bytes(a, b, na) ? 1 : 0;
 }
@@ -5515,9 +5413,8 @@ int64_t lume_bi_const_time_eq(const char *a, const char *b,
  * without dereferencing NULL. This mirrors the interpreter, where vm_set_error
  * aborts the op but try() turns it into { ok: null, err: msg }.
  *
- * NUL handling (as with the crypt bridges above): each bridge takes an extra
- * i64 literal byte length so vectors like "a\0b" encode/decode to the same
- * bytes as the length-carried VM strings. Non-literals pass -1 (strlen).
+ * NUL handling: every string carries its byte length in the P13 header, so
+ * vectors like "a\0b" and chained results encode/decode byte-exactly.
  */
 #include "compat/sha256/sha256.h"
 #include "compat/ed25519/ed25519.h"
@@ -5546,23 +5443,22 @@ static int64_t rt_crypt_badarg_bool(const char *msg)
     return 0;
 }
 
-char *lume_bi_sha256(const char *s, int64_t len)
+char *lume_bi_sha256(const char *s)
 {
     if (!s) return rt_crypt_badarg("sha256(): expects 1 argument (string)");
     uint8_t d[32]; char hex[65];
-    sha256((const uint8_t *)s, rt_str_len(s, len), d);
+    sha256((const uint8_t *)s, (size_t)lume_str_len(s), d);
     rt_hash_hex(d, hex);
     return dup_str(hex);
 }
 
-char *lume_bi_hmac_sha256(const char *key, const char *msg,
-                          int64_t klen, int64_t mlen)
+char *lume_bi_hmac_sha256(const char *key, const char *msg)
 {
     if (!key || !msg)
         return rt_crypt_badarg("hmac_sha256(): expects 2 arguments (key, message)");
     uint8_t d[32]; char hex[65];
-    hmac_sha256((const uint8_t *)key, rt_str_len(key, klen),
-                (const uint8_t *)msg, rt_str_len(msg, mlen), d);
+    hmac_sha256((const uint8_t *)key, (size_t)lume_str_len(key),
+                (const uint8_t *)msg, (size_t)lume_str_len(msg), d);
     rt_hash_hex(d, hex);
     return dup_str(hex);
 }
@@ -5580,15 +5476,10 @@ static int rt_b64_index(char c)
     return -1;
 }
 
-char *lume_bi_base64_encode(const char *s, int64_t len)
+char *lume_bi_base64_encode(const char *s)
 {
     if (!s) return rt_crypt_badarg("base64_encode(): expects 1 argument (string)");
-    /* len is the unescaped byte length (>=0) when the emitter can prove the
-     * argument is a string literal — that is what makes embedded NULs such
-     * as "a\0b" encode to "YQBi" instead of stopping at the first NUL. A
-     * non-literal passes -2 and consults the runtime registry, so the result
-     * of cat()/substr()/base64_decode() keeps its embedded NULs too. */
-    size_t n = rt_str_len(s, len);
+    size_t n = (size_t)lume_str_len(s);
     if (n == 0) return dup_str("");
     size_t outlen = ((n + 2) / 3) * 4;
     char *buf = lume_alloc_str(NULL, outlen);
@@ -5609,13 +5500,10 @@ char *lume_bi_base64_encode(const char *s, int64_t len)
     return buf;
 }
 
-char *lume_bi_base64_decode(const char *s, int64_t len)
+char *lume_bi_base64_decode(const char *s)
 {
     if (!s) return rt_crypt_badarg("base64_decode(): expects 1 argument (string)");
-    /* See lume_bi_base64_encode: len>=0 is the literal's byte length, -2 asks
-     * the registry (or strlen as last resort). Kept symmetric so both halves
-     * of a roundtrip agree. */
-    size_t n = rt_str_len(s, len);
+    size_t n = (size_t)lume_str_len(s);
     if (n == 0) return dup_str("");
     if (n % 4 != 0)
         return rt_crypt_badarg("base64_decode(): length must be a multiple of 4");
@@ -5647,7 +5535,6 @@ char *lume_bi_base64_decode(const char *s, int64_t len)
     }
     buf[o] = '\0';
     lume_str_set_len(buf, o);        /* padding makes o < outcap */
-    lume_rt_str_remember(buf, o);
     return buf;
 }
 
@@ -5665,14 +5552,14 @@ char *lume_bi_ed25519_pubkey(const char *sk_hex)
     return out;
 }
 
-char *lume_bi_ed25519_sign(const char *msg, const char *sk_hex, int64_t mlen)
+char *lume_bi_ed25519_sign(const char *msg, const char *sk_hex)
 {
     if (!msg || !sk_hex)
         return rt_crypt_badarg("ed25519_sign(): expects 2 arguments (message, secret key)");
     uint8_t sk[ED25519_SECRET_LEN], pk[ED25519_PUBLIC_LEN], sig[ED25519_SIGN_LEN];
     if (ed25519_unhex(sk_hex, sk, ED25519_SECRET_LEN) != 0 ||
         ed25519_public_key(pk, sk) != 0 ||
-        ed25519_sign(sig, (const uint8_t *)msg, rt_str_len(msg, mlen), pk, sk) != 0)
+        ed25519_sign(sig, (const uint8_t *)msg, (size_t)lume_str_len(msg), pk, sk) != 0)
         return rt_crypt_badarg("ed25519_sign(): invalid key or signing failure");
     char *out = (char *)calloc(1, ED25519_SIGN_LEN * 2 + 1);
     if (!out) return rt_crypt_badarg("ed25519_sign(): out of memory");
@@ -5681,7 +5568,7 @@ char *lume_bi_ed25519_sign(const char *msg, const char *sk_hex, int64_t mlen)
 }
 
 int64_t lume_bi_ed25519_verify(const char *msg, const char *sig_hex,
-                               const char *pk_hex, int64_t mlen)
+                               const char *pk_hex)
 {
     if (!msg || !sig_hex || !pk_hex)
         return rt_crypt_badarg_bool("ed25519_verify(): expects 3 arguments");
@@ -5690,7 +5577,7 @@ int64_t lume_bi_ed25519_verify(const char *msg, const char *sig_hex,
     if (ed25519_unhex(sig_hex, sig, ED25519_SIGN_LEN) != 0 ||
         ed25519_unhex(pk_hex, pk, ED25519_PUBLIC_LEN) != 0)
         return 0;
-    return ed25519_verify(sig, (const uint8_t *)msg, rt_str_len(msg, mlen), pk) == 1 ? 1 : 0;
+    return ed25519_verify(sig, (const uint8_t *)msg, (size_t)lume_str_len(msg), pk) == 1 ? 1 : 0;
 }
 
 /* CSPRNG for the keypair seed: mirrors builtins_crypt.c's read_urandom()

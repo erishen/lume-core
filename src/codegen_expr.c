@@ -838,14 +838,9 @@ static Val cg_binary(CG *g, Node *n)
                              "call i8* @lume_slot_str_scalar(i8* %s)", a.v);
             if (!av) { free(a.v); free(b.v); free(bv); return (Val){ NULL, NULL, 0 }; }
         }
-        int64_t alen = cg_str_literal_len(n->as.binary.left);
-        int64_t blen = cg_str_literal_len(n->as.binary.right);
-        char abuf[32], bbuf[32];
-        snprintf(abuf, sizeof abuf, "%lld", (long long)alen);
-        snprintf(bbuf, sizeof bbuf, "%lld", (long long)blen);
         char *r = emit_instrf(g, type_prim(TY_STRING),
-                              "call i8* @lume_bi_cat(i8* %s, i8* %s, i64 %s, i64 %s)",
-                              av, bv, abuf, bbuf);
+                              "call i8* @lume_bi_cat(i8* %s, i8* %s)",
+                              av, bv);
         free(a.v); free(b.v);
         if (av != a.v) free(av);
         if (bv != b.v) free(bv);
@@ -1296,12 +1291,9 @@ static Val cg_member(CG *g, Node *n)
     if (is_len && obj.ty && (obj.ty->kind == TY_LIST ||
                              obj.ty->kind == TY_STRING || is_map)) {
         if (obj.ty->kind == TY_STRING) {
-            int64_t slen = cg_str_literal_len(n->as.member.obj);
-            char sbuf[32];
-            snprintf(sbuf, sizeof sbuf, "%lld", (long long)slen);
             char *rv = emit_instrf(g, type_prim(TY_INT),
-                                   "call i64 @lume_bi_len_s(i8* %s, i64 %s)",
-                                   obj.v, sbuf);
+                                   "call i64 @lume_bi_len_s(i8* %s)",
+                                   obj.v);
             free(obj.v);
             if (!rv) ERRV(g, "line %zu: cannot read '%s'", n->line, n->as.member.name);
             return val_take(type_prim(TY_INT), rv);

@@ -290,9 +290,4 @@ Val cg_call(CG *g, Node *n);
 Val cg_match(CG *g, Node *n);
 Val cg_print(CG *g, Node *n, Val a);
 Val emit_struct_to_map(CG *g, const char *sv, Type *st);
-/* from codegen_call.c: unescaped byte length of a string-literal argument
- * (embedded NUL counted), or -2 for non-literals (runtime registry lookup).
- * Shared with codegen_expr.c for the string `+` bridge, which also needs it. */
-int64_t cg_str_literal_len(Node *arg);
-
 #endif /* LUME_CODEGEN_INTERNAL_H */

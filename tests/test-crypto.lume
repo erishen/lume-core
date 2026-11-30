@@ -169,11 +169,16 @@ check("ed25519 长消息签名可验", ed25519_verify(longmsg, lsig, get(kp, "pk
 check("ed25519 长消息改一位应拒绝",
       ed25519_verify(longmsg + "!", lsig, get(kp, "pk", "")) == false);
 
-// ---- 字符串基础操作的 NUL 安全（11-30）----
-// len 直接作用于字面量，能端到端验证 3 字节。
-// 注：cat/substr 的结果是非字面量，喂给下游桥时会降级 strlen（native 字符串
-// ABI 不含长度，TODO.md P13 的边界），故不在这里做跨函数的 NUL 链式断言。
+// ---- 字符串基础操作的 NUL 安全（11-30；P13 后覆盖变量）----
 check("len 含NUL", len("a\0b") == 3);
+// P13：长度随 ABI 走，字面量存进变量后仍保留内嵌 NUL。
+let nulv = "a\0b";
+check("len 变量含NUL", len(nulv) == 3);
+check("sha256 变量含NUL",
+      sha256(nulv)
+        == "59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138");
+check("base64_encode 变量含NUL", base64_encode(nulv) == "YQBi");
+check("substr 变量含NUL", base64_encode(substr(nulv, 0, 3)) == "YQBi");
 
 // ---- ed25519 NUL 消息签名（11-30）----
 // msg 是字面量 "a\0b"，须按 3 字节签名；篡改一位必须拒绝。
