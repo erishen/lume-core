@@ -64,6 +64,10 @@ check("const_time_eq 等长相同", const_time_eq("tok-abc", "tok-abc") == true)
 check("const_time_eq 等长不同", const_time_eq("tok-abc", "tok-abd") == false);
 check("const_time_eq 不等长", const_time_eq("abc", "ab") == false);
 check("const_time_eq 空串", const_time_eq("", "") == true);
+// NUL 安全（11-30）：两个字面量都按真实字节长度比较，NUL 之后的内容参与。
+// 修复前 native 用 strlen 会把 "a\0X"/"a\0Y" 都截成 "a" 而误判相等。
+check("const_time_eq 含NUL不同", const_time_eq("a\0X", "a\0Y") == false);
+check("const_time_eq 含NUL相同", const_time_eq("a\0b", "a\0b") == true);
 
 // 参数错误 → 明确报错。
 let cve = try(() => crypt_verify(1, "x"));
