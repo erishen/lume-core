@@ -777,6 +777,10 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i64 @lume_str_eq(i8*, i8*)\n");
     EMIT(g, "declare i64 @lume_value_eq(i8*, i8*)\n");   /* structural, SPEC 1.8 */
     EMIT(g, "declare i64 @lume_any_eq(i8*, i8*)\n");     /* any vs i8*-lowered */
+    /* any vs a scalar literal: the scalar is boxed by the runtime helper */
+    EMIT(g, "declare i64 @lume_any_eq_i64(i8*, i64)\n");
+    EMIT(g, "declare i64 @lume_any_eq_f64(i8*, double)\n");
+    EMIT(g, "declare i64 @lume_any_eq_str(i8*, i8*)\n");
     /* Index syntax (SPEC 6.2): one entry point per result shape, each deciding
      * list-vs-map at run time because the emitter cannot always tell. */
     EMIT(g, "declare i64 @lume_index_int(i8*, i64, i8*)\n");

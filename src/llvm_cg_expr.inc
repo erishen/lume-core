@@ -178,6 +178,36 @@ static LLVMValueRef cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
              line, ne ? "!=" : "==", src_type_name(a.ty), src_type_name(b.ty));
 
     const char *rt_fn = NULL;
+    /* any against a scalar literal: box the scalar in the runtime helper
+     * (its signature differs from the i8*,i8* ones below). Mirrors
+     * codegen_expr.inc. */
+    TypeKind scalar_k = TY_ANY;
+    LLVMValueRef any_v = NULL, scalar_v = NULL;
+    if (ak == TY_ANY && (bk == TY_INT || bk == TY_FLOAT ||
+                         bk == TY_BOOL || bk == TY_STRING)) {
+        scalar_k = bk; any_v = a.v; scalar_v = b.v;
+    } else if (bk == TY_ANY && (ak == TY_INT || ak == TY_FLOAT ||
+                                ak == TY_BOOL || ak == TY_STRING)) {
+        scalar_k = ak; any_v = b.v; scalar_v = a.v;
+    }
+    if (any_v) {
+        const char *fn = scalar_k == TY_FLOAT ? "lume_any_eq_f64" :
+                         scalar_k == TY_STRING ? "lume_any_eq_str" :
+                         "lume_any_eq_i64";
+        LLVMTypeRef at2[2] = { g->i8ptr,
+                               scalar_k == TY_FLOAT ? g->dbl :
+                               scalar_k == TY_STRING ? g->i8ptr : g->i64 };
+        LLVMValueRef eq64 = LLVMBuildCall2(g->ab,
+                LLVMFunctionType(g->i64, at2, 2, 0),
+                rt_decl(g, fn, g->i64, at2, 2),
+                (LLVMValueRef[]){ any_v, scalar_v }, 2, "eq");
+        LLVMValueRef b1 = LLVMBuildICmp(g->ab, LLVMIntNE, eq64,
+                                        LLVMConstInt(g->i64, 0, 0), "isb");
+        if (ne)
+            b1 = LLVMBuildXor(g->ab, b1, LLVMConstInt(g->i1, 1, 0), "not");
+        return b1;
+    }
+
     if (ak == TY_STRING && bk == TY_STRING)
         rt_fn = "lume_str_eq";
     else if (a_ctr && b_ctr)
@@ -321,8 +351,22 @@ static Val cg_binary(CG *g, Node *n)
     if (named_side) g->expect = saved_exp;
 
     /* Promote before emitting anything: `x / 2` with x: double would otherwise
-     * hand LLVM an i64 constant where a double operand is required. */
-    if (a.ty && b.ty && (a.ty->kind == TY_FLOAT || b.ty->kind == TY_FLOAT)) {
+     * hand LLVM an i64 constant where a double operand is required.
+     * == / != are excluded: they go to cg_val_eq, where an any against a
+     * float is answered by lume_any_eq probing the runtime kind. Widening
+     * here first would coerce the opaque i8* any to double and break the
+     * comparison (e.g. an untyped sql_query cell against a numeric
+     * literal). Relational operators keep the promotion. Kept in step with
+     * codegen_expr.c. */
+    bool eq_cmp = n->as.binary.op == OP_EQ || n->as.binary.op == OP_NE;
+    /* An `any` side cannot be widened to double (it is an opaque i8* box);
+     * such comparisons go to cg_val_eq's runtime probe. Plain int-vs-float
+     * ==/!= still needs the promotion so both IR operands are double. */
+    bool any_float_eq = eq_cmp && a.ty && b.ty &&
+        ((a.ty->kind == TY_ANY && b.ty->kind == TY_FLOAT) ||
+         (b.ty->kind == TY_ANY && a.ty->kind == TY_FLOAT));
+    if (!any_float_eq && a.ty && b.ty &&
+        (a.ty->kind == TY_FLOAT || b.ty->kind == TY_FLOAT)) {
         a = coerce(g, type_prim(TY_FLOAT), a, n->line);
         b = coerce(g, type_prim(TY_FLOAT), b, n->line);
     }
@@ -362,17 +406,36 @@ static Val cg_binary(CG *g, Node *n)
         return val_make(type_prim(TY_BOOL), LLVMBuildLoad2(g->ab, g->i1, a_slot, "l"));
     }
 
-    /* string + string is the only operator strings get, and it has to be a
-     * runtime call — IR has no aggregate instruction to concatenate with. */
-    if (n->as.binary.op == OP_ADD &&
-        a.ty && b.ty && a.ty->kind == TY_STRING && b.ty->kind == TY_STRING) {
+    /* string concatenation is a runtime call — IR has no aggregate
+     * instruction to concatenate with. An any operand (a json()/sql_query()
+     * cell) is rendered to its scalar text first, mirroring the interpreter's
+     * str() coercion on `+`. Mirrors codegen_expr.c. */
+#define LUME_STR_LIKE_LLVM(t) ((t)->kind == TY_ANY || (t)->kind == TY_NULL || \
+                               (t)->kind == TY_STRUCT || (t)->kind == TY_LIST)
+    if (n->as.binary.op == OP_ADD && a.ty && b.ty &&
+        ((a.ty->kind == TY_STRING &&
+          (b.ty->kind == TY_STRING || LUME_STR_LIKE_LLVM(b.ty))) ||
+         (b.ty->kind == TY_STRING && LUME_STR_LIKE_LLVM(a.ty)))) {
+        LLVMValueRef av = a.v, bv = b.v;
+        LLVMTypeRef st[1] = { g->i8ptr };
+        LLVMTypeRef sft = LLVMFunctionType(g->i8ptr, st, 1, 0);
+        if (b.ty->kind != TY_STRING) {
+            LLVMValueRef fn = LLVMGetNamedFunction(g->mod, "lume_slot_str_scalar");
+            if (!fn) fn = LLVMAddFunction(g->mod, "lume_slot_str_scalar", sft);
+            bv = LLVMBuildCall2(g->ab, sft, fn, (LLVMValueRef[]){ b.v }, 1, "astr");
+        }
+        if (a.ty->kind != TY_STRING) {
+            LLVMValueRef fn = LLVMGetNamedFunction(g->mod, "lume_slot_str_scalar");
+            if (!fn) fn = LLVMAddFunction(g->mod, "lume_slot_str_scalar", sft);
+            av = LLVMBuildCall2(g->ab, sft, fn, (LLVMValueRef[]){ a.v }, 1, "astr");
+        }
         LLVMTypeRef at[2] = { g->i8ptr, g->i8ptr };
         LLVMTypeRef ft = LLVMFunctionType(g->i8ptr, at, 2, 0);
         LLVMValueRef fn = LLVMGetNamedFunction(g->mod, "lume_bi_cat");
         if (!fn) fn = LLVMAddFunction(g->mod, "lume_bi_cat", ft);
-        LLVMValueRef args[2] = { a.v, b.v };
         return val_make(type_prim(TY_STRING),
-                        LLVMBuildCall2(g->ab, ft, fn, args, 2, "cat"));
+                        LLVMBuildCall2(g->ab, ft, fn,
+                                       (LLVMValueRef[]){ av, bv }, 2, "cat"));
     }
 
     if (n->as.binary.op >= OP_EQ && n->as.binary.op <= OP_GE) {

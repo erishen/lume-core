@@ -278,6 +278,33 @@ static Type *infer_node_type(CG *g, Node *n)
         if (strcmp(name, "unlock_file") == 0 && n->as.call.argc == 0)
             return type_prim(TY_INT);
 
+        /* SQLite (SPEC 6.4 / P6): sql_write answers the affected-row count,
+         * sql_query a row list whose cell shape only exists at runtime — the
+         * same boxed-any rows str_match/multipart return. The emitters in
+         * llvm_cg_call.inc already produce these types; this is the inference
+         * half, so `let i = sql_write(...)` / `let rows = sql_query(...)`
+         * infer without an annotation. Kept in step with codegen_scan.c. */
+        if (strcmp(name, "sql_write") == 0 &&
+            n->as.call.argc >= 1 && n->as.call.argc <= 3)
+            return type_prim(TY_INT);
+        if (strcmp(name, "sql_query") == 0 &&
+            n->as.call.argc >= 1 && n->as.call.argc <= 3)
+            return type_list(any_type());
+        /* Transaction handles are opaque i8* but typed as string so `if (tx)`
+         * null-checks work; exec/query answer an affected-row count,
+         * commit/rollback a bool. Mirrors the emitters in llvm_cg_call.inc. */
+        if (strcmp(name, "sql_tx_begin") == 0 && n->as.call.argc == 1)
+            return type_prim(TY_STRING);
+        if (strcmp(name, "sql_tx_exec") == 0 &&
+            n->as.call.argc >= 2 && n->as.call.argc <= 3)
+            return type_prim(TY_INT);
+        if (strcmp(name, "sql_tx_query") == 0 &&
+            n->as.call.argc >= 2 && n->as.call.argc <= 3)
+            return type_list(any_type());
+        if ((strcmp(name, "sql_tx_commit") == 0 ||
+             strcmp(name, "sql_tx_rollback") == 0) && n->as.call.argc == 1)
+            return type_prim(TY_BOOL);
+
         /* Native server handler: int() / get(req.query_params, ...) lower to
          * lume_srv_atoi / lume_srv_qp (mirrors codegen_scan.c's in-handler
          * branches — int -> int, get -> string). */

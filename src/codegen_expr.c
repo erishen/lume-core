@@ -456,6 +456,37 @@ static char *cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
         r = emit_instrf(g, boolty, "icmp %s i64 %s, 0", cmp, eq64);
         free(eq64);
     }
+    else if (ak == TY_ANY && (bk == TY_INT || bk == TY_FLOAT ||
+                              bk == TY_BOOL || bk == TY_STRING)) {
+        /* An untyped value (a json()/sql_query() cell) against a scalar
+         * literal: the scalar is an IR scalar, not an i8*, so it must be
+         * boxed by the runtime before the tag-aware comparison. Mirrors
+         * llvm_cg_expr.inc. */
+        const char *fn = bk == TY_FLOAT ? "lume_any_eq_f64" :
+                         bk == TY_STRING ? "lume_any_eq_str" :
+                         "lume_any_eq_i64";
+        char *eq64 = emit_instrf(g, type_prim(TY_INT),
+                                 "call i64 @%s(i8* %s, %s %s)", fn, a.v,
+                                 bk == TY_FLOAT ? "double" :
+                                 bk == TY_STRING ? "i8*" : "i64", b.v);
+        if (!eq64) { free(a.v); free(b.v); return NULL; }
+        r = emit_instrf(g, boolty, "icmp %s i64 %s, 0", cmp, eq64);
+        free(eq64);
+    }
+    else if (bk == TY_ANY && (ak == TY_INT || ak == TY_FLOAT ||
+                              ak == TY_BOOL || ak == TY_STRING)) {
+        /* Mirror of the above with the any on the left. */
+        const char *fn = ak == TY_FLOAT ? "lume_any_eq_f64" :
+                         ak == TY_STRING ? "lume_any_eq_str" :
+                         "lume_any_eq_i64";
+        char *eq64 = emit_instrf(g, type_prim(TY_INT),
+                                 "call i64 @%s(i8* %s, %s %s)", fn, b.v,
+                                 ak == TY_FLOAT ? "double" :
+                                 ak == TY_STRING ? "i8*" : "i64", a.v);
+        if (!eq64) { free(a.v); free(b.v); return NULL; }
+        r = emit_instrf(g, boolty, "icmp %s i64 %s, 0", cmp, eq64);
+        free(eq64);
+    }
     else if ((ak == TY_ANY && b_ptr) || (bk == TY_ANY && a_ptr)) {
         /* An any against an i8*-lowered value: the runtime probes the kind —
          * two containers structurally, a container against a non-container
@@ -684,21 +715,57 @@ static Val cg_binary(CG *g, Node *n)
 
     /* Promote both operands to the arithmetic type *before* emitting anything:
      * `x / 2` with x: float must not become `fdiv double %x, 2`, because that
-     * bare `2` is an i64 constant and the instruction would be rejected. */
-    if (a.ty && b.ty && (a.ty->kind == TY_FLOAT || b.ty->kind == TY_FLOAT)) {
+     * bare `2` is an i64 constant and the instruction would be rejected.
+     * == / != are excluded: they go to cg_val_eq, where an any against a
+     * float is answered by lume_any_eq probing the runtime kind. Widening
+     * here first would coerce the opaque i8* any to double and die with
+     * "cannot convert i8* to double" (e.g. an untyped sql_query cell
+     * compared to a numeric literal). Relational operators keep the
+     * promotion. Kept in step with llvm_cg_expr.inc. */
+    bool eq_cmp = n->as.binary.op == OP_EQ || n->as.binary.op == OP_NE;
+    /* An `any` side cannot be widened to double (it is an opaque i8* box);
+     * such comparisons go to cg_val_eq's runtime probe. Plain int-vs-float
+     * ==/!= still needs the promotion so both IR operands are double. */
+    bool any_float_eq = eq_cmp && a.ty && b.ty &&
+        ((a.ty->kind == TY_ANY && b.ty->kind == TY_FLOAT) ||
+         (b.ty->kind == TY_ANY && a.ty->kind == TY_FLOAT));
+    if (!any_float_eq && a.ty && b.ty &&
+        (a.ty->kind == TY_FLOAT || b.ty->kind == TY_FLOAT)) {
         a = coerce(g, type_prim(TY_FLOAT), a, n->line);
         b = coerce(g, type_prim(TY_FLOAT), b, n->line);
     }
 
     if (!a.v || !b.v) ERRV(g, "line %zu: bad operands", n->line);
 
-    /* string + string is the only operator strings get, and it has to be a
-     * runtime call: IR has no aggregate instruction to concatenate with. */
-    if (n->as.binary.op == OP_ADD &&
-        a.ty && b.ty && a.ty->kind == TY_STRING && b.ty->kind == TY_STRING) {
+    /* string concatenation is a runtime call: IR has no aggregate
+     * instruction to concatenate with. An untyped operand (a json()/
+     * sql_query() cell, an any) is rendered to its scalar text first,
+     * mirroring the interpreter's `str()` coercion on `+`. */
+    /* is_str_like: an i8*-lowered value whose text is a runtime call away.
+     * A boxed any, a null (try()'s err slot) and an anonymous map all lower
+     * to i8* and can be rendered with lume_slot_str_scalar. */
+#define LUME_STR_LIKE(t) ((t)->kind == TY_ANY || (t)->kind == TY_NULL || \
+                          (t)->kind == TY_STRUCT || (t)->kind == TY_LIST)
+    if (n->as.binary.op == OP_ADD && a.ty && b.ty &&
+        ((a.ty->kind == TY_STRING &&
+          (b.ty->kind == TY_STRING || LUME_STR_LIKE(b.ty))) ||
+         (b.ty->kind == TY_STRING && LUME_STR_LIKE(a.ty)))) {
+        char *av = a.v, *bv = b.v;
+        if (b.ty->kind != TY_STRING) {
+            bv = emit_instrf(g, type_prim(TY_STRING),
+                             "call i8* @lume_slot_str_scalar(i8* %s)", b.v);
+            if (!bv) { free(a.v); free(b.v); return (Val){ NULL, NULL, 0 }; }
+        }
+        if (a.ty->kind != TY_STRING) {
+            av = emit_instrf(g, type_prim(TY_STRING),
+                             "call i8* @lume_slot_str_scalar(i8* %s)", a.v);
+            if (!av) { free(a.v); free(b.v); free(bv); return (Val){ NULL, NULL, 0 }; }
+        }
         char *r = emit_instrf(g, type_prim(TY_STRING),
-                              "call i8* @lume_bi_cat(i8* %s, i8* %s)", a.v, b.v);
+                              "call i8* @lume_bi_cat(i8* %s, i8* %s)", av, bv);
         free(a.v); free(b.v);
+        if (av != a.v) free(av);
+        if (bv != b.v) free(bv);
         if (!r) ERRV(g, "line %zu: string concatenation failed", n->line);
         return val_take(type_prim(TY_STRING), r);
     }
