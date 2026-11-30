@@ -609,8 +609,8 @@ void emit_builtin_declares(CG *g)
      * src/compat linked by backend.c; see rt.c section 18. */
     EMIT(g, "declare i8* @lume_bi_sha256(i8*)\n");
     EMIT(g, "declare i8* @lume_bi_hmac_sha256(i8*, i8*)\n");
-    EMIT(g, "declare i8* @lume_bi_base64_encode(i8*)\n");
-    EMIT(g, "declare i8* @lume_bi_base64_decode(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_base64_encode(i8*, i64)\n");
+    EMIT(g, "declare i8* @lume_bi_base64_decode(i8*, i64)\n");
     EMIT(g, "declare i8* @lume_bi_ed25519_pubkey(i8*)\n");
     EMIT(g, "declare i8* @lume_bi_ed25519_sign(i8*, i8*)\n");
     EMIT(g, "declare i64 @lume_bi_ed25519_verify(i8*, i8*, i8*)\n");
@@ -1278,6 +1278,24 @@ static char *cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
     EMIT(g, "  call void @lume_error_set(i8* %s)\n", m);
     free(m);
     return cg_string_val(g, "", 0);
+}
+
+/* Byte length of a string literal AFTER language-level unescaping, so a
+ * literal like "a\0b" reports 3 (embedded NUL counted). Returns -1 for any
+ * non-literal argument — the native string ABI is a bare i8* with no length,
+ * so only literals carry a provable length to the base64 bridges. */
+static int64_t cg_str_literal_len(Node *arg)
+{
+    if (!arg || arg->type != N_LITERAL || arg->as.lit.kind != LIT_STR)
+        return -1;
+    const char *t = arg->as.lit.text;
+    size_t len = (size_t)arg->as.lit.len;
+    if (len >= 2 && t[0] == '"' && t[len - 1] == '"') { t++; len -= 2; }
+    size_t ulen = 0;
+    char *u = lume_unescape(t, len, &ulen);
+    if (!u) return -1;
+    free(u);
+    return (int64_t)ulen;
 }
 
 static Val cg_builtin(CG *g, Node *n)
@@ -3504,16 +3522,34 @@ static Val cg_builtin(CG *g, Node *n)
      * (crypt(3) $6$ not linked in lume-core — the test accepts that verdict).
      * Wrong-typed args go through cg_crypt_arg so try() captures them at
      * runtime, matching the interpreter. */
+    /* base64_* carry a second i64 = unescaped literal byte length (or -1 for
+     * non-literals), so embedded NULs such as "a\0b" encode to "YQBi" rather
+     * than stopping at the first NUL via strlen(). */
+    if (strcmp(bname, "base64_encode") == 0 ||
+        strcmp(bname, "base64_decode") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
+        const char *fn = strcmp(bname, "base64_encode") == 0
+                       ? "lume_bi_base64_encode" : "lume_bi_base64_decode";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
+        Node *arg = n->as.call.args[0];
+        char *a = cg_crypt_arg(g, arg, msg);
+        int64_t slen = cg_str_literal_len(arg);
+        char lbuf[32];
+        snprintf(lbuf, sizeof lbuf, "%lld", (long long)slen);
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @%s(i8* %s, i64 %s)", fn, a, lbuf);
+        free(a);
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_take(type_prim(TY_STRING), r);
+    }
     if (strcmp(bname, "sha256") == 0 ||
-        strcmp(bname, "base64_encode") == 0 ||
-        strcmp(bname, "base64_decode") == 0 ||
         strcmp(bname, "crypt_sha512") == 0) {
         if (argc != 1)
             ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
         const char *fn = strcmp(bname, "sha256") == 0 ? "lume_bi_sha256"
-                       : strcmp(bname, "base64_encode") == 0 ? "lume_bi_base64_encode"
-                       : strcmp(bname, "base64_decode") == 0 ? "lume_bi_base64_decode"
-                                                            : "lume_bi_crypt_sha512";
+                                                     : "lume_bi_crypt_sha512";
         char msg[96];
         snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
         char *a = cg_crypt_arg(g, n->as.call.args[0], msg);

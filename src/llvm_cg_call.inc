@@ -647,6 +647,22 @@ static LLVMValueRef cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
     return LLVMBuildGlobalStringPtr(g->ab, "", "cbempty");
 }
 
+/* Mirror of the text emitter's cg_str_literal_len: unescaped byte length of a
+ * string literal (embedded NUL counted), -1 for anything else. */
+static int64_t cg_str_literal_len(Node *arg)
+{
+    if (!arg || arg->type != N_LITERAL || arg->as.lit.kind != LIT_STR)
+        return -1;
+    const char *t = arg->as.lit.text;
+    size_t len = (size_t)arg->as.lit.len;
+    if (len >= 2 && t[0] == '"' && t[len - 1] == '"') { t++; len -= 2; }
+    size_t ulen = 0;
+    char *u = lume_unescape(t, len, &ulen);
+    if (!u) return -1;
+    free(u);
+    return (int64_t)ulen;
+}
+
 static Val cg_builtin(CG *g, Node *n)
 {
     const char *bname = n->as.call.callee->as.var.name;
@@ -1796,16 +1812,32 @@ static Val cg_builtin(CG *g, Node *n)
 
     /* Crypt hash/encoding/signature bridges (2026-11-30) — mirrors the text
      * emitter's branch. rt_decl creates each declaration on demand. */
+    /* base64_* pass a second i64 = unescaped literal byte length (or -1). */
+    if (strcmp(bname, "base64_encode") == 0 ||
+        strcmp(bname, "base64_decode") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
+        const char *fn = strcmp(bname, "base64_encode") == 0
+                       ? "lume_bi_base64_encode" : "lume_bi_base64_decode";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
+        Node *arg = n->as.call.args[0];
+        LLVMValueRef a = cg_crypt_arg(g, arg, msg);
+        int64_t slen = cg_str_literal_len(arg);
+        LLVMTypeRef p2[2] = { g->i8ptr, g->i64 };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
+                                        rt_decl(g, fn, g->i8ptr, p2, 2),
+                                        (LLVMValueRef[]){ a, LLVMConstInt(g->i64, (uint64_t)slen, 1) },
+                                        2, "cr");
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_make(type_prim(TY_STRING), r);
+    }
     if (strcmp(bname, "sha256") == 0 ||
-        strcmp(bname, "base64_encode") == 0 ||
-        strcmp(bname, "base64_decode") == 0 ||
         strcmp(bname, "crypt_sha512") == 0) {
         if (argc != 1)
             ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
         const char *fn = strcmp(bname, "sha256") == 0 ? "lume_bi_sha256"
-                       : strcmp(bname, "base64_encode") == 0 ? "lume_bi_base64_encode"
-                       : strcmp(bname, "base64_decode") == 0 ? "lume_bi_base64_decode"
-                                                            : "lume_bi_crypt_sha512";
+                                                     : "lume_bi_crypt_sha512";
         char msg[96];
         snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
         LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0], msg);
