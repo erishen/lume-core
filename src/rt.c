@@ -5462,10 +5462,15 @@ static int rt_b64_index(char c)
     return -1;
 }
 
-char *lume_bi_base64_encode(const char *s)
+char *lume_bi_base64_encode(const char *s, int64_t len)
 {
     if (!s) return rt_crypt_badarg("base64_encode(): expects 1 argument (string)");
-    size_t n = strlen(s);
+    /* len is the unescaped byte length (>=0) when the emitter can prove the
+     * argument is a string literal — that is what makes embedded NULs such
+     * as "a\0b" encode to "YQBi" instead of stopping at the first NUL. A
+     * non-literal passes -1 and falls back to strlen(), the documented native
+     * C-string contract (same as const_time_eq). */
+    size_t n = len >= 0 ? (size_t)len : strlen(s);
     if (n == 0) return dup_str("");
     size_t outlen = ((n + 2) / 3) * 4;
     char *buf = (char *)calloc(1, outlen + 1);
@@ -5486,10 +5491,12 @@ char *lume_bi_base64_encode(const char *s)
     return buf;
 }
 
-char *lume_bi_base64_decode(const char *s)
+char *lume_bi_base64_decode(const char *s, int64_t len)
 {
     if (!s) return rt_crypt_badarg("base64_decode(): expects 1 argument (string)");
-    size_t n = strlen(s);
+    /* See lume_bi_base64_encode: len>=0 is the literal's byte length, -1 asks
+     * for strlen(). Kept symmetric so both halves of a roundtrip agree. */
+    size_t n = len >= 0 ? (size_t)len : strlen(s);
     if (n == 0) return dup_str("");
     if (n % 4 != 0)
         return rt_crypt_badarg("base64_decode(): length must be a multiple of 4");
