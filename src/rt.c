@@ -37,6 +37,7 @@
  */
 
 #include "lume_str_abi.h"
+#include "regex_nul.h"
 
 #include <math.h>
 #include <regex.h>
@@ -3145,27 +3146,37 @@ LumeList *lume_bi_multipart(const char *body, const char *content_type)
  * capture groups 1..9, cut at the first unmatched one, exactly like the
  * interpreter's native_str_match (builtins.c). A zero-width match ends
  * the scan; an invalid pattern goes through the error channel so
- * try(str_match, ...) reports it like the interpreter's VM error. */
+ * try(str_match, ...) reports it like the interpreter's VM error.
+ * P13 strings carry lengths, and regex_nul.h keeps embedded NULs from
+ * truncating regcomp/regexec input. */
 LumeList *lume_bi_str_match(const char *pat, const char *txt)
 {
     LumeList *out = lume_list_new();
     if (!out) return NULL;
-    if (!pat) pat = "";
-    if (!txt) txt = "";
-    regex_t re;
-    if (regcomp(&re, pat, REG_EXTENDED) != 0) {
-        lume_error_set("str_match(): invalid regex pattern");
+    size_t patlen = (size_t)lume_str_len(pat);
+    size_t txtlen = (size_t)lume_str_len(txt);
+
+    LumeRegexInput ri;
+    if (lume_regex_prepare(pat, patlen, txt, txtlen, &ri) < 0) {
+        lume_error_set("str_match(): no spare byte for NUL-safe regex");
         return out;
     }
-    const char *p = txt;
+    regex_t re;
+    if (regcomp(&re, ri.pat, REG_EXTENDED) != 0) {
+        lume_error_set("str_match(): invalid regex pattern");
+        lume_regex_release(&ri);
+        return out;
+    }
+    const char *p = ri.txt;
     regmatch_t m[10];               /* m[0] = whole match, m[1..9] = groups */
     while (regexec(&re, p, 10, m, 0) == 0) {
         int so = m[0].rm_so, eo = m[0].rm_eo;
         if (eo <= so) break;        /* zero-width match: stop, like the interpreter */
-        size_t start = (size_t)(p - txt) + (size_t)so;
+        size_t start = (size_t)(p - ri.txt) + (size_t)so;
         size_t mlen = (size_t)eo - (size_t)so;
         LumeMap *mo = lume_map_new();
-        char *text = lume_alloc_str(txt + start, mlen);
+        char *text = lume_alloc_str(ri.txt + start, mlen);
+        lume_regex_restore(text, mlen, ri.spare);
         if (!mo || !text) { if (mo) free(mo); break; }
         lume_map_put_s(mo, "text", text);
         lume_map_put_i(mo, "index", (int64_t)start);
@@ -3175,15 +3186,17 @@ LumeList *lume_bi_str_match(const char *pat, const char *txt)
             int gso = m[gi].rm_so, geo = m[gi].rm_eo;
             size_t glen = (size_t)geo - (size_t)gso;
             char *g = lume_alloc_str(p + gso, glen);
+            lume_regex_restore(g, glen, ri.spare);
             if (!g) break;
             lume_list_push_s(gs, g);
         }
         lume_map_put_obj(mo, "groups", gs);
         lume_list_push_obj(out, mo);
         p += eo;
-        if (*p == '\0') break;
+        if ((size_t)(p - ri.txt) >= txtlen) break;
     }
     regfree(&re);
+    lume_regex_release(&ri);
     return out;
 }
 

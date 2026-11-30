@@ -1663,9 +1663,15 @@ longer blocked in either tree.
       crypto bridges read `lume_str_len(s)` instead of `strlen(s)`.
       `tests/multipart.lume` pins a 3-byte `A\0B` part and a 128 KiB
       part, and the `multipart` leg of `tests/native_backends.sh` now
-      runs the same fixtures on all three backends. Remaining text-only
-      boundary: `str_match`/`regex` still use POSIX `regexec` on a C
-      string, so a pattern or haystack containing NUL is truncated there.
+      runs the same fixtures on all three backends.
+      `str_match`/`regex` are NUL-safe too (2026-11-30): `src/regex_nul.h`
+      transliterates NUL to a spare byte absent from both pattern and
+      subject before regcomp/regexec, so offsets stay 1:1 and match slices
+      are mapped back. Both the interpreter and the native runtime share
+      the helper; the `str-match-nul` leg of `tests/native_backends.sh`
+      pins pattern NUL, haystack NUL, captures and the regex alias on all
+      three backends. Pathological inputs using every non-meta byte return
+      a clear error instead of truncating.
 
       Tests: `tests/multipart.lume` (35 interpreter assertions, `make
       multipart-test`, wired into both `make check` — the Windows lane —

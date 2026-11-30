@@ -760,6 +760,48 @@ for leg in "${RAN[@]}"; do
 done
 pass "str-match: str_match rows agree with the interpreter on every leg"
 
+# ---- str_match/regex NUL-safe ERE (P13, 2026-11-30) ----
+# regcomp/regexec are C-string APIs and would truncate at byte 0. Both the
+# interpreter and the native runtime now transliterate NUL to a spare byte
+# absent from both inputs (src/regex_nul.h); offsets stay 1:1 and matched
+# slices are mapped back. Pin pattern NUL, haystack NUL, capture groups,
+# `.` over NUL and the regex alias on every leg.
+SN_SCRIPT="$WORK/str-match-nul.lume"
+cat > "$SN_SCRIPT" <<'LUME'
+let p = "a\0b";
+let rows = str_match(p, "x" + p + "y" + p);
+print(len(rows) == 2);
+print(get(get(rows, 0), "text") == p);
+print(get(get(rows, 0), "index") == 1);
+print(get(get(rows, 1), "index") == 5);
+let g = str_match("(a\0)(b+)", "za\0bbb");
+print(len(g) == 1);
+print(get(get(g[0], "groups"), 0) == "a\0");
+print(get(get(g[0], "groups"), 1) == "bbb");
+print(len(str_match("a.b", "a\0b")) == 1);
+print(len(regex("[0-9]+", "x\012y345")) == 2);
+LUME
+sn_want=$("$TARGET" "$SN_SCRIPT" 2>/dev/null | tr -d '\r')
+[ -n "$sn_want" ] ||
+    fail "str-match-nul: the interpreter produced no output for the fixture"
+sn_ran=()
+for leg in "${RAN[@]}"; do
+    case "$leg" in
+        text) flag=--compile-text ;;
+        llvm) flag=--compile-llvm ;;
+        *)    continue ;;
+    esac
+    "$TARGET" "$flag" "$SN_SCRIPT" -o "$WORK/str-match-nul-$leg" >/dev/null 2>&1 ||
+        fail "str-match-nul: $leg refused the NUL fixture"
+    got=$("$WORK/str-match-nul-$leg" 2>/dev/null | tr -d '\r')
+    [ "$got" = "$sn_want" ] || {
+        echo "got: $got"
+        fail "str-match-nul: $leg disagrees with the interpreter"
+    }
+    sn_ran+=("$leg")
+done
+pass "str-match-nul: NUL-safe regex agrees with the interpreter on every leg"
+
 # ---- multipart cross-backend consistency (P13 item (a), 2026-11-09) ----
 # multipart() is registered on all three backends, not just the interpreter
 # (unlike P14 spawn / P17 http_stream_*). Its rows are the same anonymous

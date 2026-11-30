@@ -71,6 +71,19 @@ func main(): int {
   let bad = try(() => { str_match("(", "x"); return "ok"; });
   check("str_match invalid rejects", get(bad, "err", null) != null);
 
+  // --- 内嵌 NUL (2026-11-30): POSIX ERE 输入经过单字节替换, 偏移 1:1 ---
+  let np = "a\0b";
+  let nr = str_match(np, "x" + np + "y" + np);
+  check("str_match NUL count", len(nr) == 2);
+  check("str_match NUL text", get(nr[0], "text") == np);
+  check("str_match NUL index", get(nr[0], "index") == 1);
+  check("str_match NUL 2nd index", get(nr[1], "index") == 5);
+  let ng = str_match("(a\0)(b+)", "za\0bbb");
+  check("str_match NUL group text", get(ng[0], "text") == "a\0bbb");
+  check("str_match NUL group 1", get(ng[0], "groups")[0] == "a\0");
+  check("str_match NUL dot", len(str_match("a.b", "a\0b")) == 1);
+  check("regex NUL haystack", len(regex("[0-9]+", "x\012y345")) == 2);
+
   // --- json() 双向 (2026-10-12): 字符串照旧 parse, 其他值走 stringify 方向 ---
   check("json parse string", get(json("{\"a\":1}"), "a") == 1);
   check("json map serialize", json({b: 2}) == "{\"b\":2}");
