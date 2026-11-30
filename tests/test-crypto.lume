@@ -30,6 +30,18 @@ check("sha256 quick brown fox",
 check("sha256 含NUL",
       sha256("a\0b") == "59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138");
 
+// 链式 NUL（11-30 优化）：cat / substr / base64_decode 产出的字符串在
+// rt.c 登记真实字节长度，下游桥按 -2 查表；此前这里会退回 strlen 截成
+// "a"，导致 sha256 哈希错字节、base64 漏编码。
+check("sha256(base64_decode(含NUL))",
+      sha256(base64_decode("YQBi")) == sha256("a\0b"));
+check("len(cat 含NUL)", len("a\0b" + "X") == 4);
+check("base64_encode(cat 含NUL)",
+      base64_encode("a\0b" + "X") == "YQBiWA==");
+check("len(substr 含NUL)", len(substr("a\0bX", 0, 3)) == 3);
+check("base64_encode(substr 含NUL)",
+      base64_encode(substr("a\0bX", 0, 3)) == "YQBi");
+
 // 多块流式路径：1000 字符（>15 个 64B 块）
 let big = "";
 let bi = 0;

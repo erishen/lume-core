@@ -178,14 +178,71 @@ char *lume_bi_str_double(double v)
 char *lume_bi_str_bool(int64_t v) { return dup_str(v ? "true" : "false"); }
 
 /* Native bridges take an optional explicit byte length for string arguments.
- * The emitters pass the unescaped length of a string LITERAL (>=0, embedded
- * NUL counted); non-literals pass -1 and fall back to strlen(), the native
- * C-string contract. This lets literal binary data ("a\0b") round-trip
- * through cat/len/substr/write_file and the crypto bridges. */
+ *
+ *   len >= 0  the emitter proved the argument is a string literal; the value
+ *             is its unescaped byte count (embedded NUL included).
+ *   len == -1 plain native C-string contract: strlen().
+ *   len == -2 DYNAMIC: look up a bridge-produced string in the registry
+ *             below, and fall back to strlen() when it was never registered.
+ *
+ * -2 is what the emitters pass for every non-literal argument. It closes the
+ * common chaining gap ("sha256(base64_decode(...))", "cat(...)" fed to len()
+ * or write_file) without changing the i8* / i64 bridge signatures or taking
+ * on the P13 value-representation redesign. The registry is strictly
+ * best-effort: a collision or an unregistered pointer only restores the old
+ * strlen() truncation, it can never produce a wrong length. Entries are never
+ * removed because native strings are not freed (no GC in the compiled ABI). */
+#define LUME_LEN_DYNAMIC (-2)
+#define RT_LEN_CACHE_BITS 12
+#define RT_LEN_CACHE_SIZE (1u << RT_LEN_CACHE_BITS)
+#define RT_LEN_PROBE_MAX 8
+
+static struct { const char *p; size_t n; } rt_len_cache[RT_LEN_CACHE_SIZE];
+
+static size_t rt_len_slot(const char *p)
+{
+    uintptr_t h = (uintptr_t)p;
+    h ^= h >> 33;
+    h *= (uintptr_t)0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return (size_t)h & (RT_LEN_CACHE_SIZE - 1);
+}
+
+void lume_rt_str_remember(const char *s, size_t n)
+{
+    if (!s) return;
+    size_t i = rt_len_slot(s);
+    for (size_t k = 0; k < RT_LEN_PROBE_MAX; k++) {
+        size_t at = (i + k) & (RT_LEN_CACHE_SIZE - 1);
+        if (rt_len_cache[at].p == s || !rt_len_cache[at].p) {
+            rt_len_cache[at].p = s;
+            rt_len_cache[at].n = n;
+            return;
+        }
+    }
+    /* Table locally full: overwrite the home slot. Losing an entry only
+     * degrades that pointer to strlen(), never a memory-safety issue. */
+    rt_len_cache[i].p = s;
+    rt_len_cache[i].n = n;
+}
+
 static size_t rt_str_len(const char *s, int64_t len)
 {
-    return len >= 0 ? (size_t)len : (s ? strlen(s) : 0);
+    if (len >= 0) return (size_t)len;
+    if (len == LUME_LEN_DYNAMIC && s) {
+        size_t i = rt_len_slot(s);
+        for (size_t k = 0; k < RT_LEN_PROBE_MAX; k++) {
+            size_t at = (i + k) & (RT_LEN_CACHE_SIZE - 1);
+            if (!rt_len_cache[at].p) break;
+            if (rt_len_cache[at].p == s) return rt_len_cache[at].n;
+        }
+    }
+    return s ? strlen(s) : 0;
 }
+
+/* bridge_native.c is compiled into the interpreter too, where rt.o is absent.
+ * It links against this wrapper only in native builds (LUME_HAS_SQLITE). */
+size_t lume_rt_str_len(const char *s, int64_t len) { return rt_str_len(s, len); }
 
 char *lume_bi_cat(const char *a, const char *b, int64_t alen, int64_t blen)
 {
@@ -196,6 +253,7 @@ char *lume_bi_cat(const char *a, const char *b, int64_t alen, int64_t blen)
     memcpy(p, a, na);
     memcpy(p + na, b, nb);
     p[na + nb] = '\0';
+    lume_rt_str_remember(p, na + nb);
     return p;
 }
 
@@ -2736,6 +2794,7 @@ char *lume_bi_substr(const char *s, int64_t start, int64_t len, int64_t slen)
     if (!p) return NULL;
     memcpy(p, s + start, (size_t)len);
     p[len] = '\0';
+    lume_rt_str_remember(p, (size_t)len);
     return p;
 }
 
@@ -5327,10 +5386,9 @@ LumeList *lume_bi_obv(const LumeList *c, const LumeList *v)
  *
  * NUL handling: the emitters pass the unescaped byte length of a string
  * literal as an extra i64 arg (>=0, embedded NUL counted); non-literals pass
- * -1 and these bridges fall back to strlen(), the native C-string contract.
- * So const_time_eq()/crypt_* on a *literal* with embedded NUL now agree with
- * the VM's length-carried strings; computed strings still stop at the first
- * NUL (the documented native binary boundary, TODO.md P13).
+ * -2 so these bridges consult the runtime registry first (cat/substr/
+ * base64_decode results carry their length), then fall back to strlen() for
+ * every other value — the native C-string contract, TODO.md P13 boundary.
  */
 #ifdef HAVE_CRYPT
 /* Standalone TU: no <crypt.h> dependency unless a build opts in, and such a
@@ -5482,9 +5540,9 @@ char *lume_bi_base64_encode(const char *s, int64_t len)
     /* len is the unescaped byte length (>=0) when the emitter can prove the
      * argument is a string literal — that is what makes embedded NULs such
      * as "a\0b" encode to "YQBi" instead of stopping at the first NUL. A
-     * non-literal passes -1 and falls back to strlen(), the documented native
-     * C-string contract (same as const_time_eq). */
-    size_t n = len >= 0 ? (size_t)len : strlen(s);
+     * non-literal passes -2 and consults the runtime registry, so the result
+     * of cat()/substr()/base64_decode() keeps its embedded NULs too. */
+    size_t n = rt_str_len(s, len);
     if (n == 0) return dup_str("");
     size_t outlen = ((n + 2) / 3) * 4;
     char *buf = (char *)calloc(1, outlen + 1);
@@ -5508,9 +5566,10 @@ char *lume_bi_base64_encode(const char *s, int64_t len)
 char *lume_bi_base64_decode(const char *s, int64_t len)
 {
     if (!s) return rt_crypt_badarg("base64_decode(): expects 1 argument (string)");
-    /* See lume_bi_base64_encode: len>=0 is the literal's byte length, -1 asks
-     * for strlen(). Kept symmetric so both halves of a roundtrip agree. */
-    size_t n = len >= 0 ? (size_t)len : strlen(s);
+    /* See lume_bi_base64_encode: len>=0 is the literal's byte length, -2 asks
+     * the registry (or strlen as last resort). Kept symmetric so both halves
+     * of a roundtrip agree. */
+    size_t n = rt_str_len(s, len);
     if (n == 0) return dup_str("");
     if (n % 4 != 0)
         return rt_crypt_badarg("base64_decode(): length must be a multiple of 4");
@@ -5541,6 +5600,7 @@ char *lume_bi_base64_decode(const char *s, int64_t len)
         if (pad < 1) buf[o++] = (char)(triple & 0xff);
     }
     buf[o] = '\0';
+    lume_rt_str_remember(buf, o);
     return buf;
 }
 
