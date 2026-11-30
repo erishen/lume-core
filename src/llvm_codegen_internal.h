@@ -300,7 +300,7 @@ static Val cg_unary(CG *g, Node *n);
 static LLVMValueRef cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line);
 static LLVMValueRef cg_struct_eq(CG *g, Val a, Val b, bool ne, size_t line);
 static Val cg_binary(CG *g, Node *n);
-static Val cg_len_of(CG *g, const char *fn, LLVMValueRef obj);
+static Val cg_len_of(CG *g, const char *fn, LLVMValueRef obj, Node *arg);
 static int struct_field_idx(CG *g, const char *sname, const char *fname);
 static Type *struct_field_type(CG *g, const char *sname, int idx);
 static LLVMValueRef gep_field(CG *g, Type *sty, LLVMValueRef ptrv, int idx);

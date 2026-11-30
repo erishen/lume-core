@@ -292,7 +292,7 @@ char *lume_bi_read_file(const char *path)
 /* write_file(path, data): atomically replace (tmp + rename); true on
  * success. Mirror of native_write_file, including the Windows rename quirk
  * (MSVCRT refuses to replace an existing file). */
-long long lume_bi_write_file(const char *path, const char *data)
+long long lume_bi_write_file(const char *path, const char *data, int64_t dlen)
 {
     if (!path || !data) return 0;
     char tmp[4096];
@@ -300,7 +300,9 @@ long long lume_bi_write_file(const char *path, const char *data)
     snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
-    size_t len = strlen(data);
+    /* dlen>=0 is the literal's byte length (embedded NUL counted); -1 asks
+     * for strlen(), matching the native C-string contract. */
+    size_t len = dlen >= 0 ? (size_t)dlen : strlen(data);
     size_t wrote = len ? fwrite(data, 1, len, f) : 0;
     int ok = (fclose(f) == 0) && (wrote == len);
     if (ok) {

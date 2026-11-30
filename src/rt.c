@@ -177,10 +177,20 @@ char *lume_bi_str_double(double v)
 
 char *lume_bi_str_bool(int64_t v) { return dup_str(v ? "true" : "false"); }
 
-char *lume_bi_cat(const char *a, const char *b)
+/* Native bridges take an optional explicit byte length for string arguments.
+ * The emitters pass the unescaped length of a string LITERAL (>=0, embedded
+ * NUL counted); non-literals pass -1 and fall back to strlen(), the native
+ * C-string contract. This lets literal binary data ("a\0b") round-trip
+ * through cat/len/substr/write_file and the crypto bridges. */
+static size_t rt_str_len(const char *s, int64_t len)
 {
-    size_t na = a ? strlen(a) : 0;
-    size_t nb = b ? strlen(b) : 0;
+    return len >= 0 ? (size_t)len : (s ? strlen(s) : 0);
+}
+
+char *lume_bi_cat(const char *a, const char *b, int64_t alen, int64_t blen)
+{
+    size_t na = rt_str_len(a, alen);
+    size_t nb = rt_str_len(b, blen);
     char *p = malloc(na + nb + 1);
     if (!p) return NULL;
     memcpy(p, a, na);
@@ -795,7 +805,8 @@ double lume_bi_chisq_cdf(double x, double df)
 
 int64_t   lume_bi_int(double v)  { return (int64_t)v; }
 double lume_bi_float(int64_t v)  { return (double)v; }
-int64_t lume_bi_len_s(const char *s) { return s ? (int64_t)strlen(s) : 0; }
+int64_t lume_bi_len_s(const char *s, int64_t len)
+{ return (int64_t)rt_str_len(s, len); }
 
 /* ------------------------------------------------------------------ *
  * List and map objects.
@@ -2713,10 +2724,10 @@ too_big:
  * end and both bounds clamp. len < 0 means "to the end of the string"
  * — the spelling the emitters use for the two-argument form, where the
  * interpreter defaults len to n - start. */
-char *lume_bi_substr(const char *s, int64_t start, int64_t len)
+char *lume_bi_substr(const char *s, int64_t start, int64_t len, int64_t slen)
 {
     if (!s) return dup_str("");
-    int64_t n = (int64_t)strlen(s);
+    int64_t n = (int64_t)rt_str_len(s, slen);
     if (start < 0) start = n + start;
     if (start < 0) start = 0;
     if (start > n) start = n;
@@ -5314,10 +5325,12 @@ LumeList *lume_bi_obv(const LumeList *c, const LumeList *v)
  * agent-httpd's bcrypt via sync-lang. The error channel differs
  * (lume_error_set here, vm_set_error there) but the verdict must not.
  *
- * One honest divergence: native strings are C strings (strlen), while the
- * VM's obj_string_len is NUL-safe. const_time_eq() on strings containing
- * embedded NUL bytes is therefore interpreter-only; every other native
- * string builtin has the same C-string contract.
+ * NUL handling: the emitters pass the unescaped byte length of a string
+ * literal as an extra i64 arg (>=0, embedded NUL counted); non-literals pass
+ * -1 and these bridges fall back to strlen(), the native C-string contract.
+ * So const_time_eq()/crypt_* on a *literal* with embedded NUL now agree with
+ * the VM's length-carried strings; computed strings still stop at the first
+ * NUL (the documented native binary boundary, TODO.md P13).
  */
 #ifdef HAVE_CRYPT
 /* Standalone TU: no <crypt.h> dependency unless a build opts in, and such a
@@ -5370,13 +5383,14 @@ int64_t lume_bi_crypt_verify(const char *hash, const char *pw)
     return r == 1 ? 1 : 0;
 }
 
-int64_t lume_bi_const_time_eq(const char *a, const char *b)
+int64_t lume_bi_const_time_eq(const char *a, const char *b,
+                              int64_t alen, int64_t blen)
 {
     if (!a || !b) {
         lume_error_set("const_time_eq(): expects 2 arguments (a, b)");
         return 0;
     }
-    size_t na = strlen(a), nb = strlen(b);
+    size_t na = rt_str_len(a, alen), nb = rt_str_len(b, blen);
     if (na != nb) return 0;
     return rt_ct_eq_bytes(a, b, na) ? 1 : 0;
 }
@@ -5397,10 +5411,9 @@ int64_t lume_bi_const_time_eq(const char *a, const char *b)
  * without dereferencing NULL. This mirrors the interpreter, where vm_set_error
  * aborts the op but try() turns it into { ok: null, err: msg }.
  *
- * The one honest divergence: native strings are C strings (strlen), while the
- * VM strings are length-carried (obj_string_len), so base64 vectors embedding
- * NUL are interpreter-only here — the same documented contract as
- * const_time_eq above.
+ * NUL handling (as with the crypt bridges above): each bridge takes an extra
+ * i64 literal byte length so vectors like "a\0b" encode/decode to the same
+ * bytes as the length-carried VM strings. Non-literals pass -1 (strlen).
  */
 #include "compat/sha256/sha256.h"
 #include "compat/ed25519/ed25519.h"
@@ -5429,22 +5442,23 @@ static int64_t rt_crypt_badarg_bool(const char *msg)
     return 0;
 }
 
-char *lume_bi_sha256(const char *s)
+char *lume_bi_sha256(const char *s, int64_t len)
 {
     if (!s) return rt_crypt_badarg("sha256(): expects 1 argument (string)");
     uint8_t d[32]; char hex[65];
-    sha256((const uint8_t *)s, strlen(s), d);
+    sha256((const uint8_t *)s, rt_str_len(s, len), d);
     rt_hash_hex(d, hex);
     return dup_str(hex);
 }
 
-char *lume_bi_hmac_sha256(const char *key, const char *msg)
+char *lume_bi_hmac_sha256(const char *key, const char *msg,
+                          int64_t klen, int64_t mlen)
 {
     if (!key || !msg)
         return rt_crypt_badarg("hmac_sha256(): expects 2 arguments (key, message)");
     uint8_t d[32]; char hex[65];
-    hmac_sha256((const uint8_t *)key, strlen(key),
-                (const uint8_t *)msg, strlen(msg), d);
+    hmac_sha256((const uint8_t *)key, rt_str_len(key, klen),
+                (const uint8_t *)msg, rt_str_len(msg, mlen), d);
     rt_hash_hex(d, hex);
     return dup_str(hex);
 }
@@ -5544,14 +5558,14 @@ char *lume_bi_ed25519_pubkey(const char *sk_hex)
     return out;
 }
 
-char *lume_bi_ed25519_sign(const char *msg, const char *sk_hex)
+char *lume_bi_ed25519_sign(const char *msg, const char *sk_hex, int64_t mlen)
 {
     if (!msg || !sk_hex)
         return rt_crypt_badarg("ed25519_sign(): expects 2 arguments (message, secret key)");
     uint8_t sk[ED25519_SECRET_LEN], pk[ED25519_PUBLIC_LEN], sig[ED25519_SIGN_LEN];
     if (ed25519_unhex(sk_hex, sk, ED25519_SECRET_LEN) != 0 ||
         ed25519_public_key(pk, sk) != 0 ||
-        ed25519_sign(sig, (const uint8_t *)msg, strlen(msg), pk, sk) != 0)
+        ed25519_sign(sig, (const uint8_t *)msg, rt_str_len(msg, mlen), pk, sk) != 0)
         return rt_crypt_badarg("ed25519_sign(): invalid key or signing failure");
     char *out = (char *)calloc(1, ED25519_SIGN_LEN * 2 + 1);
     if (!out) return rt_crypt_badarg("ed25519_sign(): out of memory");
@@ -5560,7 +5574,7 @@ char *lume_bi_ed25519_sign(const char *msg, const char *sk_hex)
 }
 
 int64_t lume_bi_ed25519_verify(const char *msg, const char *sig_hex,
-                               const char *pk_hex)
+                               const char *pk_hex, int64_t mlen)
 {
     if (!msg || !sig_hex || !pk_hex)
         return rt_crypt_badarg_bool("ed25519_verify(): expects 3 arguments");
@@ -5569,7 +5583,7 @@ int64_t lume_bi_ed25519_verify(const char *msg, const char *sig_hex,
     if (ed25519_unhex(sig_hex, sig, ED25519_SIGN_LEN) != 0 ||
         ed25519_unhex(pk_hex, pk, ED25519_PUBLIC_LEN) != 0)
         return 0;
-    return ed25519_verify(sig, (const uint8_t *)msg, strlen(msg), pk) == 1 ? 1 : 0;
+    return ed25519_verify(sig, (const uint8_t *)msg, rt_str_len(msg, mlen), pk) == 1 ? 1 : 0;
 }
 
 /* CSPRNG for the keypair seed: mirrors builtins_crypt.c's read_urandom()

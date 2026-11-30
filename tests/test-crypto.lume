@@ -25,6 +25,11 @@ check("sha256 quick brown fox",
       sha256("The quick brown fox jumps over the lazy dog")
         == "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592");
 
+// NUL 安全（字面量内嵌 NUL，11-30）：解释器 obj_string_len 与 native 桥的
+// 字面量 byte-length 都必须哈希 3 字节 "a\0b"，不是被 strlen 截成的 "a"。
+check("sha256 含NUL",
+      sha256("a\0b") == "59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138");
+
 // 多块流式路径：1000 字符（>15 个 64B 块）
 let big = "";
 let bi = 0;
@@ -48,6 +53,11 @@ check("hmac 空 message",
 check("hmac 空 key",
       hmac_sha256("", "msg")
         == "5f576a8d68fe4fb7eb823227246353c0870c3b0e878997341db1226b4bd88d61");
+// NUL 安全：key 和 message 两侧都要按显式长度参与 HMAC。
+check("hmac msg含NUL",
+      hmac_sha256("key", "a\0b") == "29c5f0eea2d0a51b661193b3a56191192b2861f543ea0499a7f9725f7e7062fc");
+check("hmac key含NUL",
+      hmac_sha256("a\0b", "msg") == "d056a5d043fa6f38932b1af43d07a5609dc8da00065fb7b48facf1055acaef97");
 
 // 长 key（100B > 64B 块长 → key 先 SHA-256 再 pad 的分支）
 let longkey = "";
@@ -146,3 +156,19 @@ let lsig = ed25519_sign(longmsg, get(kp, "sk", ""));
 check("ed25519 长消息签名可验", ed25519_verify(longmsg, lsig, get(kp, "pk", "")) == true);
 check("ed25519 长消息改一位应拒绝",
       ed25519_verify(longmsg + "!", lsig, get(kp, "pk", "")) == false);
+
+// ---- 字符串基础操作的 NUL 安全（11-30）----
+// len 直接作用于字面量，能端到端验证 3 字节。
+// 注：cat/substr 的结果是非字面量，喂给下游桥时会降级 strlen（native 字符串
+// ABI 不含长度，TODO.md P13 的边界），故不在这里做跨函数的 NUL 链式断言。
+check("len 含NUL", len("a\0b") == 3);
+
+// ---- ed25519 NUL 消息签名（11-30）----
+// msg 是字面量 "a\0b"，须按 3 字节签名；篡改一位必须拒绝。
+check("ed25519 含NUL消息签名",
+      ed25519_sign("a\0b", sk2)
+        == "6e6ca4811edc475a97e917706615004c0bd03109e3cd1c1e5dd2e2491a404b6f4481daa60a0a1925da1d0eeee2760cdb8469d78917f83c1722d51b42abb1c509");
+check("ed25519 含NUL消息验签",
+      ed25519_verify("a\0b", ed25519_sign("a\0b", sk2), pk2) == true);
+check("ed25519 含NUL消息篡改拒绝",
+      ed25519_verify("a\0c", ed25519_sign("a\0b", sk2), pk2) == false);
