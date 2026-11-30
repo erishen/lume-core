@@ -76,7 +76,8 @@ func main(): int {
   check("multiline", ml == "yes");
 
   // --- 分支惰性: 未选中分支不求值（除法不执行即不报错） ---
-  let lz = true ? 42 : json("{not-parsed");
+  // 用 1/0 而非 json(): 类型已知(int), 原生后端可编译; 若真的求值会报错。
+  let lz = true ? 42 : 1 / 0;
   check("lazy else", lz == 42);
 
   // --- 表达式位 if (cond) a else b：折叠为 N_TERNARY，继承三元全部规则 ---
@@ -88,8 +89,8 @@ func main(): int {
   check("if widen", (if (true) 1 else 2.5) == 1.0);
   // else-if 链右结合
   check("if nested", (if (false) 1 else if (true) 2 else 3) == 2);
-  // 分支惰性：未选中侧的 json 不得执行
-  check("if lazy", (if (true) 42 else json("{not-parsed")) == 42);
+  // 分支惰性：未选中侧的 1/0 不得执行
+  check("if lazy", (if (true) 42 else 1 / 0) == 42);
   // map 值位置
   check("if in map value", get({ "k": if (1 > 0) 10 else 20 }, "k", 0) == 10);
   // 参与算术 / 与三元混用
