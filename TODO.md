@@ -1657,16 +1657,15 @@ longer blocked in either tree.
       `lume_error_set`, so `try()` catches it). Bounded at 4096 parts and
       a 200-byte boundary.
 
-      **Binary boundary (deliberate, not a TODO):** the interpreter's
-      strings carry a length, so `native_multipart` uses
-      `obj_string_len()` and a NUL-containing part body survives intact
-      (`tests/multipart.lume` pins a 3-byte `A\0B` part and a 128 KiB
-      part). The compiled runtime's `LumeSlot.str` is a NUL-terminated C
-      string with no length field, so `lume_bi_multipart` passes
-      `strlen(body)` and a compiled program truncates such a part at the
-      first NUL — the same platform boundary `read_file` / `str_match`
-      already have. Making compiled strings binary-safe would mean
-      redesigning `rt.c`'s value representation, not this builtin.
+      **Binary boundary — resolved by the P13 ABI rewrite.** Native
+      strings now carry a 32-byte `LumeStrHdr` before the data pointer
+      (`src/lume_str_abi.h`), so `lume_bi_multipart`, `read_file` and the
+      crypto bridges read `lume_str_len(s)` instead of `strlen(s)`.
+      `tests/multipart.lume` pins a 3-byte `A\0B` part and a 128 KiB
+      part, and the `multipart` leg of `tests/native_backends.sh` now
+      runs the same fixtures on all three backends. Remaining text-only
+      boundary: `str_match`/`regex` still use POSIX `regexec` on a C
+      string, so a pattern or haystack containing NUL is truncated there.
 
       Tests: `tests/multipart.lume` (35 interpreter assertions, `make
       multipart-test`, wired into both `make check` — the Windows lane —

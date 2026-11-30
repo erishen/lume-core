@@ -765,10 +765,8 @@ pass "str-match: str_match rows agree with the interpreter on every leg"
 # (unlike P14 spawn / P17 http_stream_*). Its rows are the same anonymous
 # list<any> maps str_match returns, so this block pins the values, the
 # absent-header "" convention and the error-channel verdict on every leg.
-# The fixture deliberately avoids embedded NUL and huge strings: the native
-# runtime's LumeSlot.str is a C string and would truncate a binary part —
-# that boundary is interpreter-only coverage in tests/multipart.lume (see
-# TODO.md P13), not a verdict the emitters can be asked to reproduce.
+# P13 made native strings length-carrying, so the fixture now covers both a
+# 128 KiB body and a part with an embedded NUL; all three legs must agree.
 MP_SCRIPT="$WORK/multipart.lume"
 cat > "$MP_SCRIPT" <<'LUME'
 let ct = "multipart/form-data; boundary=Xb7";
@@ -796,6 +794,23 @@ let q = multipart("--Q\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nv\r\
                   "Multipart/Form-Data; boundary=\"Q\"");
 print(len(q));
 print(get(get(q, 0), "body"));
+let big = "x";
+let bi = 0;
+while (bi < 17) { big = big + big; bi = bi + 1; }
+let bigbody = "--L\r\nContent-Disposition: form-data; name=\"blob\"\r\n\r\n" +
+              big + "\r\n--L--\r\n";
+let bp = multipart(bigbody, "multipart/form-data; boundary=L");
+print(len(bp) == 1);
+print(len(get(get(bp, 0), "body")) == len(big));
+let nul = "--N\r\n" +
+          "Content-Disposition: form-data; name=\"bin\"; filename=\"b.bin\"\r\n" +
+          "Content-Type: application/octet-stream\r\n\r\n" +
+          "A\0B" + "\r\n--N--\r\n";
+let np = multipart(nul, "multipart/form-data; boundary=N");
+print(len(np) == 1);
+print(len(get(get(np, 0), "body")) == 3);
+print(get(get(np, 0), "filename") == "b.bin");
+print(get(get(np, 0), "body") == "A\0B");
 let e = try(() => { multipart("x", "application/json"); return "ok"; });
 print(get(e, "err", null) != null);
 LUME

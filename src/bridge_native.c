@@ -30,6 +30,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "lume_str_abi.h"
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -278,28 +280,30 @@ const char *lume_bi_env(const char *key)
  * (the audit trail in abac's policy is the canonical user). */
 char *lume_bi_read_file(const char *path)
 {
-    static char buf[16u << 20];
+    /* P13: the returned pointer is the DATA of a header-carrying string, so
+     * binary file contents survive write_file()/crypto chains unchanged. */
+    static char storage[LUME_STR_HDR + (16u << 20)];
+    static char *buf = storage + LUME_STR_HDR;
     if (!path) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    size_t n = fread(buf, 1, sizeof buf, f);
+    size_t n = fread(buf, 1, sizeof storage - LUME_STR_HDR, f);
     fclose(f);
-    if (n >= sizeof buf) return NULL;   /* too large, same as the interpreter */
+    if (n >= sizeof storage - LUME_STR_HDR) return NULL;  /* same 16 MiB cap */
+    LumeStrHdr *h = (LumeStrHdr *)(void *)storage;
+    h->len = (int64_t)n;
+    h->cap = (int64_t)(sizeof storage - LUME_STR_HDR);
+    h->magic = LUME_STR_MAGIC;
+    h->reserved = 0;
     buf[n] = '\0';
     return buf;
 }
 
 /* write_file(path, data): atomically replace (tmp + rename); true on
  * success. Mirror of native_write_file, including the Windows rename quirk
- * (MSVCRT refuses to replace an existing file). */
-#if LUME_HAS_SQLITE
-/* Only the native backend links rt.o; the interpreter's bridge_native.o does
- * not, so keep the registry lookup behind the same flag that marks the native
- * build (backend.c compiles that object with -DLUME_HAS_SQLITE=1). */
-extern size_t lume_rt_str_len(const char *s, int64_t len);
-#endif
-
-long long lume_bi_write_file(const char *path, const char *data, int64_t dlen)
+ * (MSVCRT refuses to replace an existing file). P13 strings carry their own
+ * byte length, so no explicit length argument is needed. */
+long long lume_bi_write_file(const char *path, const char *data)
 {
     if (!path || !data) return 0;
     char tmp[4096];
@@ -307,14 +311,7 @@ long long lume_bi_write_file(const char *path, const char *data, int64_t dlen)
     snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
-    /* dlen>=0 is the literal's byte length (embedded NUL counted); -2 asks
-     * rt.c's registry for bridge-produced binary data, -1 keeps the plain
-     * native C-string contract. */
-#if LUME_HAS_SQLITE
-    size_t len = lume_rt_str_len(data, dlen);
-#else
-    size_t len = dlen >= 0 ? (size_t)dlen : strlen(data);
-#endif
+    size_t len = (size_t)lume_str_len(data);
     size_t wrote = len ? fwrite(data, 1, len, f) : 0;
     int ok = (fclose(f) == 0) && (wrote == len);
     if (ok) {

@@ -647,8 +647,6 @@ static LLVMValueRef cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
     return LLVMBuildGlobalStringPtr(g->ab, "", "cbempty");
 }
 
-/* cg_str_literal_len is defined in llvm_cg_expr.inc (included earlier) so the
- * string `+` bridge can use it too. */
 static Val cg_builtin(CG *g, Node *n)
 {
     const char *bname = n->as.call.callee->as.var.name;
@@ -1270,13 +1268,11 @@ static Val cg_builtin(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v) return (Val){ NULL, NULL };
-        LLVMTypeRef pp[3] = { g->i8ptr, g->i8ptr, g->i64 };
-        LLVMValueRef dlv = LLVMConstInt(g->i64,
-            (uint64_t)cg_str_literal_len(n->as.call.args[1]), 1);
+        LLVMTypeRef pp[2] = { g->i8ptr, g->i8ptr };
         LLVMValueRef r = LLVMBuildCall2(g->ab,
-                                        LLVMFunctionType(g->i64, pp, 3, 0),
-                                        rt_decl(g, "lume_bi_write_file", g->i64, pp, 3),
-                                        (LLVMValueRef[]){ a.v, b.v, dlv }, 3, "wf");
+                                        LLVMFunctionType(g->i64, pp, 2, 0),
+                                        rt_decl(g, "lume_bi_write_file", g->i64, pp, 2),
+                                        (LLVMValueRef[]){ a.v, b.v }, 2, "wf");
         return val_make(type_prim(TY_INT), r);
     }
     if (strcmp(bname, "lock_file") == 0) {
@@ -1645,12 +1641,10 @@ static Val cg_builtin(CG *g, Node *n)
             ERRV(g, "line %zu: len() needs a list, a string or an any value", n->line);
         LLVMValueRef r;
         if (a.ty->kind == TY_STRING) {
-            LLVMTypeRef p2[2] = { g->i8ptr, g->i64 };
-            LLVMValueRef v2[2] = { a.v,
-                LLVMConstInt(g->i64,
-                    (uint64_t)cg_str_literal_len(n->as.call.args[0]), 1) };
-            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p2, 2, 0),
-                               rt_decl(g, "lume_bi_len_s", g->i64, p2, 2), v2, 2, "len");
+            LLVMTypeRef p1[1] = { g->i8ptr };
+            LLVMValueRef v1[1] = { a.v };
+            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p1, 1, 0),
+                               rt_decl(g, "lume_bi_len_s", g->i64, p1, 1), v1, 1, "len");
         } else {
             LLVMTypeRef p[1] = { g->i8ptr };
             LLVMValueRef v[1] = { a.v };
@@ -1818,14 +1812,11 @@ static Val cg_builtin(CG *g, Node *n)
                        ? "lume_bi_base64_encode" : "lume_bi_base64_decode";
         char msg[96];
         snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
-        Node *arg = n->as.call.args[0];
-        LLVMValueRef a = cg_crypt_arg(g, arg, msg);
-        int64_t slen = cg_str_literal_len(arg);
-        LLVMTypeRef p2[2] = { g->i8ptr, g->i64 };
-        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
-                                        rt_decl(g, fn, g->i8ptr, p2, 2),
-                                        (LLVMValueRef[]){ a, LLVMConstInt(g->i64, (uint64_t)slen, 1) },
-                                        2, "cr");
+        LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0], msg);
+        LLVMTypeRef p1[1] = { g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p1, 1, 0),
+                                        rt_decl(g, fn, g->i8ptr, p1, 1),
+                                        (LLVMValueRef[]){ a }, 1, "cr");
         if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
         return val_make(type_prim(TY_STRING), r);
     }
@@ -1840,12 +1831,10 @@ static Val cg_builtin(CG *g, Node *n)
         LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0], msg);
         LLVMValueRef r;
         if (strcmp(bname, "sha256") == 0) {
-            LLVMTypeRef p2[2] = { g->i8ptr, g->i64 };
-            LLVMValueRef lv = LLVMConstInt(g->i64,
-                (uint64_t)cg_str_literal_len(n->as.call.args[0]), 1);
-            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
-                               rt_decl(g, fn, g->i8ptr, p2, 2),
-                               (LLVMValueRef[]){ a, lv }, 2, "cr");
+            LLVMTypeRef p1[1] = { g->i8ptr };
+            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p1, 1, 0),
+                               rt_decl(g, fn, g->i8ptr, p1, 1),
+                               (LLVMValueRef[]){ a }, 1, "cr");
         } else {
             LLVMTypeRef p1[1] = { g->i8ptr };
             r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p1, 1, 0),
@@ -1865,22 +1854,10 @@ static Val cg_builtin(CG *g, Node *n)
         snprintf(msg, sizeof msg, "%s(): expects 2 arguments (string, string)", bname);
         LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0], msg);
         LLVMValueRef b = cg_crypt_arg(g, n->as.call.args[1], msg);
-        LLVMValueRef alv = LLVMConstInt(g->i64,
-            (uint64_t)cg_str_literal_len(n->as.call.args[0]), 1);
-        LLVMValueRef r;
-        if (strcmp(bname, "hmac_sha256") == 0) {
-            LLVMValueRef blv = LLVMConstInt(g->i64,
-                (uint64_t)cg_str_literal_len(n->as.call.args[1]), 1);
-            LLVMTypeRef p4[4] = { g->i8ptr, g->i8ptr, g->i64, g->i64 };
-            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p4, 4, 0),
-                               rt_decl(g, fn, g->i8ptr, p4, 4),
-                               (LLVMValueRef[]){ a, b, alv, blv }, 4, "cr");
-        } else {  /* ed25519_sign: only msg has NUL semantics */
-            LLVMTypeRef p3[3] = { g->i8ptr, g->i8ptr, g->i64 };
-            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p3, 3, 0),
-                               rt_decl(g, fn, g->i8ptr, p3, 3),
-                               (LLVMValueRef[]){ a, b, alv }, 3, "cr");
-        }
+        LLVMTypeRef p2[2] = { g->i8ptr, g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
+                                        rt_decl(g, fn, g->i8ptr, p2, 2),
+                                        (LLVMValueRef[]){ a, b }, 2, "cr");
         if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
         return val_make(type_prim(TY_STRING), r);
     }
@@ -1905,12 +1882,10 @@ static Val cg_builtin(CG *g, Node *n)
                                       "ed25519_verify(): expects 3 arguments");
         LLVMValueRef c = cg_crypt_arg(g, n->as.call.args[2],
                                       "ed25519_verify(): expects 3 arguments");
-        LLVMTypeRef p4[4] = { g->i8ptr, g->i8ptr, g->i8ptr, g->i64 };
-        LLVMValueRef mlv = LLVMConstInt(g->i64,
-            (uint64_t)cg_str_literal_len(n->as.call.args[0]), 1);
-        LLVMValueRef iv = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p4, 4, 0),
-                                         rt_decl(g, "lume_bi_ed25519_verify", g->i64, p4, 4),
-                                         (LLVMValueRef[]){ a, b, c, mlv }, 4, "ev");
+        LLVMTypeRef p3[3] = { g->i8ptr, g->i8ptr, g->i8ptr };
+        LLVMValueRef iv = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p3, 3, 0),
+                                         rt_decl(g, "lume_bi_ed25519_verify", g->i64, p3, 3),
+                                         (LLVMValueRef[]){ a, b, c }, 3, "ev");
         if (!iv) ERRV(g, "line %zu: ed25519_verify() failed", n->line);
         LLVMValueRef bv = LLVMBuildTrunc(g->ab, iv, g->i1, "evb");
         return val_make(type_prim(TY_BOOL), bv);
@@ -1935,15 +1910,11 @@ static Val cg_builtin(CG *g, Node *n)
             "const_time_eq(): expects 2 arguments (string, string)");
         LLVMValueRef sb = cg_crypt_arg(g, n->as.call.args[1],
             "const_time_eq(): expects 2 arguments (string, string)");
-        LLVMTypeRef p4[4] = { g->i8ptr, g->i8ptr, g->i64, g->i64 };
-        LLVMValueRef alv = LLVMConstInt(g->i64,
-            (uint64_t)cg_str_literal_len(n->as.call.args[0]), 1);
-        LLVMValueRef blv = LLVMConstInt(g->i64,
-            (uint64_t)cg_str_literal_len(n->as.call.args[1]), 1);
+        LLVMTypeRef p2[2] = { g->i8ptr, g->i8ptr };
         LLVMValueRef iv = LLVMBuildCall2(g->ab,
-                                         LLVMFunctionType(g->i64, p4, 4, 0),
-                                         rt_decl(g, "lume_bi_const_time_eq", g->i64, p4, 4),
-                                         (LLVMValueRef[]){ sa, sb, alv, blv }, 4, "cv");
+                                         LLVMFunctionType(g->i64, p2, 2, 0),
+                                         rt_decl(g, "lume_bi_const_time_eq", g->i64, p2, 2),
+                                         (LLVMValueRef[]){ sa, sb }, 2, "cv");
         if (!iv) ERRV(g, "line %zu: const_time_eq() failed", n->line);
         LLVMValueRef bv = LLVMBuildTrunc(g->ab, iv, g->i1, "cvb");
         return val_make(type_prim(TY_BOOL), bv);
@@ -2043,13 +2014,11 @@ static Val cg_builtin(CG *g, Node *n)
             a.ty->kind != TY_STRING || b.ty->kind != TY_INT ||
             (argc == 3 && (!c.v || !c.ty || c.ty->kind != TY_INT)))
             ERRV(g, "line %zu: substr() needs a string and integer bounds", n->line);
-        LLVMTypeRef p4[4] = { g->i8ptr, g->i64, g->i64, g->i64 };
+        LLVMTypeRef p3[3] = { g->i8ptr, g->i64, g->i64 };
         LLVMValueRef cv = argc == 3 ? c.v : LLVMConstInt(g->i64, -1, 1);
-        LLVMValueRef slv = LLVMConstInt(g->i64,
-            (uint64_t)cg_str_literal_len(n->as.call.args[0]), 1);
-        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p4, 4, 0),
-                                        rt_decl(g, "lume_bi_substr", g->i8ptr, p4, 4),
-                                        (LLVMValueRef[]){ a.v, b.v, cv, slv }, 4, "sub");
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p3, 3, 0),
+                                        rt_decl(g, "lume_bi_substr", g->i8ptr, p3, 3),
+                                        (LLVMValueRef[]){ a.v, b.v, cv }, 3, "sub");
         if (!r) ERRV(g, "line %zu: substr() failed", n->line);
         return val_make(type_prim(TY_STRING), r);
     }

@@ -68,11 +68,14 @@ check("const_time_eq 空串", const_time_eq("", "") == true);
 // 修复前 native 用 strlen 会把 "a\0X"/"a\0Y" 都截成 "a" 而误判相等。
 check("const_time_eq 含NUL不同", const_time_eq("a\0X", "a\0Y") == false);
 check("const_time_eq 含NUL相同", const_time_eq("a\0b", "a\0b") == true);
-// 链式：两侧都是 cat() 产出的非字面量，靠运行期长度登记区分 NUL 后内容。
+// 链式：P13 长度随 ABI 走，cat() 结果仍保留 NUL 后的不同字节。
 check("const_time_eq 链式含NUL不同",
       const_time_eq("a\0" + "X", "a\0" + "Y") == false);
 check("const_time_eq 链式含NUL相同",
       const_time_eq("a\0" + "X", "a\0" + "X") == true);
+let nulv = "a\0b";
+check("const_time_eq 变量含NUL不同", const_time_eq(nulv, "a\0X") == false);
+check("const_time_eq 变量含NUL相同", const_time_eq(nulv, "a\0b") == true);
 
 // 参数错误 → 明确报错。
 let cve = try(() => crypt_verify(1, "x"));

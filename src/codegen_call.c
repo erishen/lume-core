@@ -578,12 +578,12 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i8* @lume_bi_str_i64(i64)\n");
     EMIT(g, "declare i8* @lume_bi_str_double(double)\n");
     EMIT(g, "declare i8* @lume_bi_str_bool(i64)\n");
-    EMIT(g, "declare i8* @lume_bi_cat(i8*, i8*, i64, i64)\n");
+    EMIT(g, "declare i8* @lume_bi_cat(i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_rt_to_json_obj(i8*)\n");
     EMIT(g, "declare i8* @lume_rt_quote_str(i8*)\n");
     EMIT(g, "declare i64 @lume_bi_int(double)\n");
     EMIT(g, "declare double @lume_bi_float(i64)\n");
-    EMIT(g, "declare i64 @lume_bi_len_s(i8*, i64)\n");
+    EMIT(g, "declare i64 @lume_bi_len_s(i8*)\n");
 
     /* String tools (interpreter parity, builtins_str.c / builtins.c): string
      * parameters keep these out of the numeric table above, so they are
@@ -597,23 +597,23 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i8* @lume_bi_split(i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_join(i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_replace(i8*, i8*, i8*)\n");
-    EMIT(g, "declare i8* @lume_bi_substr(i8*, i64, i64, i64)\n");
+    EMIT(g, "declare i8* @lume_bi_substr(i8*, i64, i64)\n");
     EMIT(g, "declare i8* @lume_bi_str_match(i8*, i8*)\n");
     /* multipart() -> list of dynamic part maps (2026-11-09, P13) */
     EMIT(g, "declare i8* @lume_bi_multipart(i8*, i8*)\n");
     /* P3 password verification (2026-11-04): both helpers return i64 so the
      * bool emitters can truncate to i1 the way contains()/sql_tx_* do. */
     EMIT(g, "declare i64 @lume_bi_crypt_verify(i8*, i8*)\n");
-    EMIT(g, "declare i64 @lume_bi_const_time_eq(i8*, i8*, i64, i64)\n");
+    EMIT(g, "declare i64 @lume_bi_const_time_eq(i8*, i8*)\n");
     /* Crypt hash/encoding/signature bridges (2026-11-30): pure-C cores in
      * src/compat linked by backend.c; see rt.c section 18. */
-    EMIT(g, "declare i8* @lume_bi_sha256(i8*, i64)\n");
-    EMIT(g, "declare i8* @lume_bi_hmac_sha256(i8*, i8*, i64, i64)\n");
-    EMIT(g, "declare i8* @lume_bi_base64_encode(i8*, i64)\n");
-    EMIT(g, "declare i8* @lume_bi_base64_decode(i8*, i64)\n");
+    EMIT(g, "declare i8* @lume_bi_sha256(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_hmac_sha256(i8*, i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_base64_encode(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_base64_decode(i8*)\n");
     EMIT(g, "declare i8* @lume_bi_ed25519_pubkey(i8*)\n");
-    EMIT(g, "declare i8* @lume_bi_ed25519_sign(i8*, i8*, i64)\n");
-    EMIT(g, "declare i64 @lume_bi_ed25519_verify(i8*, i8*, i8*, i64)\n");
+    EMIT(g, "declare i8* @lume_bi_ed25519_sign(i8*, i8*)\n");
+    EMIT(g, "declare i64 @lume_bi_ed25519_verify(i8*, i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_ed25519_keypair()\n");
     EMIT(g, "declare i8* @lume_bi_crypt_sha512(i8*)\n");
     /* http_get(url, opts?) -> {ok,status,body,err} map (bridge_native.c). */
@@ -846,7 +846,7 @@ void emit_builtin_declares(CG *g)
      * Declared here because they take string parameters and therefore sit
      * outside the numeric builtin table. */
     EMIT(g, "declare i8* @lume_bi_read_file(i8*)\n");
-    EMIT(g, "declare i64 @lume_bi_write_file(i8*, i8*, i64)\n");
+    EMIT(g, "declare i64 @lume_bi_write_file(i8*, i8*)\n");
     EMIT(g, "declare i64 @lume_bi_lock_file(i8*, i64)\n");
     EMIT(g, "declare i64 @lume_bi_unlock_file()\n");
     EMIT(g, "%%struct.SrvReq = type { i8*, i8*, i8*, i8*, i64, i8* }\n");
@@ -1278,26 +1278,6 @@ static char *cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
     EMIT(g, "  call void @lume_error_set(i8* %s)\n", m);
     free(m);
     return cg_string_val(g, "", 0);
-}
-
-/* Byte length of a string literal AFTER language-level unescaping, so a
- * literal like "a\0b" reports 3 (embedded NUL counted). Returns -2 for any
- * non-literal argument: the native string ABI is still a bare i8*, so the
- * bridge asks rt.c's best-effort registry whether that pointer came from
- * cat()/substr()/base64_decode() and carries a known byte length. */
-#define LUME_LEN_DYNAMIC (-2)
-int64_t cg_str_literal_len(Node *arg)
-{
-    if (!arg || arg->type != N_LITERAL || arg->as.lit.kind != LIT_STR)
-        return LUME_LEN_DYNAMIC;
-    const char *t = arg->as.lit.text;
-    size_t len = (size_t)arg->as.lit.len;
-    if (len >= 2 && t[0] == '"' && t[len - 1] == '"') { t++; len -= 2; }
-    size_t ulen = 0;
-    char *u = lume_unescape(t, len, &ulen);
-    if (!u) return LUME_LEN_DYNAMIC;
-    free(u);
-    return (int64_t)ulen;
 }
 
 static Val cg_builtin(CG *g, Node *n)
@@ -1880,13 +1860,10 @@ static Val cg_builtin(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v) { free(a.v); free(b.v); return (Val){ NULL, NULL, 0 }; }
-        int64_t dlen = cg_str_literal_len(n->as.call.args[1]);
-        char dbuf[32];
-        snprintf(dbuf, sizeof dbuf, "%lld", (long long)dlen);
         Val r = val_take(type_prim(TY_INT),
                          emit_instrf(g, type_prim(TY_INT),
-                                     "call i64 @lume_bi_write_file(i8* %s, i8* %s, i64 %s)",
-                                     a.v, b.v, dbuf));
+                                     "call i64 @lume_bi_write_file(i8* %s, i8* %s)",
+                                     a.v, b.v));
         free(a.v); free(b.v);
         return r;
     }
@@ -2552,12 +2529,9 @@ static Val cg_builtin(CG *g, Node *n)
              a.ty->kind != TY_ANY))
             ERRV(g, "line %zu: len() needs a list, a string or an any value", n->line);
         if (a.ty->kind == TY_STRING) {
-            int64_t slen = cg_str_literal_len(n->as.call.args[0]);
-            char sbuf[32];
-            snprintf(sbuf, sizeof sbuf, "%lld", (long long)slen);
             char *rv = emit_instrf(g, type_prim(TY_INT),
-                                   "call i64 @lume_bi_len_s(i8* %s, i64 %s)",
-                                   a.v, sbuf);
+                                   "call i64 @lume_bi_len_s(i8* %s)",
+                                   a.v);
             free(a.v);
             if (!rv) ERRV(g, "line %zu: cannot take the length of this value", n->line);
             return val_take(type_prim(TY_INT), rv);
@@ -3548,13 +3522,9 @@ static Val cg_builtin(CG *g, Node *n)
                        ? "lume_bi_base64_encode" : "lume_bi_base64_decode";
         char msg[96];
         snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
-        Node *arg = n->as.call.args[0];
-        char *a = cg_crypt_arg(g, arg, msg);
-        int64_t slen = cg_str_literal_len(arg);
-        char lbuf[32];
-        snprintf(lbuf, sizeof lbuf, "%lld", (long long)slen);
+        char *a = cg_crypt_arg(g, n->as.call.args[0], msg);
         char *r = emit_instrf(g, type_prim(TY_STRING),
-                              "call i8* @%s(i8* %s, i64 %s)", fn, a, lbuf);
+                              "call i8* @%s(i8* %s)", fn, a);
         free(a);
         if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
         return val_take(type_prim(TY_STRING), r);
@@ -3570,11 +3540,8 @@ static Val cg_builtin(CG *g, Node *n)
         char *a = cg_crypt_arg(g, n->as.call.args[0], msg);
         char *r;
         if (strcmp(bname, "sha256") == 0) {
-            int64_t alen = cg_str_literal_len(n->as.call.args[0]);
-            char abuf[32];
-            snprintf(abuf, sizeof abuf, "%lld", (long long)alen);
             r = emit_instrf(g, type_prim(TY_STRING),
-                            "call i8* @%s(i8* %s, i64 %s)", fn, a, abuf);
+                            "call i8* @%s(i8* %s)", fn, a);
         } else {
             r = emit_instrf(g, type_prim(TY_STRING),
                             "call i8* @%s(i8* %s)", fn, a);
@@ -3593,22 +3560,8 @@ static Val cg_builtin(CG *g, Node *n)
         snprintf(msg, sizeof msg, "%s(): expects 2 arguments (string, string)", bname);
         char *a = cg_crypt_arg(g, n->as.call.args[0], msg);
         char *b = cg_crypt_arg(g, n->as.call.args[1], msg);
-        int64_t alen = cg_str_literal_len(n->as.call.args[0]);
-        char abuf[32];
-        snprintf(abuf, sizeof abuf, "%lld", (long long)alen);
-        char *r;
-        if (strcmp(bname, "hmac_sha256") == 0) {
-            int64_t blen = cg_str_literal_len(n->as.call.args[1]);
-            char bbuf[32];
-            snprintf(bbuf, sizeof bbuf, "%lld", (long long)blen);
-            r = emit_instrf(g, type_prim(TY_STRING),
-                            "call i8* @%s(i8* %s, i8* %s, i64 %s, i64 %s)",
-                            fn, a, b, abuf, bbuf);
-        } else {  /* ed25519_sign: only msg has NUL semantics; sk_hex is hex */
-            r = emit_instrf(g, type_prim(TY_STRING),
-                            "call i8* @%s(i8* %s, i8* %s, i64 %s)",
-                            fn, a, b, abuf);
-        }
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @%s(i8* %s, i8* %s)", fn, a, b);
         free(a); free(b);
         if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
         return val_take(type_prim(TY_STRING), r);
@@ -3633,12 +3586,9 @@ static Val cg_builtin(CG *g, Node *n)
                                "ed25519_verify(): expects 3 arguments");
         char *c = cg_crypt_arg(g, n->as.call.args[2],
                                "ed25519_verify(): expects 3 arguments");
-        int64_t mlen = cg_str_literal_len(n->as.call.args[0]);
-        char mbuf[32];
-        snprintf(mbuf, sizeof mbuf, "%lld", (long long)mlen);
         char *iv = emit_instrf(g, type_prim(TY_INT),
-                               "call i64 @lume_bi_ed25519_verify(i8* %s, i8* %s, i8* %s, i64 %s)",
-                               a, b, c, mbuf);
+                               "call i64 @lume_bi_ed25519_verify(i8* %s, i8* %s, i8* %s)",
+                               a, b, c);
         free(a); free(b); free(c);
         if (!iv) ERRV(g, "line %zu: ed25519_verify() failed", n->line);
         char *bv = emit_instrf(g, type_prim(TY_BOOL), "trunc i64 %s to i1", iv);
@@ -3667,14 +3617,9 @@ static Val cg_builtin(CG *g, Node *n)
                                 "const_time_eq(): expects 2 arguments (string, string)");
         char *sb = cg_crypt_arg(g, n->as.call.args[1],
                                 "const_time_eq(): expects 2 arguments (string, string)");
-        int64_t alen = cg_str_literal_len(n->as.call.args[0]);
-        int64_t blen = cg_str_literal_len(n->as.call.args[1]);
-        char abuf[32], bbuf[32];
-        snprintf(abuf, sizeof abuf, "%lld", (long long)alen);
-        snprintf(bbuf, sizeof bbuf, "%lld", (long long)blen);
         char *iv = emit_instrf(g, type_prim(TY_INT),
-                               "call i64 @lume_bi_const_time_eq(i8* %s, i8* %s, i64 %s, i64 %s)",
-                               sa, sb, abuf, bbuf);
+                               "call i64 @lume_bi_const_time_eq(i8* %s, i8* %s)",
+                               sa, sb);
         free(sa); free(sb);
         if (!iv) ERRV(g, "line %zu: const_time_eq() failed", n->line);
         char *bv = emit_instrf(g, type_prim(TY_BOOL), "trunc i64 %s to i1", iv);
@@ -3788,15 +3733,11 @@ static Val cg_builtin(CG *g, Node *n)
             ERRV(g, "line %zu: substr() needs a string and integer bounds",
                  n->line);
         /* The two-argument form spells len as -1, which the helper reads
-         * as "to the end of the string" — the interpreter's default. The
-         * trailing i64 is the source literal's byte length (NUL counted). */
-        int64_t slen = cg_str_literal_len(n->as.call.args[0]);
-        char sbuf[32];
-        snprintf(sbuf, sizeof sbuf, "%lld", (long long)slen);
+         * as "to the end of the string" — the interpreter's default. */
         Val r = val_take(type_prim(TY_STRING),
                          emit_instrf(g, type_prim(TY_STRING),
-                                     "call i8* @lume_bi_substr(i8* %s, i64 %s, i64 %s, i64 %s)",
-                                     a.v, b.v, argc == 3 ? c.v : "-1", sbuf));
+                                     "call i8* @lume_bi_substr(i8* %s, i64 %s, i64 %s)",
+                                     a.v, b.v, argc == 3 ? c.v : "-1"));
         free(a.v); free(b.v); free(c.v);
         if (!r.v) ERRV(g, "line %zu: substr() failed", n->line);
         return r;
