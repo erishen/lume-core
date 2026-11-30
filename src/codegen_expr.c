@@ -362,7 +362,19 @@ static Val cg_unary(CG *g, Node *n)
     Val o = cg_expr(g, n->as.unary.operand);
 
     if (n->as.unary.op == OP_NOT) {
-        char *r = emit_instrf(g, type_prim(TY_BOOL), "xor i1 %s, true", o.v);
+        char *r = NULL;
+        TypeKind k = o.ty ? o.ty->kind : TY_ANY;
+        if (k == TY_BOOL) {
+            r = emit_instrf(g, type_prim(TY_BOOL), "xor i1 %s, true", o.v);
+        } else if (k == TY_INT) {
+            /* !int == (int == 0): get(m,"ok",0) yields an i64 slot. */
+            r = emit_instrf(g, type_prim(TY_BOOL), "icmp eq i64 %s, 0", o.v);
+        } else if (k == TY_FLOAT) {
+            r = emit_instrf(g, type_prim(TY_BOOL), "fcmp oeq double %s, 0.0", o.v);
+        } else {
+            /* anything pointer-lowered (string/map/any/null): !x == x is null */
+            r = emit_instrf(g, type_prim(TY_BOOL), "icmp eq i8* %s, null", o.v);
+        }
         free(o.v);
         if (!r) ERRV(g, "line %zu: cannot negate this value", n->line);
         return val_take(type_prim(TY_BOOL), r);
@@ -465,6 +477,14 @@ static char *cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
         const char *fn = bk == TY_FLOAT ? "lume_any_eq_f64" :
                          bk == TY_STRING ? "lume_any_eq_str" :
                          "lume_any_eq_i64";
+        /* A bool literal is an i1, but lume_any_eq_i64 takes i64 — widen
+         * first (get(r,"ok",false) == true lands here via an any cell). */
+        if (bk == TY_BOOL) {
+            char *w = emit_instrf(g, type_prim(TY_INT),
+                                  "zext i1 %s to i64", b.v);
+            free(b.v); b.v = w;
+            if (!b.v) { free(a.v); return NULL; }
+        }
         char *eq64 = emit_instrf(g, type_prim(TY_INT),
                                  "call i64 @%s(i8* %s, %s %s)", fn, a.v,
                                  bk == TY_FLOAT ? "double" :
@@ -479,6 +499,12 @@ static char *cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
         const char *fn = ak == TY_FLOAT ? "lume_any_eq_f64" :
                          ak == TY_STRING ? "lume_any_eq_str" :
                          "lume_any_eq_i64";
+        if (ak == TY_BOOL) {
+            char *w = emit_instrf(g, type_prim(TY_INT),
+                                  "zext i1 %s to i64", a.v);
+            free(a.v); a.v = w;
+            if (!a.v) { free(b.v); return NULL; }
+        }
         char *eq64 = emit_instrf(g, type_prim(TY_INT),
                                  "call i64 @%s(i8* %s, %s %s)", fn, b.v,
                                  ak == TY_FLOAT ? "double" :
@@ -513,15 +539,49 @@ static char *cg_val_eq(CG *g, Val a, Val b, bool ne, size_t line)
          * values_equal answers true only for the same object. */
         r = emit_instrf(g, boolty, "icmp %s i8* %s, %s", idc, a.v, b.v);
     }
-    else if ((ak == TY_INT || ak == TY_FLOAT) && (bk == TY_INT || bk == TY_FLOAT)) {
-        /* Numeric: cg_binary's arithmetic promotion already widened a mixed
-         * int/float pair to double, so a float here means both sides are
-         * float and the fallback icmp would have been an fcmp anyway. */
-        if (ak == TY_FLOAT)
+    else if ((ak == TY_INT || ak == TY_FLOAT || ak == TY_BOOL) &&
+             (bk == TY_INT || bk == TY_FLOAT || bk == TY_BOOL)) {
+        /* Numeric (and bool) equality: `get(m,"ok",false) == true` compares
+         * an int slot with a bool literal — widen the i1 to i64 first.
+         * cg_binary's promotion already widened mixed int/float to double. */
+        if (ak == TY_FLOAT || bk == TY_FLOAT) {
+            if (ak == TY_BOOL) {
+                char *w = emit_instrf(g, type_prim(TY_INT), "zext i1 %s to i64", a.v);
+                free(a.v); a.v = w;
+                if (!a.v) { free(b.v); return NULL; }
+            }
+            if (bk == TY_BOOL) {
+                char *w = emit_instrf(g, type_prim(TY_INT), "zext i1 %s to i64", b.v);
+                free(b.v); b.v = w;
+                if (!b.v) { free(a.v); return NULL; }
+            }
+            if (ak != TY_FLOAT) {
+                char *w = emit_instrf(g, type_prim(TY_FLOAT),
+                                      "sitofp i64 %s to double", a.v);
+                free(a.v); a.v = w;
+                if (!a.v) { free(b.v); return NULL; }
+            }
+            if (bk != TY_FLOAT) {
+                char *w = emit_instrf(g, type_prim(TY_FLOAT),
+                                      "sitofp i64 %s to double", b.v);
+                free(b.v); b.v = w;
+                if (!b.v) { free(a.v); return NULL; }
+            }
             r = emit_instrf(g, boolty, "fcmp %s double %s, %s",
                             ne ? "one" : "oeq", a.v, b.v);
-        else
+        } else {
+            if (ak == TY_BOOL) {
+                char *w = emit_instrf(g, type_prim(TY_INT), "zext i1 %s to i64", a.v);
+                free(a.v); a.v = w;
+                if (!a.v) { free(b.v); return NULL; }
+            }
+            if (bk == TY_BOOL) {
+                char *w = emit_instrf(g, type_prim(TY_INT), "zext i1 %s to i64", b.v);
+                free(b.v); b.v = w;
+                if (!b.v) { free(a.v); return NULL; }
+            }
             r = emit_instrf(g, boolty, "icmp %s i64 %s, %s", idc, a.v, b.v);
+        }
     }
     else {
         /* Whatever is left is a shape the checker's any-wildcard let through

@@ -605,6 +605,19 @@ void emit_builtin_declares(CG *g)
      * bool emitters can truncate to i1 the way contains()/sql_tx_* do. */
     EMIT(g, "declare i64 @lume_bi_crypt_verify(i8*, i8*)\n");
     EMIT(g, "declare i64 @lume_bi_const_time_eq(i8*, i8*)\n");
+    /* Crypt hash/encoding/signature bridges (2026-11-30): pure-C cores in
+     * src/compat linked by backend.c; see rt.c section 18. */
+    EMIT(g, "declare i8* @lume_bi_sha256(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_hmac_sha256(i8*, i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_base64_encode(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_base64_decode(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_ed25519_pubkey(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_ed25519_sign(i8*, i8*)\n");
+    EMIT(g, "declare i64 @lume_bi_ed25519_verify(i8*, i8*, i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_ed25519_keypair()\n");
+    EMIT(g, "declare i8* @lume_bi_crypt_sha512(i8*)\n");
+    /* http_get(url, opts?) -> {ok,status,body,err} map (bridge_native.c). */
+    EMIT(g, "declare i8* @lume_bi_http_get(i8*, i8*)\n");
     EMIT(g, "declare double @lume_bi_exp(double)\n");
     /* Monte Carlo RNG (2026-10-24, rt.c): deterministic PCG32 behind the
      * default seed; rand() takes no arguments, so it cannot ride the
@@ -1247,6 +1260,24 @@ static Val emit_acc_call(CG *g, Node *mnode, Node *knode, Node *dnode,
         return val_take(type_prim(TY_BOOL), bv);
     }
     return r;
+}
+
+/* Crypt bridge argument coercion (2026-11-30). The interpreter reports a
+ * wrong-typed argument at runtime (vm_set_error → try captures it); the
+ * native emitters must do the same rather than reject at compile time, or
+ * `try(() => sha256(42))` would never compile. Returns an i8* string value
+ * suitable for a bridge call: a real string argument passes through, any
+ * other type emits lume_error_set(msg) and yields an empty string so try()
+ * sees the error while the IR stays well-typed. */
+static char *cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
+{
+    Val v = cg_expr(g, arg);
+    if (v.v && v.ty && v.ty->kind == TY_STRING) return v.v;
+    free(v.v);
+    char *m = cg_string_val(g, errmsg, strlen(errmsg));
+    EMIT(g, "  call void @lume_error_set(i8* %s)\n", m);
+    free(m);
+    return cg_string_val(g, "", 0);
 }
 
 static Val cg_builtin(CG *g, Node *n)
@@ -3439,6 +3470,114 @@ static Val cg_builtin(CG *g, Node *n)
         return r;
     }
 
+    /* http_get(url, {opts?}) -> {ok,status,body,err} map (bridge_native.c).
+     * The interpreter's NO_PROXY/dead-proxy control is reproduced in the
+     * bridge; the second argument is an optional opts map passed straight
+     * through as an i8* (a map literal already lowers to LumeMap*). */
+    if (strcmp(bname, "http_get") == 0) {
+        if (argc < 1 || argc > 2)
+            ERRV(g, "line %zu: http_get() takes (url[, opts])", n->line);
+        char *u = cg_crypt_arg(g, n->as.call.args[0],
+                               "http_get(): expects a string url");
+        char *o = "null";
+        if (argc == 2) {
+            Val ov = cg_expr(g, n->as.call.args[1]);
+            if (ov.v) o = ov.v;
+        }
+        Type *ht = type_anon_struct();
+        type_add_member(ht, "ok", type_prim(TY_INT));
+        type_add_member(ht, "status", type_prim(TY_INT));
+        type_add_member(ht, "body", type_prim(TY_STRING));
+        type_add_member(ht, "err", type_prim(TY_STRING));
+        char *r = emit_instrf(g, ht,
+                              "call i8* @lume_bi_http_get(i8* %s, i8* %s)", u, o);
+        free(u);
+        if (argc == 2 && strcmp(o, "null") != 0) free(o);
+        if (!r) ERRV(g, "line %zu: http_get() failed", n->line);
+        return val_take(ht, r);
+    }
+
+    /* Crypt hash/encoding/signature bridges (2026-11-30). Pure-C cores in
+     * src/compat; rt.c section 18 wraps them. string→string family calls one
+     * of five unary/binary bridges, ed25519_verify returns bool (trunc i64),
+     * ed25519_keypair returns a {sk,pk} map, crypt_sha512 always errors
+     * (crypt(3) $6$ not linked in lume-core — the test accepts that verdict).
+     * Wrong-typed args go through cg_crypt_arg so try() captures them at
+     * runtime, matching the interpreter. */
+    if (strcmp(bname, "sha256") == 0 ||
+        strcmp(bname, "base64_encode") == 0 ||
+        strcmp(bname, "base64_decode") == 0 ||
+        strcmp(bname, "crypt_sha512") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
+        const char *fn = strcmp(bname, "sha256") == 0 ? "lume_bi_sha256"
+                       : strcmp(bname, "base64_encode") == 0 ? "lume_bi_base64_encode"
+                       : strcmp(bname, "base64_decode") == 0 ? "lume_bi_base64_decode"
+                                                            : "lume_bi_crypt_sha512";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
+        char *a = cg_crypt_arg(g, n->as.call.args[0], msg);
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @%s(i8* %s)", fn, a);
+        free(a);
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_take(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "hmac_sha256") == 0 ||
+        strcmp(bname, "ed25519_sign") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: %s() takes exactly two strings", n->line, bname);
+        const char *fn = strcmp(bname, "hmac_sha256") == 0
+                       ? "lume_bi_hmac_sha256" : "lume_bi_ed25519_sign";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 2 arguments (string, string)", bname);
+        char *a = cg_crypt_arg(g, n->as.call.args[0], msg);
+        char *b = cg_crypt_arg(g, n->as.call.args[1], msg);
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @%s(i8* %s, i8* %s)", fn, a, b);
+        free(a); free(b);
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_take(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "ed25519_pubkey") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: ed25519_pubkey() takes one string", n->line);
+        char *a = cg_crypt_arg(g, n->as.call.args[0],
+                               "ed25519_pubkey(): expects 1 argument (string)");
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @lume_bi_ed25519_pubkey(i8* %s)", a);
+        free(a);
+        if (!r) ERRV(g, "line %zu: ed25519_pubkey() failed", n->line);
+        return val_take(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "ed25519_verify") == 0) {
+        if (argc != 3)
+            ERRV(g, "line %zu: ed25519_verify() takes three strings", n->line);
+        char *a = cg_crypt_arg(g, n->as.call.args[0],
+                               "ed25519_verify(): expects 3 arguments");
+        char *b = cg_crypt_arg(g, n->as.call.args[1],
+                               "ed25519_verify(): expects 3 arguments");
+        char *c = cg_crypt_arg(g, n->as.call.args[2],
+                               "ed25519_verify(): expects 3 arguments");
+        char *iv = emit_instrf(g, type_prim(TY_INT),
+                               "call i64 @lume_bi_ed25519_verify(i8* %s, i8* %s, i8* %s)",
+                               a, b, c);
+        free(a); free(b); free(c);
+        if (!iv) ERRV(g, "line %zu: ed25519_verify() failed", n->line);
+        char *bv = emit_instrf(g, type_prim(TY_BOOL), "trunc i64 %s to i1", iv);
+        free(iv);
+        if (!bv) ERRV(g, "line %zu: ed25519_verify() failed", n->line);
+        return val_take(type_prim(TY_BOOL), bv);
+    }
+    if (strcmp(bname, "ed25519_keypair") == 0) {
+        if (argc != 0)
+            ERRV(g, "line %zu: ed25519_keypair() takes no arguments", n->line);
+        char *r = emit_instrf(g, type_anon_struct(),
+                              "call i8* @lume_bi_ed25519_keypair()");
+        if (!r) ERRV(g, "line %zu: ed25519_keypair() failed", n->line);
+        return val_take(type_anon_struct(), r);
+    }
+
     /* crypt_verify(hash, pw) / const_time_eq(a, b) — P3 password
      * verification (2026-11-04). The helpers in src/rt.c mirror
      * builtins_crypt.c's VM twins; crypt_verify() reports an unsupported
@@ -3448,16 +3587,17 @@ static Val cg_builtin(CG *g, Node *n)
         strcmp(bname, "const_time_eq") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: %s() takes exactly two strings", n->line, bname);
-        Val sa = cg_expr(g, n->as.call.args[0]);
-        Val sb = cg_expr(g, n->as.call.args[1]);
-        if (!sa.v || !sb.v || !sa.ty || !sb.ty ||
-            sa.ty->kind != TY_STRING || sb.ty->kind != TY_STRING)
-            ERRV(g, "line %zu: %s() needs two strings", n->line, bname);
+        /* Wrong-typed args must report at runtime (try captures), matching
+         * the interpreter — test-crypt.lume pins this at line 69. */
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 2 arguments (string, string)", bname);
+        char *sa = cg_crypt_arg(g, n->as.call.args[0], msg);
+        char *sb = cg_crypt_arg(g, n->as.call.args[1], msg);
         const char *fn = strcmp(bname, "crypt_verify") == 0
                        ? "lume_bi_crypt_verify" : "lume_bi_const_time_eq";
         char *iv = emit_instrf(g, type_prim(TY_INT),
-                               "call i64 @%s(i8* %s, i8* %s)", fn, sa.v, sb.v);
-        free(sa.v); free(sb.v);
+                               "call i64 @%s(i8* %s, i8* %s)", fn, sa, sb);
+        free(sa); free(sb);
         if (!iv) ERRV(g, "line %zu: %s() failed", n->line, bname);
         char *bv = emit_instrf(g, type_prim(TY_BOOL), "trunc i64 %s to i1", iv);
         free(iv);

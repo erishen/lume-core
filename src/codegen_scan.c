@@ -272,6 +272,11 @@ Type *infer_node_type(CG *g, Node *n)
          * cases live with sort() below. */
         if (strcmp(name, "now") == 0 && n->as.call.argc == 0)
             return type_prim(TY_INT);
+        /* ed25519_keypair() -> {sk, pk} map. Zero-argument, so it must live
+         * beside the other argc==0 builtins (argv/now), not in the argc>=1
+         * block below. Kept in step with llvm_cg_scan.inc. */
+        if (strcmp(name, "ed25519_keypair") == 0 && n->as.call.argc == 0)
+            return type_anon_struct();
         if (strcmp(name, "read_file") == 0 && n->as.call.argc == 1)
             return type_prim(TY_STRING);
         if (strcmp(name, "write_file") == 0 && n->as.call.argc == 2)
@@ -409,6 +414,37 @@ Type *infer_node_type(CG *g, Node *n)
             if ((strcmp(name, "crypt_verify") == 0 ||
                  strcmp(name, "const_time_eq") == 0) && n->as.call.argc == 2)
                 return type_prim(TY_BOOL);
+            /* Crypt hash/encoding/signature bridges (2026-11-30): pin the
+             * result type so `let x = sha256(...)` / `try(() => sha256(...))`
+             * infer without an annotation. sha256/hmac/base64/ed25519
+             * pubkey/sign and crypt_sha512 answer a string (hex or bytes);
+             * ed25519_verify a bool; keypair a {sk,pk} map. Mirrors the
+             * emitters in codegen_call.c and llvm_cg_call.inc. */
+            if ((strcmp(name, "sha256") == 0 ||
+                 strcmp(name, "hmac_sha256") == 0 ||
+                 strcmp(name, "base64_encode") == 0 ||
+                 strcmp(name, "base64_decode") == 0 ||
+                 strcmp(name, "ed25519_pubkey") == 0 ||
+                 strcmp(name, "ed25519_sign") == 0 ||
+                 strcmp(name, "crypt_sha512") == 0))
+                return type_prim(TY_STRING);
+            if (strcmp(name, "ed25519_verify") == 0 && n->as.call.argc == 3)
+                return type_prim(TY_BOOL);
+            /* http_get(url, {opts?}) -> {ok,status,body,err} map (native
+             * bridge in bridge_native.c). Unlike http_stream_*, this has no
+             * emitter gate: http_get is an ordinary one-shot request. */
+            if (strcmp(name, "http_get") == 0 &&
+                n->as.call.argc >= 1 && n->as.call.argc <= 2) {
+                /* Give the result a shape so get(r,"ok"/"status"/...) infers
+                 * the same type the emitters read: ok/status are int slots
+                 * (lume_map_put_b/i → lume_map_get_i), body/err strings. */
+                Type *ht = type_anon_struct();
+                type_add_member(ht, "ok", type_prim(TY_INT));
+                type_add_member(ht, "status", type_prim(TY_INT));
+                type_add_member(ht, "body", type_prim(TY_STRING));
+                type_add_member(ht, "err", type_prim(TY_STRING));
+                return ht;
+            }
             if ((strcmp(name, "exp") == 0 || strcmp(name, "log") == 0 ||
                  strcmp(name, "ln") == 0))
                 return type_prim(TY_FLOAT);

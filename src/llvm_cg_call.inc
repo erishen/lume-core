@@ -630,6 +630,23 @@ static Val emit_acc_call(CG *g, Node *mnode, Node *knode, Node *dnode,
     return r;
 }
 
+/* Crypt bridge argument coercion (2026-11-30) — LLVM-backend twin of the
+ * text emitter's cg_crypt_arg. A wrong-typed argument must be reported at
+ * runtime (vm_set_error → try captures), not rejected at compile time, so
+ * `try(() => sha256(42))` still compiles. Returns an i8* LLVMValueRef. */
+static LLVMValueRef cg_crypt_arg(CG *g, Node *arg, const char *errmsg)
+{
+    AT(g);
+    Val v = cg_expr(g, arg);
+    if (v.v && v.ty && v.ty->kind == TY_STRING) return v.v;
+    LLVMValueRef msg = LLVMBuildGlobalStringPtr(g->ab, errmsg, "cberr");
+    LLVMBuildCall2(g->ab,
+        LLVMFunctionType(g->void_ty, (LLVMTypeRef[]){ g->i8ptr }, 1, 0),
+        rt_decl(g, "lume_error_set", g->void_ty, (LLVMTypeRef[]){ g->i8ptr }, 1),
+        (LLVMValueRef[]){ msg }, 1, "");
+    return LLVMBuildGlobalStringPtr(g->ab, "", "cbempty");
+}
+
 static Val cg_builtin(CG *g, Node *n)
 {
     const char *bname = n->as.call.callee->as.var.name;
@@ -1752,6 +1769,109 @@ static Val cg_builtin(CG *g, Node *n)
         return val_make(type_prim(TY_STRING), r);
     }
 
+    /* http_get(url, {opts?}) -> {ok,status,body,err} map (bridge_native.c).
+     * Mirrors the text emitter; opts lowers to an i8* LumeMap* or null. */
+    if (strcmp(bname, "http_get") == 0) {
+        if (argc < 1 || argc > 2)
+            ERRV(g, "line %zu: http_get() takes (url[, opts])", n->line);
+        LLVMValueRef u = cg_crypt_arg(g, n->as.call.args[0],
+                                      "http_get(): expects a string url");
+        LLVMValueRef o = LLVMConstNull(g->i8ptr);
+        if (argc == 2) {
+            Val ov = cg_expr(g, n->as.call.args[1]);
+            if (ov.v) o = ov.v;
+        }
+        Type *ht = type_anon_struct();
+        type_add_member(ht, "ok", type_prim(TY_INT));
+        type_add_member(ht, "status", type_prim(TY_INT));
+        type_add_member(ht, "body", type_prim(TY_STRING));
+        type_add_member(ht, "err", type_prim(TY_STRING));
+        LLVMTypeRef p2[2] = { g->i8ptr, g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
+                                        rt_decl(g, "lume_bi_http_get", g->i8ptr, p2, 2),
+                                        (LLVMValueRef[]){ u, o }, 2, "hg");
+        if (!r) ERRV(g, "line %zu: http_get() failed", n->line);
+        return val_make(ht, r);
+    }
+
+    /* Crypt hash/encoding/signature bridges (2026-11-30) — mirrors the text
+     * emitter's branch. rt_decl creates each declaration on demand. */
+    if (strcmp(bname, "sha256") == 0 ||
+        strcmp(bname, "base64_encode") == 0 ||
+        strcmp(bname, "base64_decode") == 0 ||
+        strcmp(bname, "crypt_sha512") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
+        const char *fn = strcmp(bname, "sha256") == 0 ? "lume_bi_sha256"
+                       : strcmp(bname, "base64_encode") == 0 ? "lume_bi_base64_encode"
+                       : strcmp(bname, "base64_decode") == 0 ? "lume_bi_base64_decode"
+                                                            : "lume_bi_crypt_sha512";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
+        LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0], msg);
+        LLVMTypeRef p1[1] = { g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p1, 1, 0),
+                                        rt_decl(g, fn, g->i8ptr, p1, 1),
+                                        (LLVMValueRef[]){ a }, 1, "cr");
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_make(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "hmac_sha256") == 0 ||
+        strcmp(bname, "ed25519_sign") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: %s() takes exactly two strings", n->line, bname);
+        const char *fn = strcmp(bname, "hmac_sha256") == 0
+                       ? "lume_bi_hmac_sha256" : "lume_bi_ed25519_sign";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 2 arguments (string, string)", bname);
+        LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0], msg);
+        LLVMValueRef b = cg_crypt_arg(g, n->as.call.args[1], msg);
+        LLVMTypeRef p2[2] = { g->i8ptr, g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
+                                        rt_decl(g, fn, g->i8ptr, p2, 2),
+                                        (LLVMValueRef[]){ a, b }, 2, "cr");
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_make(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "ed25519_pubkey") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: ed25519_pubkey() takes one string", n->line);
+        LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0],
+                                      "ed25519_pubkey(): expects 1 argument (string)");
+        LLVMTypeRef p1[1] = { g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p1, 1, 0),
+                                        rt_decl(g, "lume_bi_ed25519_pubkey", g->i8ptr, p1, 1),
+                                        (LLVMValueRef[]){ a }, 1, "ep");
+        if (!r) ERRV(g, "line %zu: ed25519_pubkey() failed", n->line);
+        return val_make(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "ed25519_verify") == 0) {
+        if (argc != 3)
+            ERRV(g, "line %zu: ed25519_verify() takes three strings", n->line);
+        LLVMValueRef a = cg_crypt_arg(g, n->as.call.args[0],
+                                      "ed25519_verify(): expects 3 arguments");
+        LLVMValueRef b = cg_crypt_arg(g, n->as.call.args[1],
+                                      "ed25519_verify(): expects 3 arguments");
+        LLVMValueRef c = cg_crypt_arg(g, n->as.call.args[2],
+                                      "ed25519_verify(): expects 3 arguments");
+        LLVMTypeRef p3[3] = { g->i8ptr, g->i8ptr, g->i8ptr };
+        LLVMValueRef iv = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p3, 3, 0),
+                                         rt_decl(g, "lume_bi_ed25519_verify", g->i64, p3, 3),
+                                         (LLVMValueRef[]){ a, b, c }, 3, "ev");
+        if (!iv) ERRV(g, "line %zu: ed25519_verify() failed", n->line);
+        LLVMValueRef bv = LLVMBuildTrunc(g->ab, iv, g->i1, "evb");
+        return val_make(type_prim(TY_BOOL), bv);
+    }
+    if (strcmp(bname, "ed25519_keypair") == 0) {
+        if (argc != 0)
+            ERRV(g, "line %zu: ed25519_keypair() takes no arguments", n->line);
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, NULL, 0, 0),
+                                        rt_decl(g, "lume_bi_ed25519_keypair", g->i8ptr, NULL, 0),
+                                        NULL, 0, "kp");
+        if (!r) ERRV(g, "line %zu: ed25519_keypair() failed", n->line);
+        return val_make(type_anon_struct(), r);
+    }
+
     /* P3 password verification (2026-11-04) — mirrors the text emitter's
      * branch and src/rt.c's helpers. rt_decl creates the i64(i8*, i8*)
      * declaration on demand, so no declare table entry is needed here. */
@@ -1759,18 +1879,17 @@ static Val cg_builtin(CG *g, Node *n)
         strcmp(bname, "const_time_eq") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: %s() takes exactly two strings", n->line, bname);
-        Val sa = cg_expr(g, n->as.call.args[0]);
-        Val sb = cg_expr(g, n->as.call.args[1]);
-        if (!sa.v || !sb.v || !sa.ty || !sb.ty ||
-            sa.ty->kind != TY_STRING || sb.ty->kind != TY_STRING)
-            ERRV(g, "line %zu: %s() needs two strings", n->line, bname);
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 2 arguments (string, string)", bname);
+        LLVMValueRef sa = cg_crypt_arg(g, n->as.call.args[0], msg);
+        LLVMValueRef sb = cg_crypt_arg(g, n->as.call.args[1], msg);
         LLVMTypeRef p2[2] = { g->i8ptr, g->i8ptr };
         const char *fn = strcmp(bname, "crypt_verify") == 0
                        ? "lume_bi_crypt_verify" : "lume_bi_const_time_eq";
         LLVMValueRef iv = LLVMBuildCall2(g->ab,
                                          LLVMFunctionType(g->i64, p2, 2, 0),
                                          rt_decl(g, fn, g->i64, p2, 2),
-                                         (LLVMValueRef[]){ sa.v, sb.v }, 2, "cv");
+                                         (LLVMValueRef[]){ sa, sb }, 2, "cv");
         if (!iv) ERRV(g, "line %zu: %s() failed", n->line, bname);
         LLVMValueRef bv = LLVMBuildTrunc(g->ab, iv, g->i1, "cvb");
         return val_make(type_prim(TY_BOOL), bv);

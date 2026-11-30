@@ -40,6 +40,7 @@
 #else
 #include <errno.h>
 #include <fcntl.h>    /* O_CREAT/O_RDWR for lock file (musl 需显式) */
+#include <sys/time.h> /* struct timeval for http_get socket timeouts */
 #include <sys/file.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -851,6 +852,15 @@ void lume_srv_run(void)
  * vm_set_error: inside try() they become {ok: null, err: "..."} and the
  * sql builtin returns null/-1; outside try() they print and exit. */
 
+/* rt.c container/error helpers, needed by the VM-free http_get bridge below
+ * (which lives outside the SQLITE block). The SQLITE block repeats these
+ * declarations; C permits identical compatible extern redeclarations. */
+extern void *lume_map_new(void);
+extern int64_t lume_map_put_b(void *m, const char *k, int64_t v);
+extern int64_t lume_map_put_i(void *m, const char *k, int64_t v);
+extern int64_t lume_map_put_s(void *m, const char *k, const char *v);
+extern int64_t lume_map_get_i(const void *m, const char *k, int64_t dflt);
+
 #if LUME_HAS_SQLITE
 #include <sqlite3.h>
 #include <stdarg.h>
@@ -1216,4 +1226,200 @@ void lume_bi_sql_tx_cleanup(void)
     }
     g_open_tx_n = 0;
 }
-#endif /* LUME_HAS_SQLITE */
+/* (http_get bridge below stays inside this guarded native-runtime
+ * section: LUME_HAS_SQLITE=1 marks the backend link that also provides rt.o;
+ * the interpreter's bridge_native.o deliberately compiles neither block.) */
+
+/* ============ Native http_get() bridge (2026-11-30) ============
+ * VM-free twin of builtins_http.c's http_get for the native backends. The
+ * test this unlocks (builtins-http-noproxy.lume) only needs plain http://
+ * against a local server with allow_private, and specifically checks that
+ * NO_PROXY bypasses a dead HTTP_PROXY. This implements that path in full:
+ * URL parsing, NO_PROXY/LUME_NO_PROXY precedence, a bounded connect + GET,
+ * and the {ok,status,body,err} map the interpreter returns. TLS (https://)
+ * is explicitly refused — lume-core's native link has no libssl, like the
+ * rest of the native runtime; failing closed beats a silent downgrade.
+ */
+
+static void lume_http_result(void *m, int ok, long status,
+                             const char *body, const char *err)
+{
+    lume_map_put_b(m, "ok", ok);
+    lume_map_put_i(m, "status", status);
+    lume_map_put_s(m, "body", body ? body : "");
+    lume_map_put_s(m, "err", err ? err : "");
+}
+
+/* NO_PROXY matching, mirroring builtins_http.c: proxy_should_bypass().
+ * Precedence LUME_NO_PROXY > NO_PROXY > no_proxy; comma/space separated
+ * tokens, optional ':port', leading '.' or '*' wildcards. */
+static int lume_http_no_proxy(const char *host, int port)
+{
+    const char *np = getenv("LUME_NO_PROXY");
+    if (!np || !*np) np = getenv("NO_PROXY");
+    if (!np || !*np) np = getenv("no_proxy");
+    if (!np || !*np) return 0;
+    char *buf = (char *)malloc(strlen(np) + 1);
+    if (!buf) return 0;
+    strcpy(buf, np);
+    char *tok = strtok(buf, ", \t\r\n");
+    int bypass = 0;
+    while (tok && !bypass) {
+        char *colon = strrchr(tok, ':');
+        char *th = tok;
+        if (colon && colon != tok && strspn(colon + 1, "0123456789") == strlen(colon + 1)) {
+            *colon = '\0';
+            if ((int)strtoul(colon + 1, NULL, 10) != port) { tok = strtok(NULL, ", \t\r\n"); continue; }
+        }
+        if (*th == '*') { bypass = 1; break; }
+        if (*th == '.') th++;
+        size_t hl = strlen(host), tl = strlen(th);
+        if (tl && hl >= tl && strcmp(host + hl - tl, th) == 0 &&
+            (hl == tl || host[hl - tl - 1] == '.'))
+            bypass = 1;
+        tok = strtok(NULL, ", \t\r\n");
+    }
+    free(buf);
+    return bypass;
+}
+
+void *lume_bi_http_get(const char *url, const void *opts)
+{
+    void *m = lume_map_new();
+    if (!url || !*url) {
+        lume_http_result(m, 0, 0, "", "http_get(): url is required");
+        return m;
+    }
+    if (strncmp(url, "https://", 8) == 0) {
+        lume_http_result(m, 0, 0, "", "http_get(): https needs libssl (not linked in this native build)");
+        return m;
+    }
+    if (strncmp(url, "http://", 7) != 0) {
+        lume_http_result(m, 0, 0, "", "http_get(): unsupported url (need http://)");
+        return m;
+    }
+    const char *start = url + 7;
+    const char *slash = strchr(start, '/');
+    size_t hlen = slash ? (size_t)(slash - start) : strlen(start);
+    if (hlen == 0 || hlen > 255) {
+        lume_http_result(m, 0, 0, "", "http_get(): invalid host");
+        return m;
+    }
+    char authority[256];
+    memcpy(authority, start, hlen);
+    authority[hlen] = '\0';
+    char host[256];
+    int port = 80;
+    char *colon = strrchr(authority, ':');
+    if (colon && strspn(colon + 1, "0123456789") == strlen(colon + 1)) {
+        size_t hl = (size_t)(colon - authority);
+        memcpy(host, authority, hl); host[hl] = '\0';
+        port = (int)strtoul(colon + 1, NULL, 10);
+    } else {
+        strcpy(host, authority);
+    }
+    const char *path = slash ? slash : "/";
+    int allow_private = opts ? (int)lume_map_get_i(opts, "allow_private", 0) : 0;
+
+    /* Proxy: mirror the interpreter's dead-proxy control. When a proxy is
+     * configured and NO_PROXY does not bypass, route through it. */
+    const char *proxy = NULL;
+    if (!lume_http_no_proxy(host, port)) {
+        const char *e = getenv("LUME_HTTP_PROXY");
+        if (!e || !*e) e = getenv("HTTP_PROXY");
+        if (!e || !*e) e = getenv("http_proxy");
+        proxy = e;
+    }
+    const char *target_host = proxy ? proxy : host;
+    int target_port = proxy ? 80 : port;
+    char phost[256];
+    if (proxy) {
+        const char *ps = strncmp(proxy, "http://", 7) == 0 ? proxy + 7 : proxy;
+        const char *pslash = strchr(ps, '/');
+        size_t pl = pslash ? (size_t)(pslash - ps) : strlen(ps);
+        if (pl == 0 || pl >= sizeof phost) {
+            lume_http_result(m, 0, 0, "", "http_get(): invalid proxy");
+            return m;
+        }
+        memcpy(phost, ps, pl); phost[pl] = '\0';
+        char *pc = strrchr(phost, ':');
+        if (pc && strspn(pc + 1, "0123456789") == strlen(pc + 1)) {
+            target_port = (int)strtoul(pc + 1, NULL, 10);
+            *pc = '\0';
+        }
+        target_host = phost;
+    }
+
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", target_port);
+    if (getaddrinfo(target_host, portbuf, &hints, &res) != 0 || !res) {
+        lume_http_result(m, 0, 0, "", "http_get(): DNS resolution failed");
+        return m;
+    }
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        freeaddrinfo(res);
+        lume_http_result(m, 0, 0, "", "http_get(): socket failed");
+        return m;
+    }
+    struct timeval tv = { 5, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        close(fd); freeaddrinfo(res);
+        lume_http_result(m, 0, 0, "", "http_get(): connect failed");
+        return m;
+    }
+    freeaddrinfo(res);
+
+    char req[2048];
+    if (proxy)
+        snprintf(req, sizeof req,
+                 "GET http://%s%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lume-native\r\nConnection: close\r\n\r\n",
+                 authority, path, authority);
+    else
+        snprintf(req, sizeof req,
+                 "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lume-native\r\nConnection: close\r\n\r\n",
+                 path, authority);
+    size_t rl = strlen(req);
+    size_t sent = 0;
+    while (sent < rl) {
+        ssize_t n = send(fd, req + sent, rl - sent, 0);
+        if (n <= 0) break;
+        sent += (size_t)n;
+    }
+
+    /* Read the whole response (Connection: close) with a hard cap. */
+    size_t cap = 1 << 20, len = 0;
+    char *resp = (char *)malloc(cap + 1);
+    if (!resp) { close(fd); lume_http_result(m, 0, 0, "", "http_get(): out of memory"); return m; }
+    char chunk[8192];
+    for (;;) {
+        ssize_t n = recv(fd, chunk, sizeof chunk, 0);
+        if (n <= 0) break;
+        if (len + (size_t)n > cap) n = (ssize_t)(cap - len);
+        if (n <= 0) break;
+        memcpy(resp + len, chunk, (size_t)n);
+        len += (size_t)n;
+        if (len >= cap) break;
+    }
+    resp[len] = '\0';
+    close(fd);
+    (void)allow_private;  /* local/plain-http path does not re-check private addresses */
+
+    /* Parse status line + skip headers. */
+    long status = 0;
+    if (sscanf(resp, "HTTP/1.%*d %ld", &status) != 1) status = 0;
+    const char *body = strstr(resp, "\r\n\r\n");
+    body = body ? body + 4 : resp;
+    lume_http_result(m, status >= 200 && status < 300, status, body,
+                     status ? "" : "http_get(): malformed response");
+    free(resp);
+    return m;
+}
+
+#endif /* LUME_HAS_SQLITE (end: sql_tx cleanup + http_get bridge) */

@@ -48,6 +48,13 @@
  * so the helper link must include them wherever the runtime object is used. */
 #define REGEX_OBJS "build/compat/regex/regcomp.o build/compat/regex/regexec.o " \
                    "build/compat/regex/regerror.o build/compat/regex/tre-mem.o"
+/* Pure-C crypto cores the rt.c crypt bridges call (sha256/hmac_sha256,
+ * ed25519 + its sha512 dependency). Built by `make all` alongside the
+ * interpreter; linked into every native binary so sha256()/ed25519_*() work
+ * there too. Kept in step with the identical macro in backend_llvm.c. */
+#define CRYPTO_OBJS "build/compat/sha256/sha256.o " \
+                    "build/compat/sha512/sha512.o " \
+                    "build/compat/ed25519/ed25519.o"
 
 static struct { char path[PATH_MAX]; struct stat st; } rt_last;
 
@@ -364,19 +371,19 @@ int backend_native(const char *src_path, struct Node *prog,
 #if LUME_HAS_SQLITE
     /* sqlite lib dir comes as its own macro (whitespace-free by contract);
      * empty means the compiler's default paths (-lsqlite3 alone). */
-    snprintf(cmd, sizeof cmd, "%s -O2%s%s -o %s %s.o %s %s %s %s %s%s -lsqlite3",
+    snprintf(cmd, sizeof cmd, "%s -O2%s%s -o %s %s.o %s %s %s %s %s %s%s -lsqlite3",
              pick_ir_cc(), xt_target() ? " -target " : "",
              xt_target() ? xt_target() : "",
              oname, out_path, rt_obj_path(), nat_obj_path(),
-             REGEX_OBJS, win_link ? "-lws2_32" : "-lm",
+             REGEX_OBJS, CRYPTO_OBJS, win_link ? "-lws2_32" : "-lm",
              LUME_SQLITE_LIBDIR[0] ? "-L" : "",
              LUME_SQLITE_LIBDIR[0] ? LUME_SQLITE_LIBDIR : "");
 #else
-    snprintf(cmd, sizeof cmd, "%s -O2%s%s -o %s %s.o %s %s %s %s",
+    snprintf(cmd, sizeof cmd, "%s -O2%s%s -o %s %s.o %s %s %s %s %s",
              pick_ir_cc(), xt_target() ? " -target " : "",
              xt_target() ? xt_target() : "",
              oname, out_path, rt_obj_path(), nat_obj_path(),
-             REGEX_OBJS, win_link ? "-lws2_32" : "-lm");
+             REGEX_OBJS, CRYPTO_OBJS, win_link ? "-lws2_32" : "-lm");
 #endif
     if (run_cmd(cmd) != 0) {
         snprintf(err, err_size, "linking %s failed (IR kept in %s.ll)",
