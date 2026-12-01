@@ -540,7 +540,7 @@ without libLLVM), so parity is verified as `interp/text identical`.
 - **Technical-indicator sequence builtins (#54): `rolling_max` / `rolling_min` /
   `kdj` / `williams_r` / `atr` / `obv`.** Adds the two trailing-window
   extremum primitives KDJ / Williams %R / ATR build from, plus the multi-
-  sequence OHLC indicators that stock-analyzer's Python ETL computes. Signatures:
+  sequence OHLC indicators that a Python pandas ETL computes. Signatures:
   `rolling_max(list, window)` / `rolling_min(list, window)` → float list
   (window−1 leading NANs, twin of `rolling_mean`); `kdj(high, low, close,
   period)` → `{rsv, k, d, j}` map of full-length float lists (rsv is the
