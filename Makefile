@@ -786,7 +786,7 @@ else
 HTTP_TESTS := http-noproxy-test docroot-test route-cap-test serve-sigpipe-gate static-cache-test
 endif
 
-test: all backend-parity tests/smoke-bin crypt-test crypto-test arity-test builtins-test multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
+test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
       native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
@@ -1331,6 +1331,40 @@ builtins-test: all
 	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-builtins-test.out; then \
 		echo "==> builtins tests failed (rc=$$rc)"; exit 1; fi; \
 	echo "==> builtins all tests passed"
+
+# tests/nul-binary-safe.lume — 内嵌 NUL / 二进制字符串断言合集（P13 header
+# ABI + regex_nul.h + builtins_str.c 长度贯穿的收口回归）。三条腿各自跑
+# 一遍、各自断言零 FAIL：len/比较/拼接/substr、base64/sha256/hmac、
+# const_time_eq、ed25519、str_match/regex、multipart，以及 split/join/
+# replace/upper/lower/trim/contains。这些语义横跨解释器与两个原生后端，
+# 任何一处 strlen 回归都应在这里先红。
+NUL_LEGS := interp text
+ifeq ($(HAVE_LLVM),1)
+NUL_LEGS += llvm
+endif
+
+nul-test: all
+	@mkdir -p out; \
+	for leg in $(NUL_LEGS); do \
+		case $$leg in \
+			interp) \
+				./$(TARGET) tests/nul-binary-safe.lume > /tmp/lume-nul-interp.out 2>&1 \
+				|| { echo "==> nul-test interp leg crashed:"; cat /tmp/lume-nul-interp.out; exit 1; } ;; \
+			text) \
+				./$(TARGET) --compile-text tests/nul-binary-safe.lume -o out/nul-text >/dev/null 2>&1 \
+				|| { echo "==> nul-test text compile failed"; exit 1; } ; \
+				./out/nul-text > /tmp/lume-nul-text.out 2>&1 \
+				|| { echo "==> nul-test text leg crashed"; exit 1; } ;; \
+			llvm) \
+				./$(TARGET) --compile-llvm tests/nul-binary-safe.lume -o out/nul-llvm >/dev/null 2>&1 \
+				|| { echo "==> nul-test llvm compile failed"; exit 1; } ; \
+				./out/nul-llvm > /tmp/lume-nul-llvm.out 2>&1 \
+				|| { echo "==> nul-test llvm leg crashed"; exit 1; } ;; \
+		esac; \
+		if grep -q '^FAIL' /tmp/lume-nul-$$leg.out; then \
+			echo "==> nul-test $$leg leg failed:"; grep '^FAIL' /tmp/lume-nul-$$leg.out; exit 1; fi; \
+	done; \
+	echo "==> nul all tests passed ($(NUL_LEGS))"
 
 # multipart(body, content_type) — P13 item (a)。解释器侧完整回归(含 128 KiB
 # body 与 NUL-safe part); 三后端值一致性另由 native-consistency 的
