@@ -882,6 +882,18 @@ int main(void) {
           "print(str(m.n)); print(m.s);",
           "3\nhi\n");
 
+    check("num_str round-trips float64 bit-exactly",
+          "let x = 0.1 + 0.2;\n"
+          "print(num_str(x));\n"
+          "print(str(float(num_str(x)) == x));\n"
+          "print(num_str(1.0 / 3.0));",
+          "0.30000000000000004\ntrue\n0.3333333333333333\n");
+
+    check("num_str keeps ints exact, floats take shortest round-trip spelling",
+          "print(num_str(2));\nprint(num_str(1.5));\nprint(num_str(2.0));\n"
+          "print(num_str(1e15));",
+          "2\n1.5\n2\n1e+15\n");
+
     check("GC stress: 20k allocations in a loop",
           "func spam(n) { let t = \"\";\n"
           "  let i = 0; while (i < n) { let s = str(i) + \"x\"; t = t + s; i = i + 1; }\n"

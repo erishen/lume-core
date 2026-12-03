@@ -433,7 +433,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     /* SQLite transactions (2026-10-20, P6): sql_tx_begin returns a
      * GC-finalized handle; sql_tx_exec / commit / rollback take it. */
     "sql_tx_begin", "sql_tx_exec", "sql_tx_commit", "sql_tx_rollback",
-    "json", "stringify", "typeof", "error", "now", "el", "render", "html",
+    "json", "stringify", "typeof", "error", "num_str", "now", "el", "render", "html",
     "float", "bool", "string", "type", "Result", /* type words usable as idents */
     "write", "read", /* built-in verb groups (see seed_verb_groups) */
     "env", "argv", "files", "read_file", "read_stdin", "write_file", "mkdir", "strftime", "put",
@@ -553,7 +553,7 @@ typedef struct { const char *name; int min; int max; } BuiltinSig;
 static const BuiltinSig LUME_BUILTIN_SIG[] = {
     /* exact arity */
     {"len",1,1}, {"keys",1,1}, {"json",1,-1}, {"stringify",1,-1},
-    {"typeof",1,1}, {"error",1,1},
+    {"typeof",1,1}, {"error",1,1}, {"num_str",1,1},
     {"render",1,1}, {"sort",1,1}, {"str_match",2,2}, {"regex",2,2},
     {"multipart",2,2},
     {"sha256",1,1}, {"base64_encode",1,1}, {"base64_decode",1,1},

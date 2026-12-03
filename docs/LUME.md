@@ -66,13 +66,17 @@ make asan             # 用 ASan/UBSan 重编并跑单测
 ### 输出与转换
 
 `print`(打印一行)、`str` / `int` / `float` / `bool` / `string`(转字符串)、
-`len`、`keys`、`get`(map/列表取值;带默认值时更安全)、`replace`(字符串替换)、
-`range`(生成区间)、`json`(序列化)、`stringify`、`now`(时间戳)、
-`strftime`(时间格式化)。
+`num_str`(全精度往返数字格式化;str/json 的 %g 是展示档 ~6 位有效数字)、
+`len`、`keys`、`get`(map/列表取值;带默认值时更安全)、
+`replace`(字符串替换)、`upper` / `lower` / `capitalize` / `trim` / `contains` /
+`substr` / `split`(字符串切分) / `join`(列表拼接)、`str_match` / `regex`(POSIX ERE)、
+`range`(生成区间)、`json`(双向:值→JSON 串序列化,JSON 串→值解析)、`stringify`、
+`now`(时间戳)、`strftime`(时间格式化)。
 
 ### 集合
 
-`map` / `filter` / `reduce`(高阶函数)、`put`(写 map 键)、`push`(列表追加)。
+`map` / `filter` / `reduce`(高阶函数)、`put`(写 map 键)、`push`(列表追加)、
+`sort`(原地排序,同质的数字或字符串列表)。
 
 ### 文件系统
 
@@ -261,8 +265,10 @@ make check   # 对自带示例逐个 --check
   同」, 是根本没有。写脚本前先对着清单确认名字。
   (顺带: 拿一个不存在的名字调用时, 报错并不是 "unknown function", 而是 parser
   层的 "expected ;, got identifier" —— 位置会跳到下一行, 别照着行号找。)
-- **标准库是薄的。** 排序、正则、随机数、JSON 反序列化这一类都没有;`json` 只
-  覆盖序列化方向。
+- **标准库依旧偏薄。** 常用的排序(`sort`)、字符串切分/拼接(`split`/`join`)、
+  正则(`str_match`/`regex`, POSIX ERE)、JSON 双向(`json` 序列化/解析)、
+  全精度数字格式化(`num_str`)已在;仍没有随机数、哈希表字面量之外的容器
+  (集合/优先队列)、gzip 等压缩、日期算术(只有 `strftime` 格式化)。
 - **语言规格刚起步,覆盖面还不全。** [SPEC.md](SPEC.md) 是规范性文档(写「是什么」而非
   「怎么实现」), 已覆盖数值类型、求值顺序、类型系统与成员访问、`Result`/`?`、**控制流与
   闭包**、**全部 55 个内建函数(含参数序/返回类型/静默失败等边界)**、模块、三后端一致性。

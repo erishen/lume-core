@@ -344,6 +344,32 @@ static void native_json(VM *vm, int argc, Value *args, Value *out) {
     *out = vm_pop(vm); /* json_parse pushed the result above the args */
 }
 
+/* num_str(x) — 全精度往返数字格式化。str()/json() 保持紧凑 %g 拼写（展示档,
+ * ~6 位有效数字）;把数字交给另一个消费者（Dart 宿主、JSON 管道）时需要
+ * float64 逐位往返。整数保留精确 i64 拼写;浮点按 %.15g→%.16g→%.17g 逐档
+ * 试探,取第一个 strtod() 能位级还原的拼写。 */
+static void native_num_str(VM *vm, int argc, Value *args, Value *out) {
+    if (argc < 1 || !IS_NUM(args[0])) {
+        vm_set_error(vm, "num_str() needs a number");
+        return;
+    }
+    char buf[64];
+    if (IS_INT(args[0])) {
+        snprintf(buf, sizeof(buf), "%lld", AS_INT(args[0]));
+    } else {
+        double d = AS_NUM(args[0]);
+        int exact = 0;
+        for (int p = 15; p <= 17 && !exact; p++) {
+            snprintf(buf, sizeof(buf), "%.*g", p, d);
+            if (strtod(buf, NULL) == d)
+                exact = 1;
+        }
+        if (!exact) /* 防御性: %.17g 恒可往返; nan/inf 走到这里 */
+            snprintf(buf, sizeof(buf), "%.17g", d);
+    }
+    *out = make_string_cstr(vm, buf);
+}
+
 /* push(list, item) — DSL 层列表追加(之前 list_push 只在 C 内部可用,
  * 列表只能 map(fn, keys(m)) 现造, 是明显的人体工学缺口)。返回原列表。 */
 static void native_push(VM *vm, int argc, Value *args, Value *out) {
@@ -1024,6 +1050,7 @@ Value b_sql_tx_query(VM *vm, int argc, Value *args) { return vm_native(vm, argc,
 Value b_sql_tx_commit(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_sql_tx_commit); }
 Value b_sql_tx_rollback(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_sql_tx_rollback); }
 Value b_json(VM *vm, int argc, Value *args)      { return vm_native(vm, argc, args, native_json); }
+Value b_num_str(VM *vm, int argc, Value *args)   { return vm_native(vm, argc, args, native_num_str); }
 Value b_stringify(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_stringify); }
 Value b_typeof(VM *vm, int argc, Value *args)    { return vm_native(vm, argc, args, native_typeof); }
 Value b_error(VM *vm, int argc, Value *args)     { return vm_native(vm, argc, args, native_error); }

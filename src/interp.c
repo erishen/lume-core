@@ -1621,6 +1621,7 @@ void bridge_seed_builtins(VM *vm) {
         {"sql_tx_commit", b_sql_tx_commit},
         {"sql_tx_rollback", b_sql_tx_rollback},
         {"json", b_json},
+        {"num_str", b_num_str}, /* 全精度往返数字格式化 (2026-12-03) */
         {"stringify", b_stringify},
         {"typeof", b_typeof},
         {"error", b_error},

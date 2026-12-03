@@ -65,6 +65,7 @@ Value b_sql_tx_query(VM *vm, int argc, Value *args);
 Value b_sql_tx_commit(VM *vm, int argc, Value *args);
 Value b_sql_tx_rollback(VM *vm, int argc, Value *args);
 Value b_json(VM *vm, int argc, Value *args);
+Value b_num_str(VM *vm, int argc, Value *args);
 Value b_stringify(VM *vm, int argc, Value *args);
 Value b_typeof(VM *vm, int argc, Value *args);
 Value b_error(VM *vm, int argc, Value *args);
