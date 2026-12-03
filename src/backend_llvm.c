@@ -45,6 +45,15 @@
 #define CRYPTO_OBJS "build/compat/sha256/sha256.o " \
                     "build/compat/sha512/sha512.o " \
                     "build/compat/ed25519/ed25519.o"
+/* Keep in step with backend.c's WIN_RT_OBJS: rt.c forwards the Windows random
+ * source to os_win32.c's lume_win32_random, which the native link otherwise
+ * never sees. Native Windows only; a cross build's host object must not land in
+ * a windows link. */
+#ifdef _WIN32
+#  define WIN_RT_OBJS "build/os_win32.o "
+#else
+#  define WIN_RT_OBJS ""
+#endif
 
 /* Requested by --no-pass; reset per process, so a single flag never leaks
  * from one compile into the next. */
@@ -330,13 +339,14 @@ int backend_llvm_native(const char *src_path, struct Node *prog,
      * empty means the compiler's default paths (-lsqlite3 alone). */
     snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s %s%s -lsqlite3",
              pick_cc(), out_path, obj_path, RT_OBJ, NATIVE_OBJ,
-             REGEX_OBJS, CRYPTO_OBJS, win_link ? "-lws2_32" : "-lm",
+             REGEX_OBJS, CRYPTO_OBJS,
+             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm",
              LUME_SQLITE_LIBDIR[0] ? "-L" : "",
              LUME_SQLITE_LIBDIR[0] ? LUME_SQLITE_LIBDIR : "");
 #else
     snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s", pick_cc(), out_path,
              obj_path, RT_OBJ, NATIVE_OBJ, REGEX_OBJS, CRYPTO_OBJS,
-             win_link ? "-lws2_32" : "-lm");
+             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm");
 #endif
     if (run_cmd(cmd) != 0) {
         snprintf(err, err_size, "linking %s failed (ir kept in %s)",

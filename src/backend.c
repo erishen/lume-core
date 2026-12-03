@@ -55,6 +55,15 @@
 #define CRYPTO_OBJS "build/compat/sha256/sha256.o " \
                     "build/compat/sha512/sha512.o " \
                     "build/compat/ed25519/ed25519.o"
+/* rt.c 在 Windows 下把随机源转给 os_win32.c 的 lume_win32_random,而那份对象
+ * 只在解释器自身构建里 —— 原生的 --compile-text 链接没有它,MSYS2 上就停在
+ * 'undefined reference to lume_win32_random'。仅原生 Windows 构建需要(交叉
+ * 编译时 build/os_win32.o 是宿主对象,混进 windows 链接是另一种错)。 */
+#ifdef _WIN32
+#  define WIN_RT_OBJS "build/os_win32.o "
+#else
+#  define WIN_RT_OBJS ""
+#endif
 
 static struct { char path[PATH_MAX]; struct stat st; } rt_last;
 
@@ -375,7 +384,8 @@ int backend_native(const char *src_path, struct Node *prog,
              pick_ir_cc(), xt_target() ? " -target " : "",
              xt_target() ? xt_target() : "",
              oname, out_path, rt_obj_path(), nat_obj_path(),
-             REGEX_OBJS, CRYPTO_OBJS, win_link ? "-lws2_32" : "-lm",
+             REGEX_OBJS, CRYPTO_OBJS,
+             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm",
              LUME_SQLITE_LIBDIR[0] ? "-L" : "",
              LUME_SQLITE_LIBDIR[0] ? LUME_SQLITE_LIBDIR : "");
 #else
@@ -383,7 +393,8 @@ int backend_native(const char *src_path, struct Node *prog,
              pick_ir_cc(), xt_target() ? " -target " : "",
              xt_target() ? xt_target() : "",
              oname, out_path, rt_obj_path(), nat_obj_path(),
-             REGEX_OBJS, CRYPTO_OBJS, win_link ? "-lws2_32" : "-lm");
+             REGEX_OBJS, CRYPTO_OBJS,
+             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm");
 #endif
     if (run_cmd(cmd) != 0) {
         snprintf(err, err_size, "linking %s failed (IR kept in %s.ll)",
