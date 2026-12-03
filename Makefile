@@ -1126,6 +1126,15 @@ asan: $(ASAN_TARGET) tests/smoke-bin-asan asan-compile
 CRYPTO_OBJS := build/compat/sha256/sha256.o build/compat/sha512/sha512.o \
                build/compat/ed25519/ed25519.o
 
+# 这三份对象既进解释器,又进 --compile-* 出来的原生二进制。Debian 系(CI 的
+# gcc:13-bookworm)的 gcc 在 -c 时不默认出 PIE 兼容代码,而 backend.c 用 clang
+# 链接,clang 默认又是 PIE —— 于是 bookworm 上那条腿一直停在
+# "relocation R_X86_64_32S ... recompile with -fPIE"。显式 -fPIC 让对象在两种
+# 链接方式下都成立,代价只有这几千行。
+$(CRYPTO_OBJS): build/compat/%.o: src/compat/%.c src/lume.h $(INT_HDRS) Makefile | build
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -c $< -o $@
+
 asan-compile: $(ASAN_TARGET) $(CRYPTO_OBJS)
 	@echo "==> ASan LSan emitter gate: --compile-text / --compile-llvm / native_backends"
 	# The two IR emitters only run on --compile-*, so without this the native
