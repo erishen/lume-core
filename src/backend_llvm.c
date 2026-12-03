@@ -340,13 +340,13 @@ int backend_llvm_native(const char *src_path, struct Node *prog,
     snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s %s%s -lsqlite3",
              pick_cc(), out_path, obj_path, RT_OBJ, NATIVE_OBJ,
              REGEX_OBJS, CRYPTO_OBJS,
-             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm",
+             win_link ? WIN_RT_OBJS "-lws2_32 -lbcrypt" : "-lm",
              LUME_SQLITE_LIBDIR[0] ? "-L" : "",
              LUME_SQLITE_LIBDIR[0] ? LUME_SQLITE_LIBDIR : "");
 #else
     snprintf(cmd, sizeof cmd, "%s -O2 -o %s %s %s %s %s %s %s", pick_cc(), out_path,
              obj_path, RT_OBJ, NATIVE_OBJ, REGEX_OBJS, CRYPTO_OBJS,
-             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm");
+             win_link ? WIN_RT_OBJS "-lws2_32 -lbcrypt" : "-lm");
 #endif
     if (run_cmd(cmd) != 0) {
         snprintf(err, err_size, "linking %s failed (ir kept in %s)",
