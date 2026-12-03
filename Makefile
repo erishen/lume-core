@@ -1359,13 +1359,15 @@ nul-test: all
 				./$(TARGET) tests/nul-binary-safe.lume > /tmp/lume-nul-interp.out 2>&1 \
 				|| { echo "==> nul-test interp leg crashed:"; cat /tmp/lume-nul-interp.out; exit 1; } ;; \
 			text) \
-				./$(TARGET) --compile-text tests/nul-binary-safe.lume -o out/nul-text >/dev/null 2>&1 \
-				|| { echo "==> nul-test text compile failed"; exit 1; } ; \
+				./$(TARGET) --compile-text tests/nul-binary-safe.lume -o out/nul-text \
+					>/tmp/lume-nul-text-build.out 2>&1 \
+				|| { echo "==> nul-test text compile failed:"; tail -30 /tmp/lume-nul-text-build.out; exit 1; } ; \
 				./out/nul-text > /tmp/lume-nul-text.out 2>&1 \
 				|| { echo "==> nul-test text leg crashed"; exit 1; } ;; \
 			llvm) \
-				./$(TARGET) --compile-llvm tests/nul-binary-safe.lume -o out/nul-llvm >/dev/null 2>&1 \
-				|| { echo "==> nul-test llvm compile failed"; exit 1; } ; \
+				./$(TARGET) --compile-llvm tests/nul-binary-safe.lume -o out/nul-llvm \
+					>/tmp/lume-nul-llvm-build.out 2>&1 \
+				|| { echo "==> nul-test llvm compile failed:"; tail -30 /tmp/lume-nul-llvm-build.out; exit 1; } ; \
 				./out/nul-llvm > /tmp/lume-nul-llvm.out 2>&1 \
 				|| { echo "==> nul-test llvm leg crashed"; exit 1; } ;; \
 		esac; \
