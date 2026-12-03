@@ -1118,7 +1118,15 @@ asan: $(ASAN_TARGET) tests/smoke-bin-asan asan-compile
 # this inside the .linux-build mirror + Docker gcc:12, or rely on CI's `asan`
 # job. `asan` delegates its emitter checks here so they are defined in exactly
 # one place (no drift between the full target and the named gate).
-asan-compile: $(ASAN_TARGET)
+# 原生二进制要链的三份纯 C 密码学对象(见 backend.c 的 CRYPTO_OBJS)。backend.c
+# 会在缺失时现场编译 rt.o / bridge_native_sql.o / compat regex,唯独这三份是
+# "由 make all 顺带构建"的 —— 所以单独跑 asan-compile(CI 的 quick 作业就是
+# 这么跑的)会走到 linking out/native-fact 才发现它们不存在。挂成前置依赖,
+# 让这条门禁自带交代;它们不带 ASan 插桩,和正常构建链接进被编译程序的口径一致。
+CRYPTO_OBJS := build/compat/sha256/sha256.o build/compat/sha512/sha512.o \
+               build/compat/ed25519/ed25519.o
+
+asan-compile: $(ASAN_TARGET) $(CRYPTO_OBJS)
 	@echo "==> ASan LSan emitter gate: --compile-text / --compile-llvm / native_backends"
 	# The two IR emitters only run on --compile-*, so without this the native
 	# backends (codegen.c / llvm_codegen.c) are never exercised under a
