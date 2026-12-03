@@ -1377,9 +1377,20 @@ void *lume_bi_http_get(const char *url, const void *opts)
         lume_http_result(m, 0, 0, "", "http_get(): socket failed");
         return m;
     }
+#ifdef _WIN32
+    /* winsock2 的 setsockopt 要 const char *optval,而且 SO_RCVTIMEO/SO_SNDTIMEO
+     * 在 Windows 上按毫秒的 DWORD 解释 —— 传 struct timeval 既类型不匹配,
+     * 语义也是错的(5 秒会被当成 5 毫秒)。这里换算成毫秒再传。 */
+    {
+        const int timeout_ms = 5 * 1000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, sizeof timeout_ms);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout_ms, sizeof timeout_ms);
+    }
+#else
     struct timeval tv = { 5, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
     if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
         close(fd); freeaddrinfo(res);
         lume_http_result(m, 0, 0, "", "http_get(): connect failed");
