@@ -385,7 +385,7 @@ int backend_native(const char *src_path, struct Node *prog,
              xt_target() ? xt_target() : "",
              oname, out_path, rt_obj_path(), nat_obj_path(),
              REGEX_OBJS, CRYPTO_OBJS,
-             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm",
+             win_link ? WIN_RT_OBJS "-lws2_32 -lbcrypt" : "-lm",
              LUME_SQLITE_LIBDIR[0] ? "-L" : "",
              LUME_SQLITE_LIBDIR[0] ? LUME_SQLITE_LIBDIR : "");
 #else
@@ -394,7 +394,7 @@ int backend_native(const char *src_path, struct Node *prog,
              xt_target() ? xt_target() : "",
              oname, out_path, rt_obj_path(), nat_obj_path(),
              REGEX_OBJS, CRYPTO_OBJS,
-             win_link ? WIN_RT_OBJS "-lws2_32" : "-lm");
+             win_link ? WIN_RT_OBJS "-lws2_32 -lbcrypt" : "-lm");
 #endif
     if (run_cmd(cmd) != 0) {
         snprintf(err, err_size, "linking %s failed (IR kept in %s.ll)",
