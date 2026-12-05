@@ -31,6 +31,28 @@ All notable changes to Lume are documented here. The format follows
   loosens to `any`, so a later assignment of any value is accepted
   (`best = {...}` or `best = "s"`); the runtime value stays `null` until
   assigned. An annotation (`let x: map = null`) keeps the declared type.
+- **Compression builtins: `inflate_raw` / `inflate` / `inflate_gzip` /
+  `deflate_raw` / `deflate_gzip`.** One-shot DEFLATE against the system zlib, so
+  a `.lume` script can unpack a zip/xlsx container itself instead of routing the
+  job through a Node sidecar. `inflate_raw` takes the bare entry bytes a zip
+  local header points at (`wbits=-15`, no container), `inflate` the standard zlib
+  stream (`78xx` + adler32), `inflate_gzip` the gzip container (`1f8b` + CRC32);
+  the two `deflate_*` produce the raw and gzip forms, with an optional
+  `level` handed straight to zlib (0-9, so `0` is store; missing, non-integer or
+  out-of-range falls back to `Z_DEFAULT_COMPRESSION`). Arguments and results are
+  Lume strings, i.e. length-prefixed and NUL-safe, so compressed payloads keep
+  their `\0` and high bytes and chain straight into `substr` / `base64_*` /
+  `len`. Registered in all four core builtin tables (builtins.h /
+  builtins_zlib.c / interp.c / typecheck.c). Interpreter-only (like `spawn` and
+  `sse_*`): both native emitters reject the names with `call to unknown
+  function`. New `LUME_ZLIB` build switch resolves to `1` on every non-Windows
+  lane (adds `-lz`, compiles `src/builtins_zlib.c`) and to `0` on Windows/mingw, where
+  the file is filtered out of `SRCS` and the names stay seeded against a
+  diagnostic stub — `make LUME_ZLIB=0` reproduces that lane locally. Covered by
+  `tests/test-zlib.lume` (`make zlib-test`, in `make test`; round-trips plus
+  externally produced gzip/zlib streams, embedded-NUL safety and bad-input
+  errors) and by `tests/unavailable-builtins-gate.sh` for the opted-out lane.
+  See `docs/CAPABILITIES.md`.
 
 ## [0.15.0] - 2026-11-26
 

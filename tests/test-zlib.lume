@@ -1,0 +1,70 @@
+// lume —— zlib 内建单测（tests/test-zlib.lume）
+//
+// 覆盖 inflate_raw / inflate / inflate_gzip / deflate_raw / deflate_gzip 的
+// 往返、容器魔数、外部工具生成的流、内嵌 NUL 的二进制安全，以及坏输入的
+// 错误出口。LUME_ZLIB=0 那条 opt-out lane（Windows 默认）由
+// tests/unavailable-builtins-gate.sh 断言，本文件只在开启的构建上跑真语义。
+// 输出 PASS/FAIL，make zlib-test grep FAIL 判定。
+// 运行：make zlib-test（已并入 make test）。
+
+func check(name, cond) {
+  if (cond) {
+    print("PASS " + name);
+  } else {
+    print("FAIL " + name);
+  }
+}
+
+let data = "lume-zlib-selftest-0123456789-lume-zlib-selftest-0123456789";
+
+// ---- raw DEFLATE（zip 局部 entry 的原样字节，无容器头）----
+let raw = deflate_raw(data);
+check("deflate_raw 产出非空且短于原文", len(raw) > 0 and len(raw) < len(data));
+check("inflate_raw 往返闭环", inflate_raw(raw) == data);
+check("deflate_raw level 1 闭环", inflate_raw(deflate_raw(data, 1)) == data);
+check("deflate_raw level 9 闭环", inflate_raw(deflate_raw(data, 9)) == data);
+// level 口径: 0-9 原样交给 zlib —— level 0 是 store(不压, 输出反而更长),
+// 缺省 / 非整数 / 越界才回落 Z_DEFAULT_COMPRESSION(=6)。
+let s0 = deflate_raw(data, 0);
+check("deflate_raw level 0 = store 可回读", inflate_raw(s0) == data);
+check("deflate_raw level 0 确实没压", len(s0) > len(data));
+check("deflate_raw 越界 level 回落", inflate_raw(deflate_raw(data, 99)) == data);
+check("deflate_raw 非整数 level 回落", inflate_raw(deflate_raw(data, "x")) == data);
+
+// ---- gzip 容器 ----
+let gz = deflate_gzip(data);
+// 1f8b 用 base64 比: 本树没有 ord/chr, 而 base64 是 NUL 安全的既有内建。
+check("deflate_gzip 带 1f8b 魔数", base64_encode(substr(gz, 0, 2)) == "H4s=");
+check("inflate_gzip 往返闭环", inflate_gzip(gz) == data);
+check("deflate_gzip level 5 闭环", inflate_gzip(deflate_gzip(data, 5)) == data);
+// 外部 gzip 流（python gzip.compress 生成）: 证明容器口径不是自说自话。
+let gzext = inflate_gzip(base64_decode("H4sIAAAAAAAC/8spzU3VrcrJTNItTs1JK0ktLgEAH1v3fBIAAAA="));
+check("inflate_gzip 解外部 gzip 流", gzext == "lume-zlib-selftest");
+
+// ---- 标准 zlib 容器 ----
+// 注意: 这五个内建里只有 inflate 吃 zlib 容器(78xx), 反向的「deflate 打包成
+// zlib 容器」没有对应内建(raw 与 gzip 两头都有闭环)。补一个 deflate(s,[lv])
+// 是可选项, 尚未拍板。
+let zext = inflate(base64_decode("eJzLKc1N1a3KyUzSLU7NSStJLS4BAEMIByk="));
+check("inflate 解外部 zlib 流", zext == "lume-zlib-selftest");
+
+// ---- 内嵌 NUL 的二进制安全（字符串是长度前缀, 不是 C 串）----
+let nul = "a\0b\0c";
+check("raw 往返保住内嵌 NUL", inflate_raw(deflate_raw(nul)) == nul);
+check("gzip 往返保住内嵌 NUL", inflate_gzip(deflate_gzip(nul)) == nul);
+
+// ---- 坏输入: 必须明确报错, 既不能静默出半截结果, 也不能把调用方挂住 ----
+// 截断的 DEFLATE 是解 zip/xlsx 时最常见的一类坏输入。三个 cut 都要报错;
+// 挂住的话 make zlib-test 会直接拖到超时(实测末字节截断走 Z_BUF_ERROR)。
+let trunc = try(() => inflate_raw(substr(raw, 0, 3)));
+check("inflate_raw 截断流报错", get(trunc, "err", null) != null);
+let tailless = try(() => inflate_raw(substr(raw, 0, len(raw) - 1)));
+check("inflate_raw 缺末字节报错", get(tailless, "err", null) != null);
+let junk = try(() => inflate_gzip("not gzip at all"));
+check("inflate_gzip 坏魔数报错", get(junk, "err", null) != null);
+let zjunk = try(() => inflate("plain text"));
+check("inflate 非 zlib 流报错", get(zjunk, "err", null) != null);
+
+// ---- 参数口径（arity 由 typecheck 的 LUME_BUILTIN_SIG 静态拒, 不在这里跑）----
+check("deflate_raw 非字符串参数报错", get(try(() => deflate_raw(42)), "err", null) != null);
+check("inflate 非字符串参数报错", get(try(() => inflate(42)), "err", null) != null);

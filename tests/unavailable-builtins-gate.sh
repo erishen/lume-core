@@ -1,15 +1,19 @@
 #!/bin/sh
-# Windows/mingw regression for the LUME_HAS_HTTP=0 / LUME_HAS_SPAWN=0 lane.
+# Windows/mingw regression for the LUME_HAS_HTTP=0 / LUME_HAS_SPAWN=0 /
+# LUME_ZLIB=0 lane.
 #
-# typecheck.c registers the HTTP and spawn names unconditionally, so a script
-# that --check accepts must not die with `undefined variable` just because
-# this build opted out of the implementations. interp.c seeds those names
-# against a self-contained diagnostic stub instead (no external wrapper
+# typecheck.c registers the HTTP, spawn and zlib names unconditionally, so a
+# script that --check accepts must not die with `undefined variable` just
+# because this build opted out of the implementations. interp.c seeds those
+# names against a self-contained diagnostic stub instead (no external wrapper
 # symbol, so the downstream link opt-out survives). See TODO.md P17,
-# "Found during the Windows lane", and the LUME_HAS_* comment in interp.c.
+# "Found during the Windows lane", and the LUME_HAS_* / LUME_ZLIB comments in
+# interp.c.
 #
 # Wired into `make check` on the Windows lane only: POSIX builds have
-# LUME_HAS_HTTP=1 / LUME_HAS_SPAWN=1 and carry the real implementations.
+# LUME_HAS_HTTP=1 / LUME_HAS_SPAWN=1 / LUME_ZLIB=1 and carry the real
+# implementations. Reproduce the opted-out lane locally with
+# `make LUME_ZLIB=0` (same SRCS filter and stubs the mingw build gets).
 
 set -eu
 
@@ -59,10 +63,17 @@ check_unavailable() {
 
 HTTP_MSG='unavailable: this build was compiled without LUME_HAS_HTTP'
 SPAWN_MSG='unavailable: this build has no POSIX process support'
+# zlib (builtins_zlib.c, 2026-12-05): Windows 默认 LUME_ZLIB=0。同一条 lane
+# 在 Linux/macOS 上可以用 `make LUME_ZLIB=0` 复现, 所以这几行不必等 mingw。
+ZLIB_MSG='unavailable: this build was compiled without LUME_ZLIB'
 
 check_unavailable http_get    'http_get("http://127.0.0.1:1/")'            "${HTTP_MSG}"
 check_unavailable http_stream 'http_stream_open("http://127.0.0.1:1/sse")' "${HTTP_MSG}"
 check_unavailable http_post   'http_post("http://127.0.0.1:1/", "x")'      "${HTTP_MSG}"
 check_unavailable spawn       'spawn(["/bin/echo", "x"])'                   "${SPAWN_MSG}"
+check_unavailable inflate_raw 'inflate_raw("x")'                            "${ZLIB_MSG}"
+check_unavailable inflate     'inflate(base64_decode("eJzj4uvg4gAA"))'      "${ZLIB_MSG}"
+check_unavailable deflate_raw 'deflate_raw("x")'                            "${ZLIB_MSG}"
+check_unavailable deflate_gz  'deflate_gzip("x", 5)'                        "${ZLIB_MSG}"
 
 echo "==> unavailable-builtins-gate: opted-out builtins fail clearly, not as undefined variables"

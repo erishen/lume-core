@@ -267,11 +267,15 @@ make check   # 对自带示例逐个 --check
   层的 "expected ;, got identifier" —— 位置会跳到下一行, 别照着行号找。)
 - **标准库依旧偏薄。** 常用的排序(`sort`)、字符串切分/拼接(`split`/`join`)、
   正则(`str_match`/`regex`, POSIX ERE)、JSON 双向(`json` 序列化/解析)、
-  全精度数字格式化(`num_str`)已在;仍没有随机数、哈希表字面量之外的容器
-  (集合/优先队列)、gzip 等压缩、日期算术(只有 `strftime` 格式化)。
+  全精度数字格式化(`num_str`)、随机数(`rand_*` 一族 + `seed`/`shuffle`)已在;
+  压缩自 2026-12-05 起也有了(`inflate_raw` / `inflate` / `inflate_gzip` /
+  `deflate_raw` / `deflate_gzip`, 解释器专属, Windows 构建里「存在但调用即报错」,
+  见 [CAPABILITIES.md](CAPABILITIES.md));仍没有哈希表字面量之外的容器
+  (集合/优先队列)与日期算术(只有 `strftime` 格式化)。
 - **语言规格刚起步,覆盖面还不全。** [SPEC.md](SPEC.md) 是规范性文档(写「是什么」而非
   「怎么实现」), 已覆盖数值类型、求值顺序、类型系统与成员访问、`Result`/`?`、**控制流与
-  闭包**、**全部 55 个内建函数(含参数序/返回类型/静默失败等边界)**、模块、三后端一致性。
+  闭包**、**内建函数逐个的参数序/返回类型/静默失败等边界**（名字清单以
+  `src/typecheck.c` 的 `LUME_BUILTIN_NAMES` 为准，见 SPEC §6.0）、模块、三后端一致性。
   **尚未覆盖**:模块边界的运行时细节、部分内建的错误路径全集、以及任何资源上限承诺。
   规范之外的行为仍以实现为准: 破坏性变更会进 CHANGELOG, 但不预告。
 - **别在循环里 `push` 被迭代的那个列表。** 两个原生后端会**无限循环并被 OOM 杀掉**
@@ -294,7 +298,7 @@ make check   # 对自带示例逐个 --check
 | --- | --- |
 | [README.md](../README.md) / `README.zh.md` | 两树对照、Quick start、Make 目标表 |
 | 本文件 | 语言用法、内建清单、CLI 开关 |
-| [SPEC.md](SPEC.md) | **规范性**语言规格:数值类型、求值顺序、类型系统与成员访问、`Result`/`?`、**控制流与闭包**、**全部 55 个内建**、模块、三后端一致性 |
+| [SPEC.md](SPEC.md) | **规范性**语言规格:数值类型、求值顺序、类型系统与成员访问、`Result`/`?`、**控制流与闭包**、**内建函数逐个的签名与边界**（名单以 `typecheck.c` 的 `LUME_BUILTIN_NAMES` 为准）、模块、三后端一致性 |
 | [PITFALLS.md](PITFALLS.md) | 实战踩坑(同名覆盖、map 键、`any` 不是类型、超时口径…) |
 | [STYLE.md](STYLE.md) | C 代码与 `.lume` 的写法约定 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 分层、IR、bridge 那层怎么被替掉的 |

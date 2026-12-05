@@ -65,6 +65,15 @@ LUME_HAS_HTTP := 1
 # Windows port excludes it and compiles the stubs in builtins.c; declaring
 # the flag globally keeps interp.c and builtins.c in agreement.
 LUME_HAS_SPAWN := 1
+# zlib (DEFLATE/zlib/gzip 内建, src/builtins_zlib.c, 2026-12-05): xlsx/zip 纯
+# Lume 解包, 之前只能借外部 Node 旁路。它要 -lz, 而 mingw 侧的 zlib 不保证在,
+# 所以 Windows 默认关掉, 名字由 interp.c 的 stub 顶上(先例: LUME_HAS_HTTP)。
+# auto = 「按平台定」;命令行给死值即可在本机复现另一条 lane ——
+# `make LUME_ZLIB=0` 编出的就是 Windows 那份 opt-out 构建。
+LUME_ZLIB ?= auto
+ifeq ($(LUME_ZLIB),auto)
+LUME_ZLIB := $(if $(IS_WINDOWS),0,1)
+endif
 ifeq ($(UNAME_S),Linux)
     CFLAGS_EXTRA += -D_GNU_SOURCE
     # glibc fortify 与 agent-httpd 同开: Ubuntu 默认注入, 显式开启使本地
@@ -169,7 +178,7 @@ SRCS     := src/main.c src/lexer.c src/parser.c src/parser_stmt.c src/parser_exp
             src/arena.c \
             src/value.c src/typecheck.c src/typecheck_expr.c src/typecheck_stmt.c \
             src/interp.c src/builtins.c src/builtins_fs.c src/os_win32.c \
-            src/builtins_catalog.c src/builtins_hof.c src/builtins_str.c src/builtins_math.c src/builtins_crypt.c src/loader.c src/vdom.c \
+            src/builtins_catalog.c src/builtins_hof.c src/builtins_str.c src/builtins_math.c src/builtins_crypt.c src/builtins_zlib.c src/loader.c src/vdom.c \
             src/token.c src/bridge_stub.c src/bridge_serve.c src/bridge_mcp.c src/bridge_lsp.c src/bridge_native.c src/builtins_http.c src/builtins_spawn.c \
             src/codegen.c src/codegen_types.c src/codegen_expr.c src/codegen_scan.c src/codegen_sig.c src/codegen_stmt.c src/codegen_lit.c src/codegen_call.c src/codegen_match.c src/codegen_print.c src/irbuf.c src/backend.c \
             src/compat/sha256/sha256.c src/compat/sha512/sha512.c \
@@ -271,6 +280,19 @@ endif
 # stubs exactly when builtins_http.c is excluded (Windows) and not otherwise.
 CFLAGS += -DLUME_HAS_HTTP=$(LUME_HAS_HTTP)
 CFLAGS += -DLUME_HAS_SPAWN=$(LUME_HAS_SPAWN)
+
+# zlib 的开关按值走, 不按平台走: Windows 在上面已经由 auto 解成 0, 而本机
+# `make LUME_ZLIB=0` 会走完全相同的一条 opt-out lane —— 同一段 SRCS 滤除、
+# 同一份 interp.c stub, 所以 unavailable-builtins-gate 在 Linux/macOS 上也能
+# 验到 Windows 那条路径, 不必等 mingw runner。必须写在 OBJS := 之前。
+ifeq ($(LUME_ZLIB),0)
+    SRCS := $(filter-out src/builtins_zlib.c,$(SRCS))
+else
+    # builtins_zlib.c 需要 libz: Linux/macOS 系统自带。交叉构建(NDK 等)由
+    # 各自的构建脚本决定 sysroot 里有没有 libz —— 本 Makefile 没有安卓腿。
+    LDFLAGS_EXTRA += -lz
+endif
+CFLAGS += -DLUME_ZLIB=$(LUME_ZLIB)
 
 # 注意:这段必须在 SRCS := 之后 —— 这里用的是 +=,提前写会被上面的 := 盖掉。
 ifeq ($(HAVE_LLVM),1)
@@ -786,7 +808,16 @@ else
 HTTP_TESTS := http-noproxy-test docroot-test route-cap-test serve-sigpipe-gate static-cache-test
 endif
 
-test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
+# zlib-test 断的是真压缩语义, 只在 LUME_ZLIB=1 的构建上成立: 关掉那份五个名字
+# 只剩诊断 stub, 跑起来必红(Windows 默认就是那份构建)。opt-out lane 由
+# unavailable-builtins-gate 断言, 与上面的 HTTP_TESTS / SPAWN_TEST 同理收窄。
+ifeq ($(LUME_ZLIB),0)
+ZLIB_TEST :=
+else
+ZLIB_TEST := zlib-test
+endif
+
+test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
       native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
@@ -1176,6 +1207,18 @@ crypt-test: all
 	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-crypt-test.out; then \
 		echo "==> crypt tests failed (rc=$$rc)"; exit 1; fi; \
 	echo "==> crypt all tests passed"
+
+# tests/test-zlib.lume —— inflate/deflate 五个内建的往返、容器魔数、外部
+# gzip/zlib 流、内嵌 NUL 与坏输入。形状照 crypt-test(interp-only)。
+# 外部产物是钉死进 .lume 的 base64 常量(python zlib/gzip 生成), 所以这条腿
+# 不依赖 python, 也不会因为本机 zlib 版本不同而漂 —— 它验的是「容器口径对
+# 外兼容」, 不是「我们自己能 round-trip 自己」。
+zlib-test: all
+	@./$(TARGET) tests/test-zlib.lume > /tmp/lume-zlib-test.out 2>&1; \
+	rc=$$?; cat /tmp/lume-zlib-test.out; \
+	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-zlib-test.out; then \
+		echo "==> zlib tests failed (rc=$$rc)"; exit 1; fi; \
+	echo "==> zlib all tests passed"
 
 # sha256 / hmac_sha256 内建单测（已知向量 + 负例；纯 C 实现，全平台一致）。
 crypto-test: all

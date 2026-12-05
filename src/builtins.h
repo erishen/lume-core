@@ -34,6 +34,15 @@ Value b_crypt_sha512(VM *vm, int argc, Value *args);
 Value b_sha256(VM *vm, int argc, Value *args);
 Value b_hmac_sha256(VM *vm, int argc, Value *args);
 Value b_hex_decode(VM *vm, int argc, Value *args);
+/* zlib builtins (2026-12-05): raw DEFLATE / zlib / gzip 容器,供纯 Lume 解 zip(xlsx)。
+ * ⚠️ 只有 LUME_ZLIB=1 的构建才有定义: Windows(或 `make LUME_ZLIB=0`)那份把
+ * builtins_zlib.c 整片滤掉, 所以引用点必须像 interp.c 那样用 #if LUME_ZLIB 包住,
+ * 否则是链接期 undefined symbol, 不是编译期能看见的错。 */
+Value b_inflate_raw(VM *vm, int argc, Value *args);
+Value b_inflate(VM *vm, int argc, Value *args);
+Value b_inflate_gzip(VM *vm, int argc, Value *args);
+Value b_deflate_raw(VM *vm, int argc, Value *args);
+Value b_deflate_gzip(VM *vm, int argc, Value *args);
 /* Base64 (builtins_crypt.c; RFC 4648, 2026-10-16, PayPal OAuth2 Basic). */
 Value b_base64_encode(VM *vm, int argc, Value *args);
 Value b_base64_decode(VM *vm, int argc, Value *args);
