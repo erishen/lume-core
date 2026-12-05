@@ -39,7 +39,13 @@ All notable changes to Lume are documented here. The format follows
   stream (`78xx` + adler32), `inflate_gzip` the gzip container (`1f8b` + CRC32);
   the two `deflate_*` produce the raw and gzip forms, with an optional
   `level` handed straight to zlib (0-9, so `0` is store; missing, non-integer or
-  out-of-range falls back to `Z_DEFAULT_COMPRESSION`). Arguments and results are
+  out-of-range falls back to `Z_DEFAULT_COMPRESSION`). Decompression is capped:
+  output above 64 MiB (tune with `LUME_ZLIB_MAX`) fails loudly instead of
+  truncating, because a few dozen input bytes can otherwise ask for gigabytes —
+  `make zlib-test` runs the fixture twice (default and capped) so the gate has to
+  be the thing that changes the outcome. Note these decode a zip entry but cannot
+  yet author a spec-valid zip: there is still no `crc32` builtin for the
+  per-entry checksum, and no central-directory writer. Arguments and results are
   Lume strings, i.e. length-prefixed and NUL-safe, so compressed payloads keep
   their `\0` and high bytes and chain straight into `substr` / `base64_*` /
   `len`. Registered in all four core builtin tables (builtins.h /

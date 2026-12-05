@@ -29,7 +29,34 @@ let s0 = deflate_raw(data, 0);
 check("deflate_raw level 0 = store 可回读", inflate_raw(s0) == data);
 check("deflate_raw level 0 确实没压", len(s0) > len(data));
 check("deflate_raw 越界 level 回落", inflate_raw(deflate_raw(data, 99)) == data);
+check("deflate_raw 负 level 回落", inflate_raw(deflate_raw(data, -5)) == data);
 check("deflate_raw 非整数 level 回落", inflate_raw(deflate_raw(data, "x")) == data);
+// 级别必须先按 64 位判范围再截: (int) 截断曾把 2^32 变成 0, 于是「越界」被当成
+// store。这条钉住那个回归。
+check("deflate_raw level 2^32 回落默认(不截成 store)",
+      len(deflate_raw(data, 4294967296)) == len(raw));
+
+// ---- 解压上限 (LUME_ZLIB_MAX) ----
+// 放大样本现场造, 不嵌大常量: 10 字节自倍 11 次 = 20480 字节的高度重复文本,
+// deflate 之后只剩几十字节。默认构建必须解得开; zlib-test 的第二条腿带
+// LUME_ZLIB_MAX=4096 再跑一遍本文件, 同一份样本必须被拒 —— 两侧都断, 才证明
+// 闸门真的卡在中间, 而不是两边都碰巧通过。
+let big = "0123456789";
+let k = 0;
+while (k < 11) { big = big + big; k = k + 1; }
+let bomb = deflate_raw(big);
+check("放大样本确实很小", len(bomb) < 80);
+let cap = env("LUME_ZLIB_MAX");
+if (cap == null) {
+  check("未设上限时放大样本可解", len(inflate_raw(bomb)) == 20480);
+} else {
+  let over = try(() => inflate_raw(bomb));
+  check("LUME_ZLIB_MAX 生效: 超限被拒", get(over, "err", null) != null);
+  check("超限报错点名 LUME_ZLIB_MAX",
+        contains(str(get(over, "err", "")), "LUME_ZLIB_MAX"));
+  // 超限必须报错, 不能静默给出前 4096 字节。
+  check("超限时 ok 为空", get(over, "ok", null) == null);
+}
 
 // ---- gzip 容器 ----
 let gz = deflate_gzip(data);

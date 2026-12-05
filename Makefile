@@ -1129,6 +1129,12 @@ asan: $(ASAN_TARGET) tests/smoke-bin-asan asan-compile
 	# suppressions" 并 exit 1, 连只有规则行的文件也一样)。
 	@for f in $(EXAMPLES); do ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) --check $$f || exit 1; done
 	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) examples/lang-basics.lume >/dev/null || exit 1
+	# builtins_zlib.c 是本仓少见的「自己 malloc/realloc 扩容、再整体拷进 VM
+	# 字符串」的代码, 正是 LSan 过去抓出六次清账通病的那一类(见 TODO.md P1/P2)。
+	# 默认腿走完整流程; 带 LUME_ZLIB_MAX 的那条专门走「撞上限后 free(buf) 退出」
+	# 的失败出口 —— 扩容失败与超限出口有没有漏掉 inflateEnd/free, 只有插桩腿看得见。
+	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) tests/test-zlib.lume >/dev/null || exit 1
+	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) LUME_ZLIB_MAX=4096 ./$(ASAN_TARGET) tests/test-zlib.lume >/dev/null || exit 1
 	# Emitter / Val-ownership leak gate is delegated to the `asan-compile`
 	# prerequisite (listed on the `asan:` line above): --compile-text,
 	# --compile-llvm and native_backends.sh under LSan. macOS cannot run this
@@ -1199,7 +1205,7 @@ endif
          ai-produce \
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
          http-noproxy-test interp2-test letexpr-test lint localfn-test map-index-test match2-test out \
-         range-test route-cap-test sci-test sql-test ternary-test trailing-closure-test tuple-test
+         range-test route-cap-test sci-test sql-test ternary-test trailing-closure-test tuple-test zlib-test
 # crypt_sha512 内建单测（glibc 生成 $6$ / macOS 平台报错 都算 PASS）。
 crypt-test: all
 	@./$(TARGET) tests/test-crypt.lume > /tmp/lume-crypt-test.out 2>&1; \
@@ -1213,12 +1219,19 @@ crypt-test: all
 # 外部产物是钉死进 .lume 的 base64 常量(python zlib/gzip 生成), 所以这条腿
 # 不依赖 python, 也不会因为本机 zlib 版本不同而漂 —— 它验的是「容器口径对
 # 外兼容」, 不是「我们自己能 round-trip 自己」。
+# 第二条腿带 LUME_ZLIB_MAX=4096 重跑同一份用例: 文件里那个「放大样本」在默认
+# 上限(64 MiB)下必须解得开、在 4096 下必须被拒。同一份输入两侧都断, 才证明
+# 闸门真卡在中间, 而不是两边碰巧都过。
 zlib-test: all
 	@./$(TARGET) tests/test-zlib.lume > /tmp/lume-zlib-test.out 2>&1; \
 	rc=$$?; cat /tmp/lume-zlib-test.out; \
 	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-zlib-test.out; then \
 		echo "==> zlib tests failed (rc=$$rc)"; exit 1; fi; \
-	echo "==> zlib all tests passed"
+	env LUME_ZLIB_MAX=4096 ./$(TARGET) tests/test-zlib.lume > /tmp/lume-zlib-cap.out 2>&1; \
+	rc=$$?; grep -E 'LUME_ZLIB_MAX|放大样本' /tmp/lume-zlib-cap.out; \
+	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-zlib-cap.out; then \
+		echo "==> zlib LUME_ZLIB_MAX leg failed (rc=$$rc)"; exit 1; fi; \
+	echo "==> zlib all tests passed (default + capped leg)"
 
 # sha256 / hmac_sha256 内建单测（已知向量 + 负例；纯 C 实现，全平台一致）。
 crypto-test: all
