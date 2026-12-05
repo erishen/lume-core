@@ -6,7 +6,29 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-05
+
 ### Added
+
+- **`fmt_cents(cents, decimals)` — integer-cents money formatting builtin.**
+  Takes i64 cents and a decimals count (0-6) and returns the fixed-decimal
+  string without any float in the money path — sign, zero-pad and the decimal
+  split are computed on integer digits (printf `%.2f` of `LLONG_MAX / 100.0`
+  drifts 2 cents). Filed from the oscar-paypal-lume rewrite (core TODO P20-1):
+  every money app was hand-rolling string slicing because `str()` does no
+  fixed-point formatting (`str(12.30)` prints `"12.3"`). `LLONG_MIN`'s
+  magnitude is taken in the unsigned domain (naive `-(INT64_MIN)` is UB), so
+  the full i64 range formats exactly. Semantics were pre-validated by a
+  standalone C prototype (17/17 edge cases) and cross-checked byte-identical
+  against the app's hand-rolled `money2()` before landing. Registered across
+  the interpreter (`builtins_str.c` / `interp.c` / `builtins.h`), the checker
+  (`typecheck.c` names + arity) and both native emitters (dedicated
+  `codegen_call.c` / `llvm_cg_call.inc` branches + scan-side string pins,
+  `rt.c` C core kept byte-for-byte in step with the interpreter per the
+  multipart precedent). `tests/native-consistency.lume` pins all three legs
+  on the same fixture, including `LLONG_MAX` / `LLONG_MIN` and the
+  try()-caught `decimals must be 0..6` error (identical wording on every
+  backend). ASan/UBSan suite green.
 
 - **`typeof(v)` — runtime type introspection builtin.** Returns
   `null`/`bool`/`int`/`float`/`string`/`list`/`map`/`function`/`native`/`env` as a
@@ -59,6 +81,46 @@ All notable changes to Lume are documented here. The format follows
   externally produced gzip/zlib streams, embedded-NUL safety and bad-input
   errors) and by `tests/unavailable-builtins-gate.sh` for the opted-out lane.
   See `docs/CAPABILITIES.md`.
+
+### Fixed
+
+- **Heap overflow in the native server's JSON writer.** `json_esc()` in
+  `src/bridge_native.c` reserved `strlen(s) + 2` bytes and then wrote up to
+  `6 * strlen(s) + 2`: every escape costs two bytes and every control character
+  costs six (`\u00xx`), so the buffer was under-sized by the *escape width*, not
+  the input width. Confirmed with AddressSanitizer against the shipped TU — a
+  20-character value of plain `"` produced `heap-buffer-overflow ... WRITE of
+  size 1` at the second byte of the `\"` pair, and 20 control bytes produced
+  `WRITE of size 7` at the `\u` store. This is the response path of the
+  *compiled* backends: `lume_srv_json_*` is what `codegen_call.c` and
+  `llvm_cg_stmt.inc` emit for struct/map-to-JSON, so a native handler that
+  stringifies a field holding user text (quotes, newlines, control bytes from a
+  decoded query parameter) wrote past its heap block. The two `sprintf` calls
+  that showed up as deprecation warnings were the visible tip of this: one of
+  them *was* the overflowing store. `json_esc()` now asks for the worst case,
+  emits `\u00xx` through a bounded `snprintf` into a local buffer exactly like
+  the MCP/LSP copy in `bridge_mcp.c` (which never had the bug, because it grows
+  per character), and `json_buf_grow()` returns whether it actually guaranteed
+  the space — on `realloc` failure it previously returned and the caller
+  appended anyway, which is an overflow rather than a truncation. Six new
+  `tests/smoke.c` cases pin the byte-exact escaping, including a 48-byte value
+  that produces 48 escapes; `bridge_native.o` is in `CORE_OBJS`, so
+  `make asan` runs them instrumented.
+- **Allocation failure in the GC core wrote through NULL.** `gc_alloc()` added
+  `total` to `vm->bytes_allocated` *before* calling `calloc` and never checked
+  the result, so an allocation failure both corrupted the counter and stored
+  `obj->type` through NULL; `gc_strdup()` did the same with `malloc` and then
+  `memcpy`'d `n` bytes into it, with no guard on `n + 1` wrapping `size_t`
+  (`malloc(0)` followed by a huge copy). Both now fail closed with a VM error
+  (`out of memory` / `string too long`), and the counter is added only after a
+  successful allocation — the collection trigger itself is unchanged, restated
+  so `bytes_allocated + total` cannot wrap. `make_map` / `make_list` /
+  `make_func` / `make_native` / `make_env` had to learn to return a value
+  because `val_obj(NULL)` is *not* `val_null()`: it carries the `VAL_OBJ` tag
+  with a null pointer, so `v == null` reads false and the caller's own guard is
+  skipped. `map_shallow_copy()` and `builtins_sql.c`'s `tx` still deref the
+  result blind; they were left alone deliberately rather than change a contract
+  whose callers sit in files under concurrent edit.
 
 ## [0.15.0] - 2026-11-26
 
