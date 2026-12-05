@@ -1606,6 +1606,7 @@ void bridge_seed_builtins(VM *vm) {
         {"split", b_split},
         {"join", b_join},
         {"substr", b_substr},
+        {"fmt_cents", b_fmt_cents}, /* P20-1 (2026-12-05) */
         {"crypt_sha512", b_crypt_sha512},
         {"sha256", b_sha256},
         {"hmac_sha256", b_hmac_sha256},

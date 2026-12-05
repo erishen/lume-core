@@ -448,6 +448,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     "replace", /* string builtins (2026-09-27) */
     "upper", "lower", "capitalize", "trim", "contains", "split", "join",
     "substr", /* string tools (2026-10-08, P4a codegen) */
+    "fmt_cents", /* integer cents -> fixed-decimal string (P20-1, 2026-12-05) */
     "crypt_sha512", /* sha512 crypt hash (2026-09-29) */
     "sha256", "hmac_sha256", /* message digests, hex out (2026-10-15, payment signing) */
     "hex_decode", /* hex → 原始字节串（2026-11-28，SigV4 派生密钥链支撑） */
@@ -625,6 +626,7 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"discovery_endpoints",0,-1}, {"catalog",0,-1},
     {"upper",1,-1}, {"lower",1,-1}, {"capitalize",1,-1}, {"trim",1,-1},
     {"contains",2,-1}, {"split",2,-1}, {"join",2,-1}, {"substr",2,-1},
+    {"fmt_cents",2,2}, /* exact arity, int in / string out (P20-1) */
     {"crypt_sha512",1,-1},
     {"http_get",1,-1}, {"http_post",1,-1}, {"http_put",1,-1},
     {"http_patch",1,-1}, {"http_delete",1,-1},
