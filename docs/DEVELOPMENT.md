@@ -53,7 +53,7 @@ lume-core/
 │   ├── native-fact.lume         # 原生编译冒烟（递归）
 │   └── native-bench.lume        # 文本路 vs libLLVM 路跑分
 ├── tests/
-│   ├── smoke.c              # 解释器 + 类型检查单测（134 项：输出逐字节比对 / 类型拒绝 / 运行时错误 / 多文件模块）
+│   ├── smoke.c              # 解释器 + 类型检查单测（207 项：输出逐字节比对 / 类型拒绝 / 运行时错误 / 多文件模块）
 │   ├── test-crypt.lume      # crypt 内建样例（ crypt-test 用）
 │   ├── native_backends.sh   # interp / text / llvm 三腿互比
 │   ├── native-consistency.lume + .expected
