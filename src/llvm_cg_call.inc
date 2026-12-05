@@ -2023,6 +2023,24 @@ static Val cg_builtin(CG *g, Node *n)
         return val_make(type_prim(TY_STRING), r);
     }
 
+    if (strcmp(bname, "fmt_cents") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: fmt_cents() needs (cents, decimals)", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        Val b = cg_expr(g, n->as.call.args[1]);
+        if (!a.v || !b.v || !a.ty || !b.ty ||
+            a.ty->kind != TY_INT || b.ty->kind != TY_INT)
+            ERRV(g, "line %zu: fmt_cents() needs two ints", n->line);
+        /* P20-1 (2026-12-05): integer cents -> fixed-decimal string; kept
+         * in step with the text emitter's cg_builtin branch. */
+        LLVMTypeRef p2[2] = { g->i64, g->i64 };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p2, 2, 0),
+                                        rt_decl(g, "lume_bi_fmt_cents", g->i8ptr, p2, 2),
+                                        (LLVMValueRef[]){ a.v, b.v }, 2, "fc");
+        if (!r) ERRV(g, "line %zu: fmt_cents() failed", n->line);
+        return val_make(type_prim(TY_STRING), r);
+    }
+
     if (strcmp(bname, "str_match") == 0 || strcmp(bname, "regex") == 0) {
         if (argc < 2)
             ERRV(g, "line %zu: %s() needs (pattern, text)", n->line, bname);

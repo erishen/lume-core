@@ -387,6 +387,8 @@ static Type *infer_node_type(CG *g, Node *n)
             if (strcmp(name, "substr") == 0 &&
                 n->as.call.argc >= 2 && n->as.call.argc <= 3)
                 return type_prim(TY_STRING);
+            if (strcmp(name, "fmt_cents") == 0 && n->as.call.argc == 2)
+                return type_prim(TY_STRING); /* P20-1 (2026-12-05) */
             if (strcmp(name, "split") == 0 && n->as.call.argc == 2)
                 return type_list(type_prim(TY_STRING));
             if ((strcmp(name, "str_match") == 0 || strcmp(name, "regex") == 0) &&

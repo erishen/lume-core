@@ -2756,6 +2756,43 @@ char *lume_bi_substr(const char *s, int64_t start, int64_t len)
     return lume_alloc_str(s + start, (size_t)len);
 }
 
+/* fmt_cents(cents, decimals): integer cents -> fixed-decimal string
+ * (lume-core TODO P20-1, 2026-12-05, oscar-paypal-lume feedback). All
+ * digit work stays in the i64/unsigned domain — sign, zero-pad, split —
+ * so no float value ever enters the money path (printf %.2f of
+ * LLONG_MAX/100.0 drifts 2 cents). LLONG_MIN's magnitude is taken in the
+ * unsigned domain (naive -(INT64_MIN) is UB). Kept byte-for-byte in step
+ * with the interpreter's native_fmt_cents (builtins_str.c) — rt.c is a
+ * self-contained TU, so the small core is duplicated per the multipart
+ * precedent; tests/native-consistency.lume diffs all three backends on
+ * the same fixture. Semantics pre-validated by scratch/fmt_cents_proto.c
+ * (17/17 edge cases, incl. LLONG_MAX/MIN and decimals bounds). */
+char *lume_bi_fmt_cents(int64_t cents, int64_t decimals)
+{
+    if (decimals < 0 || decimals > 6) {
+        lume_error_set("fmt_cents(): decimals must be 0..6");
+        return dup_str("");
+    }
+    uint64_t mag = (cents < 0) ? (uint64_t)(-(cents + 1)) + 1
+                               : (uint64_t)cents;
+    int neg = cents < 0;
+    char digits[24];
+    int n = 0;
+    if (mag == 0) digits[n++] = '0';
+    while (mag > 0) { digits[n++] = (char)('0' + (int)(mag % 10)); mag /= 10; }
+    int total = n;
+    if (decimals > 0 && total <= decimals) total = decimals + 1;
+    char buf[40];
+    int o = 0, emitted = 0;
+    if (neg) buf[o++] = '-';
+    for (int i = total - 1; i >= 0; i--) {
+        if (decimals > 0 && emitted == total - decimals) buf[o++] = '.';
+        buf[o++] = (i < n) ? digits[i] : '0';
+        emitted++;
+    }
+    return lume_alloc_str(buf, (size_t)o);
+}
+
 /* ================= multipart(body, content_type) — RFC 7578 =================
  * This parser block is kept byte-for-byte in step across three build sites:
  *   lume-core/src/builtins.c   (interpreter)

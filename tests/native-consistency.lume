@@ -1555,6 +1555,24 @@ print(const_time_eq("abc", "abc"));                           // true
 print(const_time_eq("abc", "abd"));                           // false
 print(const_time_eq("abc", "ab"));                            // false
 print(const_time_eq("", ""));                                 // true
-
 warmup();
 main();
+
+// ---- fmt_cents: integer cents -> fixed-decimal string (P20-1, 2026-12-05) ----
+// Money formatting with NO float in the path: sign/zero-pad/split in the
+// i64 domain. Pins all three legs on the extremes too — LLONG_MAX and
+// LLONG_MIN (unsigned-magnitude negation) — plus the decimals bounds and
+// the try()-caught error channel (same wording on every backend).
+print(fmt_cents(0, 2));
+print(fmt_cents(5, 2));
+print(fmt_cents(1234, 2));
+print(fmt_cents(1000000000000, 2));
+print(fmt_cents(9223372036854775807, 2));
+print(fmt_cents(-9223372036854775808, 2));
+print(fmt_cents(-5, 2));
+print(fmt_cents(1234, 0));
+print(fmt_cents(1234, 1));
+print(fmt_cents(1234, 3));
+print(fmt_cents(0, 0));
+print(fmt_cents(7, 6));
+print(str(try(() => fmt_cents(1, 7))));

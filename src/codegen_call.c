@@ -598,6 +598,9 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i8* @lume_bi_join(i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_replace(i8*, i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_substr(i8*, i64, i64)\n");
+    /* fmt_cents(cents, decimals) -> fixed-decimal string (P20-1, 2026-12-05);
+     * two i64 params, string out — rides the substr branch shape. */
+    EMIT(g, "declare i8* @lume_bi_fmt_cents(i64, i64)\n");
     EMIT(g, "declare i8* @lume_bi_str_match(i8*, i8*)\n");
     /* multipart() -> list of dynamic part maps (2026-11-09, P13) */
     EMIT(g, "declare i8* @lume_bi_multipart(i8*, i8*)\n");
@@ -3740,6 +3743,26 @@ static Val cg_builtin(CG *g, Node *n)
                                      a.v, b.v, argc == 3 ? c.v : "-1"));
         free(a.v); free(b.v); free(c.v);
         if (!r.v) ERRV(g, "line %zu: substr() failed", n->line);
+        return r;
+    }
+
+    if (strcmp(bname, "fmt_cents") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: fmt_cents() needs (cents, decimals)", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        Val b = cg_expr(g, n->as.call.args[1]);
+        if (!a.v || !b.v || !a.ty || !b.ty ||
+            a.ty->kind != TY_INT || b.ty->kind != TY_INT)
+            ERRV(g, "line %zu: fmt_cents() needs two ints", n->line);
+        /* P20-1 (2026-12-05): integer cents -> fixed-decimal string, no
+         * float in the money path. rt.c owns the C core; the interpreter's
+         * native_fmt_cents mirrors it byte-for-byte. */
+        Val r = val_take(type_prim(TY_STRING),
+                         emit_instrf(g, type_prim(TY_STRING),
+                                     "call i8* @lume_bi_fmt_cents(i64 %s, i64 %s)",
+                                     a.v, b.v));
+        free(a.v); free(b.v);
+        if (!r.v) ERRV(g, "line %zu: fmt_cents() failed", n->line);
         return r;
     }
 

@@ -257,3 +257,49 @@ Value b_contains(VM *vm, int argc, Value *args) { return vm_native(vm, argc, arg
 Value b_split(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_split); }
 Value b_join(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_join); }
 Value b_substr(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_substr); }
+
+/* fmt_cents(cents, decimals) — integer cents -> fixed-decimal string
+ * (lume-core TODO P20-1, 2026-12-05, oscar-paypal-lume feedback). The whole
+ * computation stays in the integer domain: sign, zero-pad and the decimal
+ * split are done on i64 digits, so no float value ever enters the money
+ * path (printf %.2f of LLONG_MAX/100.0 drifts 2 cents). LLONG_MIN's
+ * magnitude is taken in the unsigned domain — the naive -(INT64_MIN) is UB.
+ * The core is kept byte-for-byte in step with rt.c's lume_bi_fmt_cents
+ * (both native emitters link that one); rt.c is a self-contained TU, so a
+ * shared header would have to ship with every packed build — duplication
+ * follows the multipart precedent, and tests/native-consistency.lume diffs
+ * all three backends on the same fixture. Semantics validated pre-landing
+ * by scratch/fmt_cents_proto.c (17/17 edge cases, incl. LLONG_MAX/MIN). */
+static void native_fmt_cents(VM *vm, int argc, Value *args, Value *out) {
+    if (argc != 2 || !IS_INT(args[0]) || !IS_INT(args[1])) {
+        vm_set_error(vm, "fmt_cents(): needs (int cents, int decimals)");
+        return;
+    }
+    long long cents = AS_INT(args[0]);
+    long long decimals = AS_INT(args[1]);
+    if (decimals < 0 || decimals > 6) {
+        vm_set_error(vm, "fmt_cents(): decimals must be 0..6");
+        return;
+    }
+    unsigned long long mag =
+        (cents < 0) ? (unsigned long long)(-(cents + 1)) + 1
+                    : (unsigned long long)cents;
+    int neg = cents < 0;
+    char digits[24];
+    int n = 0;
+    if (mag == 0) digits[n++] = '0';
+    while (mag > 0) { digits[n++] = (char)('0' + (int)(mag % 10)); mag /= 10; }
+    int total = n;
+    if (decimals > 0 && total <= decimals) total = decimals + 1;
+    char buf[40];
+    int o = 0, emitted = 0;
+    if (neg) buf[o++] = '-';
+    for (int i = total - 1; i >= 0; i--) {
+        if (decimals > 0 && emitted == total - decimals) buf[o++] = '.';
+        buf[o++] = (i < n) ? digits[i] : '0';
+        emitted++;
+    }
+    *out = make_string(vm, buf, (size_t)o);
+}
+
+Value b_fmt_cents(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_fmt_cents); }
