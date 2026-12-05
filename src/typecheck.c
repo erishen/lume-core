@@ -451,6 +451,8 @@ const char *const LUME_BUILTIN_NAMES[] = {
     "crypt_sha512", /* sha512 crypt hash (2026-09-29) */
     "sha256", "hmac_sha256", /* message digests, hex out (2026-10-15, payment signing) */
     "hex_decode", /* hex → 原始字节串（2026-11-28，SigV4 派生密钥链支撑） */
+    "inflate_raw", "inflate", "inflate_gzip", /* DEFLATE/zlib/gzip 解压（2026-12-05，纯 Lume 解 zip/xlsx） */
+    "deflate_raw", "deflate_gzip", /* 反向打包 */
     "base64_encode", "base64_decode", /* RFC 4648, binary-safe (2026-10-16, PayPal OAuth2 Basic) */
     "ed25519_pubkey", "ed25519_sign", "ed25519_verify", "ed25519_keypair", /* RFC 8032, hex in/out (2026-10-31) */
     "crypt_verify", "const_time_eq", /* strong-hash verify + ct compare (2026-11-04, P3) */
@@ -558,6 +560,8 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"multipart",2,2},
     {"sha256",1,1}, {"base64_encode",1,1}, {"base64_decode",1,1},
     {"hex_decode",1,1},
+    {"inflate_raw",1,1}, {"inflate",1,1}, {"inflate_gzip",1,1},
+    {"deflate_raw",1,2}, {"deflate_gzip",1,2},
     {"ed25519_pubkey",1,1}, {"ed25519_sign",2,2}, {"ed25519_verify",3,3}, {"ed25519_keypair",0,0},
     {"crypt_verify",2,2}, {"const_time_eq",2,2},
     {"pow",2,2}, {"hmac_sha256",2,2}, {"push",2,2}, {"map",2,2}, {"filter",2,2},

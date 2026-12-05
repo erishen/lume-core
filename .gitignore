@@ -7,6 +7,10 @@
 # 不加这条时, 每跑一次 test 都会在 git status 里堆一批未跟踪文件, 而
 # `git add .` 会把它们一起提交 —— 与上面 build-fuzz/ 是同一类疏忽。
 /tmp*.lume
+# 手写调试稿喜欢加个点 (.tmp-zlib-test.lume): 上面那条 /tmp* 不匹配点开头,
+# 于是它在 git status 里挂成未跟踪, `git add .` 顺手就把临时验证脚本带进
+# 公开仓。正式用例请落 tests/ (如 tests/test-zlib.lume + make zlib-test)。
+/.tmp*.lume
 # 发布构建 (make pack 重编这套, 见 Makefile 的 PACK_CFLAGS)
 /build-pack/
 # fuzz-ci 的插桩对象 (SanCov+ASan, 带编译机绝对路径 DWARF)。构建目录刻意逐条

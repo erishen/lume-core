@@ -1540,6 +1540,15 @@ static void seed_verb_groups(VM *vm) {
 #define LUME_HAS_SPAWN 1
 #endif
 
+/* zlib 内建 (builtins_zlib.c, 2026-12-05): Windows/mingw 没有可靠的 -lz,
+ * 那份构建把本文件从 SRCS 滤掉并 -DLUME_ZLIB=0。这是 LINK 级 opt-out, 不是
+ * 「把名字从语言里摘掉」—— typecheck.c 照旧注册这五个名字, 所以 --check 绿,
+ * 运行期由下面的 stub 给出明确报错, 而不是 `undefined variable`。与上面
+ * LUME_HAS_HTTP / LUME_HAS_SPAWN 完全同一套路。 */
+#ifndef LUME_ZLIB
+#define LUME_ZLIB 1
+#endif
+
 /* The two switches above are LINK-level opt-outs, not "hide the name"
  * switches: a downstream that reuses this file but supplies its own
  * builtins.c must not need any HTTP or spawn wrapper symbol. typecheck.c
@@ -1571,6 +1580,13 @@ static Value b_spawn_unavailable(VM *vm, int argc, Value *args) {
     return val_null();
 }
 #endif
+#if !LUME_ZLIB
+static Value b_zlib_unavailable(VM *vm, int argc, Value *args) {
+    (void)argc; (void)args;
+    vm_set_error(vm, "inflate/deflate unavailable: this build was compiled without LUME_ZLIB");
+    return val_null();
+}
+#endif
 
 void bridge_seed_builtins(VM *vm) {
     struct { const char *name; NativeFn fn; } built[] = {
@@ -1594,6 +1610,20 @@ void bridge_seed_builtins(VM *vm) {
         {"sha256", b_sha256},
         {"hmac_sha256", b_hmac_sha256},
         {"hex_decode", b_hex_decode},
+#if LUME_ZLIB
+        {"inflate_raw", b_inflate_raw},
+        {"inflate", b_inflate},
+        {"inflate_gzip", b_inflate_gzip},
+        {"deflate_raw", b_deflate_raw},
+        {"deflate_gzip", b_deflate_gzip},
+#else
+        /* Names stay type-checkable and diagnosable; see the stub above. */
+        {"inflate_raw", b_zlib_unavailable},
+        {"inflate", b_zlib_unavailable},
+        {"inflate_gzip", b_zlib_unavailable},
+        {"deflate_raw", b_zlib_unavailable},
+        {"deflate_gzip", b_zlib_unavailable},
+#endif
         {"base64_encode", b_base64_encode},
         {"base64_decode", b_base64_decode},
         {"ed25519_pubkey", b_ed25519_pubkey},

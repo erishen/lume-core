@@ -164,7 +164,7 @@ sudo cp bin/lume-core /usr/local/bin/lume-core  # 可选
 
 | 路径 | 内容 |
 |---|---|
-| `src/` | 词法/语法/类型检查/树遍历解释器 + **本树自持的桥接替身**（`bridge_stub.c`）+ 原生后端（IR 文本走 `codegen.c` 及拆分出去的 `codegen_{types,expr,scan,sig,stmt,lit,call,match,print}.c` / `irbuf.c` / `backend.c`，可选的 libLLVM 路走 `llvm_codegen.c` / `backend_llvm.c`）+ vendor 的 POSIX 正则（`compat/regex/`），65 个文件（43 个 `.c` + 13 个 `.h` + 5 个 `.inc`）、约 31k 行 C11；另有 fork-local 的 `sbuf.h` 替掉宿主的 minijson 字符串缓冲 |
+| `src/` | 词法/语法/类型检查/树遍历解释器 + **本树自持的桥接替身**（`bridge_stub.c`）+ 原生后端（IR 文本走 `codegen.c` 及拆分出去的 `codegen_{types,expr,scan,sig,stmt,lit,call,match,print}.c` / `irbuf.c` / `backend.c`，可选的 libLLVM 路走 `llvm_codegen.c` / `backend_llvm.c`）+ vendor 的 POSIX 正则（`compat/regex/`），86 个文件（54 个 `.c` + 23 个 `.h` + 9 个 `.inc`，按 `src/` 递归含 `compat/` 计）、约 61k 行 C11；另有 fork-local 的 `sbuf.h` 替掉宿主的 minijson 字符串缓冲 |
 | `examples/` | 纯语言脚本：`hello`、`lang-basics`、`modules/app`、`native-fact`、`native-bench`、`http-get`、`regex-smoke` |
 | `tests/` | C 单测（`smoke.c`，207 项）+ `test-crypt.lume` + `native_backends.sh`（解释/文本/libLLVM 三路比对）+ 一致性期望文件 |
 | `scripts/` | `check-backend-parity.sh` —— 两条发射器的 AST 标签覆盖 parity 检查 |
