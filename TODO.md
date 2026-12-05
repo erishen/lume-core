@@ -2669,6 +2669,29 @@ arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
   `codegen_scan.c`/`codegen_call.c` declare+emit, `llvm_cg_scan.inc`/
   `llvm_cg_call.inc`; HOST_PINNED hand-merge into `lang/`). Test parity like
   div/mod P0-2 (interp + both native backends, negative/zero/edge cents).
+
+  **Validated 2026-12-05 (minimal repro, user-approved pre-work)**:
+  standalone C prototype `scratch/fmt_cents_proto.c` — 17/17 edge cases
+  pass, compiles clean under `-std=c11 -Wall -Wextra -Werror`: 0 → `"0.00"`,
+  5 → `"0.05"`, 50 → `"0.50"`, 1234 → `"12.34"`, 10^12 →
+  `"10000000000.00"` (13 digits, no drift), `LLONG_MAX` →
+  `"92233720368547758.07"`, `LLONG_MIN` → `"-92233720368547758.08"`
+  (negation done in unsigned domain — the classic `-(INT64_MIN)` UB trap),
+  `-5` → `"-0.05"`, decimals 0/1/3/6, `decimals=7` / `decimals=-1`
+  rejected. Cross-checked against the app that motivated the item:
+  oscar-paypal-lume's real `money2()` (`lib/paypal.lume:76`) produces
+  byte-identical output on all 8 overlapping cases — the prototype is a
+  strict superset of the hand-rolled semantics. Counter-evidence for the
+  float path: `printf("%.2f", LLONG_MAX / 100.0)` prints
+  `"92233720368547760.00"` — a 2-cent drift on one large order. Measured
+  registration surface (rand_float reference, grep-verified): 8 touch
+  points — `builtins_math_basic.inc` (impl + `b_` wrapper),
+  `builtins.h` (decl), `interp.c` (dispatch map), `typecheck.c`
+  (names list + arity table), `codegen_call.c` (native table),
+  `llvm_codegen_internal.h` (LLVM table), `rt.c` (C impl). `fmt_cents`
+  returns a string (simpler than rand_float's int-flavour/double-return
+  row). Next step on approval: full landing through the 8-point checklist
+  + HOST_PINNED hand-merge into `lang/`.
 - [ ] **P20-2 SQLite create flag.** Evidence: `sql_write` opens without
   `SQLITE_OPEN_CREATE`; a fresh app must shell out to pre-create the file
   (`sqlite3 .data/app.db "SELECT 1;"` in oscar `make init`, Makefile:12).
