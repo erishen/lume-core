@@ -1,6 +1,8 @@
 # TODO
 
 > **现状快照（2026-11-24 实测）**：HEAD `828d908` = tag **`v0.14.1`**，与 `origin/main` 同步、ahead 0、工作区干净；核心发版 v0.14.1 完成（ci `45033206420` / Release `45033206354` 均 success，CI 日志实证 AI gate 脚本断言通过）。下方 P1–P19 绝大多数已关闭（多为已落地条目的推理记录），**真正未勾选的 open 项只有 P14 的 spawn 集成（外部 resolve-lume sidecar 迁移）与 P19 的两项 deferred（AEAD 兼容测试 / retention scheduler）**。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。最新 CI：core `45033206420` 全绿。
+>
+> **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口，全部 open：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。
 
 Priorities reflect the 2026-10-15 project review, after the v0.7.0 CI
 closure (asan zero-leak on Linux, Windows CI green without libgnurx).
@@ -2643,3 +2645,54 @@ Starlette raise `UnicodeEncodeError` *after* the row had been committed
 readable notices belong in the response **body**; headers carry ASCII
 machine-readable markers only. See agent-httpd P3 for the verbatim
 `extra_headers` path.
+
+## P20 — Filed 2026-12-05 from oscar-paypal-lume (Django Oscar store rewrite): gaps hit by a real payment app
+
+Five items surfaced by the first business-facing lume app (PayPal Orders v2,
+sessions, admin). All reproduced against installed lume 0.15.1. **Diagnosis
+note**: oscar README originally blamed "int/float mixed arithmetic rejected" —
+that is wrong; mixing widens fine (SPEC §1.4/§3.2, repro `int(c/100)*100` on
+int literals passes). The real rejection is *string-typed operands in
+arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
+— correct fail-loud behavior. oscar README gotcha corrected same day.
+
+- [ ] **P20-1 money / fixed-decimal formatting builtin.** Evidence:
+  `str(12.30)` → `"12.3"`, `str(12.0)` → `"12"` — no fixed-point float
+  formatting, no printf-style builtin. Every money app hand-rolls string
+  slicing (oscar `lib/paypal.lume:76 money2()`: sign, single-digit zero-pad,
+  split point — re-implemented per app, edge cases easy to get wrong).
+  Proposal: `fmt_cents(cents: int, decimals: int): string` (i64 in, string
+  out, sign/zero-pad handled in C — no float in the money path) or a general
+  `format_fixed(x: float, decimals: int): string`. Registration cost follows
+  the rand_float pattern (11+ points, see P19 corrigenda: typecheck names +
+  arity ×2, `interp.c`, `builtins.h`, the builtin TU, `rt.c`,
+  `codegen_scan.c`/`codegen_call.c` declare+emit, `llvm_cg_scan.inc`/
+  `llvm_cg_call.inc`; HOST_PINNED hand-merge into `lang/`). Test parity like
+  div/mod P0-2 (interp + both native backends, negative/zero/edge cents).
+- [ ] **P20-2 SQLite create flag.** Evidence: `sql_write` opens without
+  `SQLITE_OPEN_CREATE`; a fresh app must shell out to pre-create the file
+  (`sqlite3 .data/app.db "SELECT 1;"` in oscar `make init`, Makefile:12).
+  Proposal: explicit create option (optional param or a dedicated builtin),
+  keeping the fail-loud default — no silent empty DB on a misconfigured path,
+  but creation expressible in-language instead of depending on the sqlite3
+  CLI being installed.
+- [ ] **P20-3 `--check` lint: missing trailing `run()`.** Evidence: a script
+  that defines route/serve entrypoints but never calls `run()` exits rc=0
+  with no output; the service never starts and `--check` gives no signal.
+  Proposal: `--check` **warning** (not error — library-style files import
+  fine) when entrypoints are defined but top-level `run()` is absent.
+- [ ] **P20-4 `try()` × `http_*` error-channel semantics.** Evidence (oscar
+  README gotcha #2): network failures land in the result map's `err` field
+  (`status=0`); wrapping the call in `try()` moves the response into `.ok`
+  and outer code then reads default `status`/`body` — once misreported
+  "PayPal OAuth failed HTTP 0" while the sandbox was actually reachable.
+  Proposal: at minimum a SPEC section documenting the interaction; evaluate
+  whether `try()` should pass result-shaped maps through unchanged
+  (research item; docs-only is an acceptable close).
+- [ ] **P20-5 progressive map construction.** Evidence: `m.newfield = x`
+  after a map literal errors `type has no field`; every initializer must
+  carry all fields. `put()` exists as the escape hatch (oscar uses it), but
+  literal-typed maps cannot grow step by step — request-body building
+  (PayPal purchase_unit) wants progressive construction. Research item:
+  allow field addition on maps or an explicit builder form; weigh against
+  the typo-catching the current rule provides.
