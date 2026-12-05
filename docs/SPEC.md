@@ -858,7 +858,8 @@ func report(): Result {
   `write` / `read`（§6.5 文件）、以及 5 个 `http_*`（§6.10，**本树在 Windows 上
   `LUME_HAS_HTTP=0`，它们存在但调用即报错**）。压缩组 5 个
   `inflate_raw` / `inflate` / `inflate_gzip` / `deflate_raw` / `deflate_gzip`：解释器专属
-  （两个原生后端报 `call to unknown function`），Windows 上 `LUME_ZLIB=0` 同样
+  （两个原生后端报 `call to unknown function`），解压输出有上限（默认 64 MiB，
+  `LUME_ZLIB_MAX` 可调，超限报错不截断），Windows 上 `LUME_ZLIB=0` 同样
   「存在但调用即报错」；语义与边界见 [CAPABILITIES.md](CAPABILITIES.md) 与
   `tests/test-zlib.lume`。
 
