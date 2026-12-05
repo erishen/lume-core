@@ -19,6 +19,18 @@
 
 #include <string.h>
 
+/* 128 位无符号类型可移植层：
+ * 64 位目标用原生 __int128；32 位目标（armv7a 等）没有 __int128，但
+ * clang/gcc 都支持 C23 _BitInt（-std=c11 下作为扩展可用）。两者在
+ * 本文件的乘加/移位/取位语义完全一致，其余代码不用动。 */
+#if defined(__SIZEOF_INT128__)
+typedef unsigned __int128     lume_u128;
+#elif defined(__BITINT_MAXWIDTH__) && __BITINT_MAXWIDTH__ >= 128
+typedef unsigned _BitInt(128) lume_u128;
+#else
+#error "lume ed25519: no 128-bit unsigned type (need __int128 or _BitInt(128))"
+#endif
+
 typedef int64_t fe[5];     /* 域元素: 5 × 51-bit limbs */
 
 #define MASK51 0x7ffffffffffffLL
@@ -123,29 +135,29 @@ static void fe_mul(fe h, const fe f, const fe g) {
     const int64_t g1_19 = 19 * g1, g2_19 = 19 * g2;
     const int64_t g3_19 = 19 * g3, g4_19 = 19 * g4;
 
-    unsigned __int128 r0 = (unsigned __int128)f0*g0 + (unsigned __int128)f1*g4_19
-                         + (unsigned __int128)f2*g3_19 + (unsigned __int128)f3*g2_19
-                         + (unsigned __int128)f4*g1_19;
-    unsigned __int128 r1 = (unsigned __int128)f0*g1 + (unsigned __int128)f1*g0
-                         + (unsigned __int128)f2*g4_19 + (unsigned __int128)f3*g3_19
-                         + (unsigned __int128)f4*g2_19;
-    unsigned __int128 r2 = (unsigned __int128)f0*g2 + (unsigned __int128)f1*g1
-                         + (unsigned __int128)f2*g0    + (unsigned __int128)f3*g4_19
-                         + (unsigned __int128)f4*g3_19;
-    unsigned __int128 r3 = (unsigned __int128)f0*g3 + (unsigned __int128)f1*g2
-                         + (unsigned __int128)f2*g1    + (unsigned __int128)f3*g0
-                         + (unsigned __int128)f4*g4_19;
-    unsigned __int128 r4 = (unsigned __int128)f0*g4 + (unsigned __int128)f1*g3
-                         + (unsigned __int128)f2*g2    + (unsigned __int128)f3*g1
-                         + (unsigned __int128)f4*g0;
+    lume_u128 r0 = (lume_u128)f0*g0 + (lume_u128)f1*g4_19
+                         + (lume_u128)f2*g3_19 + (lume_u128)f3*g2_19
+                         + (lume_u128)f4*g1_19;
+    lume_u128 r1 = (lume_u128)f0*g1 + (lume_u128)f1*g0
+                         + (lume_u128)f2*g4_19 + (lume_u128)f3*g3_19
+                         + (lume_u128)f4*g2_19;
+    lume_u128 r2 = (lume_u128)f0*g2 + (lume_u128)f1*g1
+                         + (lume_u128)f2*g0    + (lume_u128)f3*g4_19
+                         + (lume_u128)f4*g3_19;
+    lume_u128 r3 = (lume_u128)f0*g3 + (lume_u128)f1*g2
+                         + (lume_u128)f2*g1    + (lume_u128)f3*g0
+                         + (lume_u128)f4*g4_19;
+    lume_u128 r4 = (lume_u128)f0*g4 + (lume_u128)f1*g3
+                         + (lume_u128)f2*g2    + (lume_u128)f3*g1
+                         + (lume_u128)f4*g0;
 
     uint64_t c;
-    c = (uint64_t)(r0 >> 51); r0 &= (unsigned __int128)MASK51; r1 += c;
-    c = (uint64_t)(r1 >> 51); r1 &= (unsigned __int128)MASK51; r2 += c;
-    c = (uint64_t)(r2 >> 51); r2 &= (unsigned __int128)MASK51; r3 += c;
-    c = (uint64_t)(r3 >> 51); r3 &= (unsigned __int128)MASK51; r4 += c;
-    c = (uint64_t)(r4 >> 51); r4 &= (unsigned __int128)MASK51; r0 += 19 * c;
-    c = (uint64_t)(r0 >> 51); r0 &= (unsigned __int128)MASK51; r1 += c;
+    c = (uint64_t)(r0 >> 51); r0 &= (lume_u128)MASK51; r1 += c;
+    c = (uint64_t)(r1 >> 51); r1 &= (lume_u128)MASK51; r2 += c;
+    c = (uint64_t)(r2 >> 51); r2 &= (lume_u128)MASK51; r3 += c;
+    c = (uint64_t)(r3 >> 51); r3 &= (lume_u128)MASK51; r4 += c;
+    c = (uint64_t)(r4 >> 51); r4 &= (lume_u128)MASK51; r0 += 19 * c;
+    c = (uint64_t)(r0 >> 51); r0 &= (lume_u128)MASK51; r1 += c;
 
     h[0] = (int64_t)r0; h[1] = (int64_t)r1; h[2] = (int64_t)r2;
     h[3] = (int64_t)r3; h[4] = (int64_t)r4;
@@ -447,7 +459,7 @@ static void sc_muladd(uint8_t *s, const uint8_t *a, const uint8_t *b, const uint
         uint64_t carry = 0;
         uint64_t ai = load_8(a + i * 8);
         for (int j = 0; j < 4; j++) {
-            unsigned __int128 t = (unsigned __int128)ai * load_8(b + j * 8)
+            lume_u128 t = (lume_u128)ai * load_8(b + j * 8)
                                 + x[i + j] + carry;
             x[i + j] = (uint64_t)t;
             carry = (uint64_t)(t >> 64);
@@ -457,7 +469,7 @@ static void sc_muladd(uint8_t *s, const uint8_t *a, const uint8_t *b, const uint
 
     uint64_t carry = 0;
     for (int i = 0; i < 8; i++) {
-        unsigned __int128 t = (unsigned __int128)x[i] + carry;
+        lume_u128 t = (lume_u128)x[i] + carry;
         if (i < 4) t += load_8(c + i * 8);
         x[i] = (uint64_t)t;
         carry = (uint64_t)(t >> 64);
