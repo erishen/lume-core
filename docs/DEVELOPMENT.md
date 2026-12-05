@@ -264,9 +264,33 @@ native 值，`N_TOOL` 求值前会把 map 里 native/函数值 rewrite 成其名
 
 ### 加一个内建函数
 
-1. `interp.c` 写 `static void native_xxx(...)`，再包一层 `b_xxx`（NativeFn）。
-2. 在 `bridge_seed_builtins` 的 `built[]` 里登记。
-3. `typecheck.c` 的 `BUILTINS[]` 已默认按 `any` 放行，无需改。
+按 `hex_decode`（2026-11-28）与 zlib 五个内建（2026-12-05）的实际改动面收口，
+**七处**，不是三处：
+
+1. 实现：`src/builtins.c` 或新片 `src/builtins_xxx.c` 写 `static void native_xxx(...)`，
+   再包一层 `b_xxx`（`NativeFn`）；跨文件共享的 `native_*` 声明进
+   `builtins_internal.h` 的对应分区，`b_*` 声明进 `builtins.h`。
+2. 注册：`interp.c` 的 `bridge_seed_builtins` → `built[]`。
+3. **名字表**：`typecheck.c` 的 `LUME_BUILTIN_NAMES[]`。不登记就违反「内建名不能声明、
+   不能遮蔽」的约定（`builtins.h` 顶部），且 opt-out 构建会掉回 `undefined variable`。
+4. **arity 表**：同文件 `LUME_BUILTIN_SIG[]` 的 `{min,max}`。`--check` 只看这两张表，
+   漏了第 3/4 步就是「运行得通、`--check` 拒」或反过来的分裂。
+   ⚠️ 本文件旧版把这里写成「`typecheck.c` 的 `BUILTINS[]` 已默认按 any 放行，无需改」——
+   **两处都不对**：`typecheck.c` 里没有 `BUILTINS[]` 这个名字，`BUILTINS[]` 属于下面第 5 步。
+5. **发射器表**（可选，决定内建能不能被编译）：`codegen_call.c:32` 与
+   `llvm_codegen_internal.h:216` 的 `static const Bi BUILTINS[]`。只走 3+4 而不进这里
+   = **解释器专属**，两个原生后端会以 `call to unknown function` 拒绝（`spawn` /
+   `http_stream_*` / `sse_*` / `inflate_*` 都是这一族，`docs/CAPABILITIES.md` 有清单）；
+   要进原生路就得同时补 `rt.c` 的运行时实现。
+6. 构建：新 `.c` 进 `Makefile` 的 `SRCS`。带新链接依赖的（`-lz`、`-lcrypt`）要做成
+   **开关 + 自带 stub**，别把名字摘掉——先例见 `LUME_HAS_HTTP` / `LUME_HAS_SPAWN` /
+   `LUME_ZLIB`（`Makefile:63-76` 与 `interp.c` 里对应的 `#if` 段）。新增构建目录必须
+   同步登记 `.gitignore`（`build-fuzz/` 漏登记那次是同一类疏忽）。
+7. 测试与文案：`tests/*.lume` + 一个 `make` 目标（形状照 `crypt-test`，需要多腿就照
+   `nul-test`）。⚠️ **目标名必须加进 `.PHONY`**（`Makefile:1195-1202`）——那里的注释写明
+   了后果：一个同名文件就能让整条测试静默跳过。zlib 这次就漏过一次，别再来第二次。
+   然后 `docs/CAPABILITIES.md` 加/改矩阵行、`CHANGELOG.md` 的 `[Unreleased]` 记一条
+   （照 gbdt/zlib 那条的写法：动了哪四张表、是否解释器专属、有哪些限制）。
 
 ### 加一种新语句/关键字
 
