@@ -243,6 +243,23 @@ func main(): int {
   let qc = try(() => { sql_tx_query(txq, "SELECT name FROM t"); return "ok"; });
   check("txq after close rejects", get(qc, "err", null) != null);
 
+  // ---- default 200-row cap + LIMIT/OFFSET paging (2026-12-07) ----
+  // 默认行为不变：sql_query 最多回 200 行。量化长窗口场景可以：
+  //   1) SQL 层 LIMIT/OFFSET 分页（过只读白名单，不碰 C 上限）；
+  //   2) 调用方设 LUME_SQLITE_ROW_CAP env 抬高上限（硬 clamp 10 万）。
+  let bigdb = "/tmp/lume-sqlite-big-" + str(now()) + ".lume-test.db";
+  write_file(bigdb, "");
+  sql_write(bigdb, "CREATE TABLE big (id integer primary key autoincrement, v integer)");
+  for (let n = 1; n <= 300; n = n + 1) {
+    sql_write(bigdb, "INSERT INTO big (v) VALUES (?)", [n]);
+  }
+  check("big table has 300 rows",
+    get(sql_query(bigdb, "SELECT count(*) AS c FROM big")[0], "c") == 300);
+  check("default cap is 200", len(sql_query(bigdb, "SELECT v FROM big ORDER BY v")) == 200);
+  // 分页兜底：OFFSET 取到第 2 页剩余 100 行，首行 = 201
+  let p2 = sql_query(bigdb, "SELECT v FROM big ORDER BY v LIMIT 200 OFFSET 200");
+  check("page2 via offset", len(p2) == 100 and get(p2[0], "v") == 201);
+
   return 0;
 }
 main();

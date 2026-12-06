@@ -11,7 +11,8 @@
  * not in SRCS at all.
  *
  * sql_query(sql[, params]) / sql_query(path, sql[, params]) 鈥?read-only
- * SELECT, returns a list of row maps (rows capped at 200).
+ * SELECT, returns a list of row maps (default 200-row cap; the caller may
+ * loosen it with the LUME_SQLITE_ROW_CAP env — see sql_row_cap below).
  * sql_write(sql[, params]) / sql_write(path, sql[, params]) 鈥?guarded write:
  * INSERT / UPDATE / DELETE (UPDATE/DELETE must carry WHERE) or CREATE TABLE;
  * DROP/ALTER/TRUNCATE/VACUUM/ATTACH/DETACH/REINDEX/PRAGMA/GRANT/REVOKE/COPY
@@ -36,7 +37,8 @@
 #include <strings.h>
 #include <sqlite3.h>
 
-#define SQL_ROW_CAP 200
+#define SQL_ROW_CAP_DEFAULT 200
+#define SQL_ROW_CAP_MAX 100000
 
 /* ---- argument binding (port of host lang/builtins_sql.c) ---- */
 
@@ -166,13 +168,13 @@ static void json_cell(sqlite3_stmt *st, int col, sbuf *out) {
     }
 }
 
-/* Append up to SQL_ROW_CAP rows as a JSON array of objects. */
-static void dump_rows(sqlite3_stmt *st, sbuf *out) {
+/* Append up to cap rows as a JSON array of objects. */
+static void dump_rows(sqlite3_stmt *st, sbuf *out, int cap) {
     int ncol = sqlite3_column_count(st);
     int first = 1;
     int seen = 0;
     int rc;
-    while (seen < SQL_ROW_CAP && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+    while (seen < cap && (rc = sqlite3_step(st)) == SQLITE_ROW) {
         sb_str(out, first ? "[" : ",");
         if (first) first = 0;
         sb_str(out, "{");
@@ -227,6 +229,21 @@ static const char *sql_db_path(const char *db) {
  * spurious "database is locked" errors. 5s covers retry storms on a single
  * file; set LUME_SQLITE_BUSY_TIMEOUT_MS to override (0 restores the stock
  * fail-fast behavior, clamped to [0, 60000]; unparseable falls back). */
+/* Row-fetch cap for sql_query / sql_tx_query. Defaults to SQL_ROW_CAP_DEFAULT
+ * (200, the historical behaviour); the caller may loosen it with the
+ * LUME_SQLITE_ROW_CAP env for long-window / expanded-pool quant scenarios. A
+ * value < 1 (or malformed) falls back to the default, and a value above
+ * SQL_ROW_CAP_MAX is clamped so a stray env can never blow up memory. */
+static int sql_row_cap(void) {
+    const char *e = getenv("LUME_SQLITE_ROW_CAP");
+    if (!e || !e[0]) return SQL_ROW_CAP_DEFAULT;
+    char *end = NULL;
+    long v = strtol(e, &end, 10);
+    if (!end || *end != '\0' || v < 1) return SQL_ROW_CAP_DEFAULT;
+    if (v > SQL_ROW_CAP_MAX) v = SQL_ROW_CAP_MAX;
+    return (int)v;
+}
+
 static int sql_busy_timeout_ms(void) {
     const char *e = getenv("LUME_SQLITE_BUSY_TIMEOUT_MS");
     if (!e || !e[0]) return 5000;
@@ -273,7 +290,7 @@ static int sql_query_json_impl(const char *db, const char *sql,
         sqlite3_close(sq);
         return 1;
     }
-    dump_rows(st, out);
+    dump_rows(st, out, sql_row_cap());
     sqlite3_finalize(st);
     sqlite3_close(sq);
     return 0;
@@ -558,7 +575,7 @@ void native_sql_tx_query(VM *vm, int argc, Value *args, Value *out) {
         return;
     }
     sbuf b = {0};
-    dump_rows(st, &b);
+    dump_rows(st, &b, sql_row_cap());
     sqlite3_finalize(st);
     free_sql_params(params, nparams);
     char jerr[256] = {0};
