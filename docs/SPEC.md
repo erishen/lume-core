@@ -973,6 +973,54 @@ print(str(try(() => 42)));                         // {"ok":42,"err":null}
 `try` 是**唯一**的运行期错误捕获机制（没有 `try` 表达式、没有 `catch` 子句）。
 ⚠️ 它捕获的是**内建抛出的运行时错误**；类型检查失败在更早的阶段，不受它影响。
 
+#### `try()` 与 result-shaped 返回值（P20-4）
+
+⚠️ `try(fn)` 只认 **VM error** 这一条错误通道，且**无条件**把成功返回值塞进 `.ok`：
+成功是 `{ ok: <fn 的返回值>, err: null }`，失败是 `{ ok: null, err: "消息" }`。
+它不识别返回值本身的长相——如果 `fn` 返回的是 `{ ok, status, body, err }` 这类
+**result-shaped map**（`http_*`、`sql_*`、自定义 `Result`），就会被再包一层。
+
+```lume
+let direct  = { ok: true, status: 200, body: "paid", err: "" };
+let wrapped = try(() => direct);
+// direct  -> {"ok":true,"status":200,"body":"paid","err":""}
+// wrapped -> {"ok":{"ok":true,"status":200,"body":"paid","err":""},"err":null}
+get(wrapped, "status", -1);                 // -1：外层根本没有 status
+get(get(wrapped, "ok", {}), "status", -1);  // 200：真实字段在里层
+```
+
+`http_*` 的失败是**数据**而不是 VM error：`ok:false`、`status:0`、`err` 非空
+（见 §6.10）。所以正常网络失败**不会**被 `try()` 捕获，反而会被它包一层；外层再读
+`status`/`body` 就拿到默认值，表现为「HTTP 0」这类误报。真实案例：PayPal OAuth
+沙箱实际可达，却被报成 `HTTP 0`。
+
+正确写法是直接用结果通道，不要包 `try()`：
+
+```lume
+let r = http_get(url);
+if (get(r, "ok", false)) {
+  print(str(get(r, "status", 0)) + " " + get(r, "body", ""));
+} else {
+  print(str(get(r, "err", "unknown error")));
+}
+```
+
+只有确实可能抛 VM error 的场景（例如 `--no-net` / `LUME_NO_NET=1` 的总闸、
+`--no-fs` 下的文件内建）才需要 `try()`；此时要把 `.ok` 再解一层，它才是 HTTP 结果：
+
+```lume
+let t = try(() => http_get(url));
+if (get(t, "err", null) != null) {
+  print(str(get(t, "err", "")));   // VM error（如网络总闸拒绝）
+} else {
+  let r = get(t, "ok", {});       // HTTP 结果 { ok, status, body, err }
+  if (get(r, "ok", false)) { /* ... */ }
+}
+```
+
+⚠️ 内建函数在类型检查器里的返回类型统一是 `any`（`typecheck.c:1007`），
+所以 `wrapped.status` 这种写法**能通过检查**，只是运行期读不到——这里没有静态保护。
+
 ### 6.4 文件系统
 
 | 内建 | 签名 | 返回 | 边界 |
@@ -1251,6 +1299,10 @@ let r = http_patch(url,  ... 同 post,带 body);
 
 返回统一是 `{ ok, status, body, err }`。要点：
 
+- ⚠️ **失败是数据，不是 VM error**：网络失败时 `ok:false`、`status:0`、`err` 非空，
+  函数正常返回。因此**不要用 `try()` 包 `http_*`**——会把结果再包一层 `.ok`，
+  外层读 `status`/`body` 拿到默认值，产生「HTTP 0」误报；详见 §6.3 的 P20-4 小节。
+  只有 `--no-net` / `LUME_NO_NET=1` 的总闸会抛 VM error，可被 `try()` 接住。
 - **SSRF 闸门默认开着**：回环、`localhost`、链路本地（`169.254.0.0/16` 云元数据）、
   私网、CGNAT（`100.64/10`）在**开 socket 之前**拒绝；userinfo 里藏目标（`http://ok@127.0.0.1/`）
   一样拒。域名**解析后逐个 IP 判**。

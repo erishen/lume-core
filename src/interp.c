@@ -52,6 +52,16 @@ void vm_set_error(VM *vm, const char *fmt, ...) {
     vm->error = true;
 }
 
+/* OOM is fatal by policy: there is no meaningful recovery once the allocator
+ * says no (the process cannot even build an error value), and every value
+ * constructor promises a non-null result on pain of a 86-call-site audit.
+ * Kept separate from vm_set_error so try() cannot swallow an allocation
+ * failure — a half-initialised VM is worse than a clean exit. */
+void vm_oom(const char *where) {
+    fprintf(stderr, "lume: out of memory (%s)\n", where ? where : "allocation");
+    exit(1);
+}
+
 void vm_push(VM *vm, Value v) {
     if (vm->stack_count >= AL_STACK_MAX) {
         vm_set_error(vm, "value stack overflow (max %d)", AL_STACK_MAX);

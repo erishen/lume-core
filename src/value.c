@@ -45,16 +45,27 @@ size_t obj_string_len(Obj *o) { return o->as.str.len; }
 Obj *gc_alloc(VM *vm, ObjType type, size_t extra) {
     /* A value-derived `extra` (e.g. a string length from an untrusted source)
      * must never let `sizeof(Obj) + extra` wrap a size_t and hand calloc a
-     * far-too-small buffer. Reject up front; the caller degrades to an error
-     * value instead of overflowing. `(size_t)-1` is the portable SIZE_MAX. */
-    if (extra > (size_t)-1 - sizeof(Obj)) {
-        vm_set_error(vm, "allocation too large");
-        return NULL;
-    }
+     * far-too-small buffer. Both this overflow and a plain calloc failure go
+     * through vm_oom(): OOM is fatal by policy, so there is no degraded value
+     * for a caller to mishandle. `(size_t)-1` is the portable SIZE_MAX. */
+    if (extra > (size_t)-1 - sizeof(Obj))
+        vm_oom("gc_alloc: size overflow");
     size_t total = sizeof(Obj) + extra;
-    vm->bytes_allocated += total;
-    if (vm->bytes_allocated > vm->gc_threshold) gc_collect(vm);
+    /* Same trigger as before, spelled without an addend that can wrap:
+     * `bytes_allocated + total > gc_threshold`. */
+    if (total > vm->gc_threshold ||
+        vm->bytes_allocated > vm->gc_threshold - total)
+        gc_collect(vm);
+    /* The calloc result used to be written to unconditionally, so an allocation
+     * failure was a store through NULL — and because `bytes_allocated += total`
+     * sat *above* it, the failure also left the counter inflated by bytes that
+     * were never taken. Note the counter is "allocated since the last
+     * collection" (gc_collect resets it to 0), so the collect above erases the
+     * old pre-increment anyway: adding after success is both accurate and
+     * keeps the trigger point identical. */
     Obj *obj = calloc(1, total);
+    if (!obj) vm_oom("gc_alloc");
+    vm->bytes_allocated += total;
     obj->type = type;
     obj->next = vm->objs;
     vm->objs = obj;
@@ -62,7 +73,12 @@ Obj *gc_alloc(VM *vm, ObjType type, size_t extra) {
 }
 
 char *gc_strdup(VM *vm, const char *s, size_t n) {
+    /* `n + 1` wrapping would hand malloc(0) and then memcpy n bytes into it —
+     * the same class of bug gc_alloc guards above, and reachable from any
+     * caller that passes a length rather than a C string. */
+    if (n + 1 < n) vm_oom("gc_strdup: length overflow");
     char *copy = malloc(n + 1);
+    if (!copy) vm_oom("gc_strdup");
     if (n) memcpy(copy, s, n);
     copy[n] = '\0';
     if (vm->bytes_allocated > vm->gc_threshold) gc_collect(vm);
@@ -293,14 +309,10 @@ void vm_free(VM *vm) {
 Value make_string(VM *vm, const char *s, size_t n) {
     /* `n + 1` must not wrap a size_t: a length of (size_t)-1 would otherwise
      * shrink the allocation to `sizeof(Obj)` and turn the memcpy below into an
-     * out-of-bounds write. Reject and return a safe null string instead. */
+     * out-of-bounds write. Fatal by policy, same as every other allocation. */
     size_t need = n + 1;
-    if (need < n) {
-        vm_set_error(vm, "string too long");
-        return val_null();
-    }
+    if (need < n) vm_oom("make_string: length overflow");
     Obj *obj = gc_alloc(vm, OBJ_STRING, need);
-    if (!obj) return val_null();
     obj->as.str.len = n;
     if (n) memcpy(obj_string(obj), s, n);
     obj_string(obj)[n] = '\0';
@@ -311,8 +323,18 @@ Value make_string_cstr(VM *vm, const char *s) {
     return make_string(vm, s, strlen(s));
 }
 
-Value make_map(VM *vm) { return val_obj(gc_alloc(vm, OBJ_MAP, sizeof(KVPair))); }
-Value make_list(VM *vm) { return val_obj(gc_alloc(vm, OBJ_LIST, sizeof(ObjList))); }
+/* Every constructor here is total on success: allocation failure exits via
+ * vm_oom(), so none of them can hand back a null Value. That is what makes the
+ * 86 `AS_OBJ(make_*())` call sites safe without individual null checks — and
+ * why `val_obj(NULL)` (a VAL_OBJ tag with a null pointer, which slips past both
+ * `v == null` and `IS_OBJ(v)`) can never reach a caller. See OOM policy in
+ * docs/DEVELOPMENT.md. */
+Value make_map(VM *vm) {
+    return val_obj(gc_alloc(vm, OBJ_MAP, sizeof(KVPair)));
+}
+Value make_list(VM *vm) {
+    return val_obj(gc_alloc(vm, OBJ_LIST, sizeof(ObjList)));
+}
 
 Value make_func(VM *vm, const char *name, char **params, int arity,
                 int required, void **defaults, void *body, Env *closure) {

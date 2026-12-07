@@ -887,6 +887,11 @@ void vm_push(VM *vm, Value v);
 Value vm_pop(VM *vm);
 Value vm_peek(VM *vm, int depth);
 void vm_set_error(VM *vm, const char *fmt, ...);
+/* Out-of-memory is fatal by policy (see docs/DEVELOPMENT.md): print a
+ * diagnostic and exit(1). Every value constructor in value.c relies on this
+ * contract — they never hand back a null Value, so callers may deref the
+ * result of make_map/make_list/make_func/... without a null check. */
+void vm_oom(const char *where);
 
 /* bridge.c — translate DSL constructs into libagenthttpd calls. */
 void bridge_init(VM *vm);                      /* bind the shim's VM pointer */

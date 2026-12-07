@@ -127,6 +127,10 @@ print(str(get(r, "status", 0)) + " " + get(r, "body", ""));
 - 超时与 body 上限都会体现在 `err` 里,`ok` 保持 `false`。
 - **总闸**:`--no-net` 或 `LUME_NO_NET=1`(非 `0/off/false`)时,任何
   HTTP 内建直接报错,一个包都不会发出去。
+- ⚠️ **别用 `try()` 包 `http_*`**:网络失败是**数据**(`ok:false`、`status:0`、
+  `err` 非空),不是 VM error;`try()` 会把结果再包一层 `.ok`,外层读 `status`/`body`
+  就拿到默认值(曾误报「HTTP 0」)。直接用 `r.ok` / `r.err` 判断即可;只有总闸
+  (`--no-net`)才抛可被 `try()` 接住的 VM error。详见 `SPEC.md` §6.3 / §6.10。
 
 #### HTTP 谓词
 
