@@ -615,6 +615,10 @@ if [ -n "${sql_ran[0]:-}" ]; then
     # Dedicated port for this leg. It must NOT collide with the host
     # agent-httpd (which binds 18091 in dev) or the poll below would hit
     # that process and report a misleading 404 instead of a real result.
+    # NOTE: this value is only half the pairing — the fixture hardcodes its own
+    # `port = 18097` (tests/native-sql-tx-serve.lume:18), and this variable does
+    # NOT reach it, so moving the port means editing both. Collisions are now
+    # detected and skipped below rather than reported as a code defect.
     TX_SERVE_PORT=18097
     # MSYS2 bash refuses to exec an extension-less binary (same rule as the
     # Makefile's Windows TARGET), so a Windows HAVE_SQLITE build needs the
@@ -633,7 +637,13 @@ if [ -n "${sql_ran[0]:-}" ]; then
         # can race a tight sleep on a loaded CI runner.
         ok=0
         for _ in 1 2 3 4 5 6; do
-            if curl -s --noproxy '*' -o /dev/null "http://127.0.0.1:$TX_SERVE_PORT/open" 2>/dev/null; then
+            # Readiness is "our route answered 200", not "curl connected": a
+            # foreign listener on this port answers 404 for /open and curl
+            # still exits 0, which used to mark the leg ready so r1/r2 were
+            # then compared against 200 and reported as a code failure.
+            code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' \
+                   "http://127.0.0.1:$TX_SERVE_PORT/open" 2>/dev/null || echo 000)
+            if [ "$code" = "200" ]; then
                 ok=1
                 break
             fi
@@ -643,7 +653,19 @@ if [ -n "${sql_ran[0]:-}" ]; then
         # always EADDRINUSE because another lume serve process holds the
         # port), skip rather than fail with a confusing 404 from that other
         # process. Keeps the leg green on shared/dev machines.
-        if ! kill -0 "$TX_PID" 2>/dev/null; then
+        #
+        # `kill -0` on its own does NOT detect this: TX_PID is this shell's own
+        # background child, and a child that already exited stays a zombie in
+        # the job table until it is reaped, so kill -0 keeps succeeding and the
+        # guard let an EADDRINUSE death fall through to a false
+        # "tx handle reclaim (r1=404 r2=404)" FAIL. Observed on a dev machine
+        # where OrbStack forwards a containerised agent-httpd onto 18097.
+        # Both server runtimes print "cannot listen on ..." immediately before
+        # exit(1) (src/bridge_native.c:734, src/bridge_serve.c:1279), so the
+        # log is the authoritative signal; a genuine route regression still
+        # fails, because that line is only printed on a bind failure.
+        if ! kill -0 "$TX_PID" 2>/dev/null || \
+           grep -q "cannot listen" "$WORK/tx-serve.log" 2>/dev/null; then
             echo "warn sql serve: listener exited early — port $TX_SERVE_PORT likely held by another process"
             echo "----- tx-serve.log -----"; head -20 "$WORK/tx-serve.log"
             echo "ok   sql serve: skipped (listener failed to bind port $TX_SERVE_PORT — not a code defect)"

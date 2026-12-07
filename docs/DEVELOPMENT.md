@@ -53,7 +53,7 @@ lume-core/
 │   ├── native-fact.lume         # 原生编译冒烟（递归）
 │   └── native-bench.lume        # 文本路 vs libLLVM 路跑分
 ├── tests/
-│   ├── smoke.c              # 解释器 + 类型检查单测（207 项：输出逐字节比对 / 类型拒绝 / 运行时错误 / 多文件模块）
+│   ├── smoke.c              # 解释器 + 类型检查单测（213 项：输出逐字节比对 / 类型拒绝 / 运行时错误 / 多文件模块 / 原生 JSON 转义宽度）
 │   ├── test-crypt.lume      # crypt 内建样例（ crypt-test 用）
 │   ├── native_backends.sh   # interp / text / llvm 三腿互比
 │   ├── native-consistency.lume + .expected
@@ -257,6 +257,15 @@ native 值，`N_TOOL` 求值前会把 map 里 native/函数值 rewrite 成其名
    一个「看起来已经服务过」的静默返回比明确的失败更糟。
 8. **AST/Type 生命周期 = 进程**：一次性解析，永不 free；可直接借用 AST 里的
    `Type** param_types` 数组（typecheck.c 就是这么做的）。
+9. **OOM 是致命的，不是错误值**：`gc_alloc` / `gc_strdup` / `make_string`
+   及所有 `make_*` 构造器遇到分配失败或尺寸溢出时统一调 `vm_oom()`
+   （`interp.c`，打印诊断 + `exit(1)`），**不返回 null**。
+   `try()` 接不住 OOM——半初始化的 VM 比干净退出更糟。
+   因此 `src/` 里 86 处 `AS_OBJ(make_map(...))` / `AS_OBJ(make_list(...))`
+   形式的调用点不需要判空：构造器在返回时一定给了有效对象。
+   ⚠️ 新增分配路径时别引入「失败返回 `val_null()`」的降级分支——
+   `val_obj(NULL)` 带 VAL_OBJ 标签，`IS_OBJ(v)` 为真、`v == null` 为假，
+   第一个解引用就崩，而且能骗过调用方的判空。
 
 ---
 

@@ -1952,8 +1952,13 @@ int codegen_infer_signatures_multi(Node **mods, const char ***alias_list,
                  * the entry's. */
                 for (int k = 0; k < na; k++) {
                     const char *ns = alias_list[m][k];
-                    char *q = xmalloc(strlen(ns) + strlen(fname) + 2);
-                    sprintf(q, "%s.%s", ns, fname);
+                    /* strlen(ns) + strlen(fname) + 2 is exact: the joined name
+                     * is ns + '.' + fname, plus the NUL. snprintf is used only
+                     * to drop the sprintf this TU had — the size is not a
+                     * guess, so nothing can be truncated here. */
+                    size_t nq = strlen(ns) + strlen(fname) + 2;
+                    char *q = xmalloc(nq);
+                    snprintf(q, nq, "%s.%s", ns, fname);
                     sig_push(&shared, q, n->as.func.ret,
                              n->as.func.param_types, n->as.func.arity);
                     Sig *ss = &shared.v[shared.n - 1];

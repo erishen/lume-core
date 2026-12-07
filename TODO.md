@@ -2,7 +2,7 @@
 
 > **现状快照（2026-11-24 实测）**：HEAD `828d908` = tag **`v0.14.1`**，与 `origin/main` 同步、ahead 0、工作区干净；核心发版 v0.14.1 完成（ci `45033206420` / Release `45033206354` 均 success，CI 日志实证 AI gate 脚本断言通过）。下方 P1–P19 绝大多数已关闭（多为已落地条目的推理记录），**真正未勾选的 open 项只有 P14 的 spawn 集成（外部 resolve-lume sidecar 迁移）与 P19 的两项 deferred（AEAD 兼容测试 / retention scheduler）**。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。最新 CI：core `45033206420` 全绿。
 >
-> **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口，全部 open：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。
+> **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。**2026-12-07 更新**：P20-1 已随 v0.15.1 落地（core + 宿主树 `lang/`）；P20-4 以文档结案（SPEC §6.3/§6.10 + LUME.md），try() 隐式透传研究后否决（理由见文末）；仍 open 的是 P20-2 / P20-3 / P20-5。
 
 Priorities reflect the 2026-10-15 project review, after the v0.7.0 CI
 closure (asan zero-leak on Linux, Windows CI green without libgnurx).
@@ -2704,7 +2704,7 @@ arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
   with no output; the service never starts and `--check` gives no signal.
   Proposal: `--check` **warning** (not error — library-style files import
   fine) when entrypoints are defined but top-level `run()` is absent.
-- [ ] **P20-4 `try()` × `http_*` error-channel semantics.** Evidence (oscar
+- [x] **P20-4 `try()` × `http_*` error-channel semantics.** Evidence (oscar
   README gotcha #2): network failures land in the result map's `err` field
   (`status=0`); wrapping the call in `try()` moves the response into `.ok`
   and outer code then reads default `status`/`body` — once misreported
@@ -2712,6 +2712,24 @@ arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
   Proposal: at minimum a SPEC section documenting the interaction; evaluate
   whether `try()` should pass result-shaped maps through unchanged
   (research item; docs-only is an acceptable close).
+
+  **2026-12-07 docs-only close.** `docs/SPEC.md` §6.3 新增「`try()` 与
+  result-shaped 返回值（P20-4）」小节，给出双包装复现、正确写法与静态类型边界；
+  §6.10 加失败通道交叉引用；`docs/LUME.md` HTTP 要点同步。实测（解释器 + IR 文本
+  后端一致）：`try(() => {ok:true,status:200,...})` →
+  `{"ok":{"ok":true,"status":200,...},"err":null}`，外层 `get(w,"status",-1)`
+  得 `-1`；`--no-net` 下 `try(() => http_get(...))` 才接住 VM error
+  （`{"ok":null,"err":"http_get(): network access is disabled ..."}`）。
+
+  **透传研究结论：不做隐式透传。** ① `try()` 的合约是「VM error → `{ok,err}`」，
+  按返回值形状分支会让同一函数成功时有时包、有时不包；内建函数返回类型在
+  `typecheck.c:1007` 统一为 `any`，调用方拿不到静态信号。② "result-shaped" 没有
+  可靠边界：`http_*` 是 `{ok,status,body,err}`，`try()` 自身与语言 `Result` 是
+  `{ok,err}`，按键存在性判定会卷入用户 Result / 普通 map，且 `try(try(f))`
+  语义难定义。③ 落地要同时改解释器 `native_try`（`builtins.c:394`）与两条后端
+  内联发射（`codegen_call.c:2429`、`llvm_cg_call.inc:2211`），再同步宿主树
+  `lang/`，收益只是省一次 `get(t,"ok",{})`。若日后仍要便利，走显式
+  `try_result(fn)` / 解包 helper，或加 `--check` lint 警告，不改 `try()` 语义。
 - [ ] **P20-5 progressive map construction.** Evidence: `m.newfield = x`
   after a map literal errors `type has no field`; every initializer must
   carry all fields. `put()` exists as the escape hatch (oscar uses it), but

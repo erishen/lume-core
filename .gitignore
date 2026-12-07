@@ -46,6 +46,12 @@ __pycache__/
 # 免得 `git add -A` 再把它们捞回来。scripts/check-tree-privacy.sh 是第二道闸。
 /backups/
 
+# 本地探针 / 一次性验证产物 (scratch/): 探针二进制带 -g ⇒ DWARF 里记着编译机
+# 绝对路径与私有工作区名。2026-12-07 的 txserve_probe/tx-serve 就让
+# `make privacycheck` 在本地变红 (CI 是干净 checkout, 看不到未跟踪文件)。
+# 注意 scratch/fmt_cents_proto.c 已跟踪, gitignore 不影响已跟踪文件, 照常入库。
+/scratch/
+
 # 本仓根目录下的 agent 项目记忆目录（跨会话 continuity 笔记，非源码）。
 # 当前未跟踪；挡住它以免将来 `git add -A` 把它扫进这个 PUBLIC 仓。
 # 只挡提交、不删目录（符合勿删 .workbuddy 的纪律）。

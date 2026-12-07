@@ -1555,6 +1555,94 @@ int main(void) {
            "let x: string = null;\nx = 5;\n",
            "assignment type mismatch for 'x'");
 
+    /* --- native JSON writer: escape width vs. buffer reservation -----------
+     *
+     * lume_srv_json_* is what the COMPILED backends emit for struct/map ->
+     * JSON (codegen_call.c:864, llvm_cg_stmt.inc:867), i.e. the response path
+     * of any native handler that stringifies a field holding user text.
+     * json_esc used to reserve strlen(s)+2 while writing up to 6*strlen(s)+2,
+     * so the reservation was under the escape width, not the input width: 24
+     * double quotes overflowed at the escape store and 24 control bytes at the
+     * \u store, both confirmed under ASan 2026-12-05. These cases pin (a) the
+     * byte-exact escaping and (b) that a heavy-escape value survives — the
+     * overflow only *prints* a failure where the heap is already corrupted, so
+     * it needs this TU (bridge_native.o is in CORE_OBJS, so `make asan` runs it
+     * instrumented) to be visible at all. The expected strings are written out
+     * by hand / built independently of json_esc so the test cannot follow an
+     * implementation change. */
+    {
+        extern void lume_srv_json_begin(char **, size_t *);
+        extern void lume_srv_json_key(char **, size_t *, const char *);
+        extern void lume_srv_json_str(char **, size_t *, const char *);
+        extern void lume_srv_json_int(char **, size_t *, long long);
+        extern void lume_srv_json_end(char **, size_t *);
+
+        struct { const char *name; const char *val; const char *want; } jesc[] = {
+            { "json_esc: plain value", "abc",
+              "{\"field\":\"abc\",\"n\":42}" },
+            { "json_esc: quote and backslash", "a\"b\\c",
+              "{\"field\":\"a\\\"b\\\\c\",\"n\":42}" },
+            { "json_esc: newline", "a\nb",
+              "{\"field\":\"a\\nb\",\"n\":42}" },
+            { "json_esc: carriage return and tab", "a\r\tb",
+              "{\"field\":\"a\\r\\tb\",\"n\":42}" },
+            { "json_esc: control byte", "a\x01" "b",
+              "{\"field\":\"a\\u0001b\",\"n\":42}" },
+        };
+        for (size_t i = 0; i < sizeof jesc / sizeof jesc[0]; i++) {
+            tests_run++;
+            char *out = NULL;
+            size_t len = 0;
+            lume_srv_json_begin(&out, &len);
+            lume_srv_json_key(&out, &len, "field");
+            lume_srv_json_str(&out, &len, jesc[i].val);
+            lume_srv_json_key(&out, &len, "n");
+            lume_srv_json_int(&out, &len, 42);
+            lume_srv_json_end(&out, &len);
+            if (!out || strcmp(out, jesc[i].want) != 0) {
+                fprintf(stderr, "FAIL %-32s output\n  got: %s\n want: %s\n",
+                        jesc[i].name, out ? out : "(null)", jesc[i].want);
+                tests_failed++;
+            } else {
+                printf("ok   %s\n", jesc[i].name);
+            }
+            free(out);
+        }
+
+        /* The width witness: 24 quotes + 24 control bytes = 48 escapes out of
+         * a 48-byte input (336 bytes written, 211-char result). `want` is
+         * assembled here rather than by calling the escaper. */
+        tests_run++;
+        {
+            char in[64], want[512];
+            for (int i = 0; i < 24; i++) { in[i] = '"'; in[24 + i] = (char)0x01; }
+            in[48] = '\0';
+            size_t w = 0;
+            memcpy(want + w, "{\"field\":\"", 10); w += 10;
+            for (int i = 0; i < 24; i++) { want[w++] = '\\'; want[w++] = '"'; }
+            for (int i = 0; i < 24; i++) { memcpy(want + w, "\\u0001", 6); w += 6; }
+            memcpy(want + w, "\",\"n\":42}", 9); w += 9;
+            want[w] = '\0';
+
+            char *out = NULL;
+            size_t len = 0;
+            lume_srv_json_begin(&out, &len);
+            lume_srv_json_key(&out, &len, "field");
+            lume_srv_json_str(&out, &len, in);
+            lume_srv_json_key(&out, &len, "n");
+            lume_srv_json_int(&out, &len, 42);
+            lume_srv_json_end(&out, &len);
+            if (!out || strcmp(out, want) != 0) {
+                fprintf(stderr, "FAIL %-32s output\n  got:  %s\n  want: %s\n",
+                        "json_esc: escape-heavy value", out ? out : "(null)", want);
+                tests_failed++;
+            } else {
+                printf("ok   %s\n", "json_esc: escape-heavy value");
+            }
+            free(out);
+        }
+    }
+
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }

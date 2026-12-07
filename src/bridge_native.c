@@ -398,29 +398,68 @@ const char *lume_srv_qp(const char *query, const char *key, const char *def)
 
 /* ---------------- JSON accumulation into *out ---------------- */
 
-static void json_buf_grow(char **out, size_t *len, size_t *cap, size_t need)
+/* Guarantee *out has room for `need` more bytes plus a NUL, i.e. that
+ * *cap - *len - 1 >= need. Returns 1 when guaranteed and 0 when it is not.
+ *
+ * The return value is load-bearing: every writer here appends at *out + *len,
+ * so writing after a *failed* grow is a heap overflow rather than a mere
+ * truncation. The old `if (!np) return;` kept a comment claiming that was
+ * "leak-safe enough for a demo server" — realloc failure does indeed leave the
+ * original block intact (nothing leaks), but the caller then appended into a
+ * buffer that was never enlarged. Degrading the response instead of corrupting
+ * the heap matches how the rest of this file treats a failed allocation
+ * (see lume_srv_json_begin's `if (*out)`). */
+static int json_buf_grow(char **out, size_t *len, size_t *cap, size_t need)
 {
-    if (*cap && *cap - *len - 1 >= need) return;
+    if (*cap && *cap - *len - 1 >= need) return 1;
+    /* `*len + 1 + need` must not wrap a size_t, or `want` comes out tiny and
+     * the realloc hands back a buffer smaller than the copy that follows. */
+    if (need > (size_t)-1 - *len - 1) return 0;
+    size_t want = *len + 1 + need;
     size_t nc = *cap ? *cap : 64;
-    while (nc - *len - 1 < need) nc *= 2;
+    while (nc < want) {
+        if (nc > (size_t)-1 / 2) { nc = want; break; }  /* stop doubling at the ceiling */
+        nc *= 2;
+    }
     char *np = (char *)realloc(*out, nc);
-    if (!np) return;                    /* leak-safe enough for a demo server */
+    if (!np) return 0;
     *out = np;
     *cap = nc;
+    return 1;
 }
 
 static void json_raw(char **out, size_t *len, size_t *cap,
                      const char *s, size_t n)
 {
-    json_buf_grow(out, len, cap, n);
+    if (!json_buf_grow(out, len, cap, n)) return;
     memcpy(*out + *len, s, n);
     *len += n;
     (*out)[*len] = '\0';
 }
 
+/* Append `s` as a JSON string literal.
+ *
+ * The reservation must cover the WORST case, not the input length: a control
+ * character costs six bytes (`\u00xx`) and every other escape costs two, so
+ * `strlen(s) + 2` — what this used to ask for — is short by one byte for a
+ * single escaped character and by five for each control character. Measured
+ * with this TU linked into an ASan harness (2026-12-05): a 20-character value
+ * of plain `"` gave "heap-buffer-overflow ... WRITE of size 1" at the closing
+ * `*p++ = '"'` of the escape pair, and 20 control bytes gave "WRITE of size 7"
+ * at the `\u` store. Both are ordinary JSON payloads, i.e. this was reachable
+ * from any native (compiled) handler that stringifies a struct or map field
+ * holding user text — the codegen path is @lume_srv_json_str (codegen_call.c:864,
+ * llvm_cg_stmt.inc:867). json_esc in bridge_mcp.c, which the MCP and LSP
+ * bridges share, never had this bug because it grows per character; this copy
+ * grows once, so it has to ask for the ceiling. */
 static void json_esc(char **out, size_t *len, size_t *cap, const char *s)
 {
-    json_buf_grow(out, len, cap, strlen(s) + 2);
+    size_t n = strlen(s);
+    /* n*6 + 2 must not wrap; an absurd length drops the field outright. */
+    if (n > ((size_t)-1 - 2) / 6) return;
+    /* +1 for the NUL that json_buf_grow reserves alongside `need` is already
+     * accounted for there, so 6n + 2 covers quotes plus worst-case escapes. */
+    if (!json_buf_grow(out, len, cap, n * 6 + 2)) return;
     char *p = *out + *len;
     *p++ = '"';
     for (const char *q = s; *q; q++) {
@@ -433,7 +472,14 @@ static void json_esc(char **out, size_t *len, size_t *cap, const char *s)
         case '\t': *p++ = '\\'; *p++ = 't';  break;
         default:
             if (c < 0x20) {
-                p += sprintf((char *)p, "\\u%04x", c);
+                /* Bounded, and it removes the last sprintf in this file —
+                 * Apple's SDK marks sprintf deprecated, and the warning was
+                 * hiding the overflow above. Same shape as bridge_mcp.c:39,
+                 * so the two copies now agree byte for byte. */
+                char esc[7];
+                snprintf(esc, sizeof esc, "\\u%04x", c);
+                memcpy(p, esc, 6);
+                p += 6;
             } else {
                 *p++ = (char)c;
             }
