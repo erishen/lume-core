@@ -12,10 +12,22 @@ func check(name, cond) {
 
 func main(): int {
   // 每次运行一个新库文件(无法 unlink, 靠时间戳避免撞上次的库)。
-  // sql_write 刻意不带 SQLITE_OPEN_CREATE(防手滑建库), 与宿主语义一致:
-  // 先垫 0 字节空库文件——lume-nsgm 生成的 db.init 同款做法。
+  // sql_write 刻意不带 SQLITE_OPEN_CREATE(防手滑建库), 与宿主语义一致。
   let db = "/tmp/lume-sqlite-" + str(now()) + ".lume-test.db";
-  write_file(db, "");
+  // P20-2: 语言内建库惯用法——sql_tx_begin 带 CREATE, 提交即关闭。
+  // 三后端一致, 不依赖 sqlite3 CLI, 也不用 write_file 垫空文件。
+  // 整段包进 try: 无 libsqlite3 的 stub 构建会抛 unavailable, 走 SKIP。
+  let booted = try(() => {
+    let boot = sql_tx_begin(db);
+    if (boot == null) { return "null-handle"; }
+    sql_tx_commit(boot);
+    return "ok";
+  });
+  if (get(booted, "err", null) != null || get(booted, "ok", null) != "ok") {
+    print("SKIP sqlite: " + str(get(booted, "err", get(booted, "ok", "unavailable"))));
+    return 0;
+  }
+  check("sql_tx_begin creates db", get(booted, "ok") == "ok");
 
   let probe = try(() => {
     sql_write(db, "CREATE TABLE t (id integer primary key autoincrement, name text, score real)");

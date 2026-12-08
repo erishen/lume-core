@@ -468,6 +468,42 @@ static void vm_teardown(VM *vm) {
 }
 #endif
 
+/* P20-3: --check lint for "defines service entrypoints but never calls run()".
+ * Check mode stops after load+typecheck (loader_run returns before exec), so
+ * vm.run_called / route_count are still zero — this has to be a static scan of
+ * the entry module's top level. Only the top level and only the entry module:
+ * imported library files legitimately declare routes/tools without a run(),
+ * and a run() buried in a helper function is not a top-level entrypoint. */
+static void check_missing_run(VM *vm) {
+    Module *entry = (vm->modules && vm->module_count) ? vm->modules[0] : NULL;
+    if (!entry || !entry->prog) return;
+
+    bool has_entry = false;   /* route/server/tool/verbs declaration */
+    bool has_run = false;     /* top-level run() call */
+    Node **stmts = entry->prog->as.program.stmts;
+    int n = entry->prog->as.program.count;
+    for (int i = 0; i < n; i++) {
+        Node *s = stmts[i];
+        if (!s) continue;
+        if (s->type == N_ROUTE || s->type == N_SERVER ||
+            s->type == N_TOOL  || s->type == N_VERBS) {
+            has_entry = true;
+            continue;
+        }
+        if (s->type != N_EXPR_STMT) continue;
+        Node *e = s->as.expr_stmt.expr;
+        if (e && e->type == N_CALL && e->as.call.callee &&
+            e->as.call.callee->type == N_VAR) {
+            const char *nm = e->as.call.callee->as.var.name;
+            if (nm && strcmp(nm, "run") == 0) { has_run = true; break; }
+        }
+    }
+    if (has_entry && !has_run)
+        fprintf(stderr,
+                "lume: warning: script declares route/server/tool but never "
+                "calls run() at top level; the service will not start\n");
+}
+
 int main(int argc, char **argv) {
     bool do_check = false;
     bool do_dump = false;
@@ -705,6 +741,7 @@ int main(int argc, char **argv) {
     }
 
     if (do_check) {
+        check_missing_run(&vm);
         printf("parse OK (%s)\n", script);
         vm_teardown(&vm);
         return 0;
