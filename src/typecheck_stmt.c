@@ -522,6 +522,15 @@ void ck_stmt(Checker *c, Node *n) {
             for (int i = 0; i < ot->count; i++)
                 if (strcmp(n->as.assign_mem.name, ot->names[i]) == 0) { idx = i; break; }
             if (idx < 0) {
+                /* P20-5: anonymous struct = runtime map; grow its shape so
+                 * progressive construction type-checks. Named structs keep
+                 * the strict field rule. */
+                if (!ot->name) {
+                    Type *vt = ck_expr(c, n->as.assign_mem.value, NULL);
+                    type_add_member(ot, n->as.assign_mem.name,
+                                    vt ? vt : any_type());
+                    return;
+                }
                 ck_fail(c, n->line, "type has no field '%s'",
                         n->as.assign_mem.name);
                 return;

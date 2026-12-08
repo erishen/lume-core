@@ -165,6 +165,17 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
             for (int i = 0; i < ot->count; i++)
                 if (strcmp(n->as.assign_mem.name, ot->names[i]) == 0) { idx = i; break; }
             if (idx < 0) {
+                /* P20-5: an anonymous struct is a runtime map, so a new
+                 * member may be added step by step. Grow the map's shape
+                 * in place: the same Type object is bound in scope, so
+                 * later `m.newfield` reads see the field too. A *named*
+                 * struct keeps the strict typo-catching rule below. */
+                if (!ot->name) {
+                    Type *vt = ck_expr(c, n->as.assign_mem.value, NULL);
+                    type_add_member(ot, n->as.assign_mem.name,
+                                    vt ? vt : any_type());
+                    return any_type();
+                }
                 ck_fail(c, n->line, "type has no field '%s'",
                         n->as.assign_mem.name);
                 return any_type();

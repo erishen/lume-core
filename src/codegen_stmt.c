@@ -75,9 +75,29 @@ Val cg_assign_mem(CG *g, Node *n)
      * type. Reading n->as.member.type here reads the value node through a
      * Type * and hands garbage to strcmp. */
     Val obj = cg_expr(g, n->as.assign_mem.obj);
-    struct_addr(g, &obj);
     Type *st = obj.ty;
-    if (!st || st->kind != TY_STRUCT || !st->name)
+    /* An anonymous struct is a runtime map (i8*), not an aggregate: no
+     * struct_addr / gep. P20-5 lets a new member be added step by step;
+     * lower `m.new = v` onto the same lume_map_put_* a put() call uses. */
+    if (st && st->kind == TY_STRUCT && !st->name) {
+        Val val = cg_expr(g, n->as.assign_mem.value);
+        const char *fn = map_put_fn(val.ty);
+        if (!obj.v || !val.v || !fn)
+            ERRV(g, "line %zu: cannot assign map member '%s'",
+                 n->line, n->as.assign_mem.name);
+        if (val.ty->kind == TY_BOOL)
+            val = coerce(g, type_prim(TY_INT), val, n->line);
+        char *key = cg_string_val(g, n->as.assign_mem.name,
+                                  strlen(n->as.assign_mem.name));
+        Val r = rt_call(g, type_prim(TY_INT), fn, "i8* %s, i8* %s, %s %s",
+                        obj.v, key, rt_arg_type(val.ty), val.v);
+        free(key); free(val.v);
+        if (!r.v) { free(obj.v); ERRV(g, "line %zu: map member assign failed", n->line); }
+        free(r.v);
+        return obj;
+    }
+    struct_addr(g, &obj);
+    if (!st || st->kind != TY_STRUCT)
         ERRV(g, "line %zu: field '%s' on a non-struct value",
              n->line, n->as.assign_mem.name);
 

@@ -422,7 +422,7 @@ endif
 # P14 emitter gate is part of the fast leg on every lane (ci.yml / release.yml
 # / windows.yml all run `make check`). It is command-only and needs no binary
 # beyond `all`, so it cannot be skipped by a stale target file.
-check: all ir-check $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate $(UNAVAILABLE_GATE)
+check: all ir-check $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1326,6 +1326,13 @@ sse-native-gate: all
 # tests/unavailable-builtins-gate.sh.
 unavailable-builtins-gate: all
 	@sh tests/unavailable-builtins-gate.sh
+
+# P20-3: --check must warn when the script declares a service entrypoint
+# (route/server/tool/verbs) but has no top-level run() call. Warning only —
+# rc stays 0, so library files that merely declare routes are not broken.
+# See TODO.md P20-3 and tests/check-run-gate.sh.
+check-run-gate: all
+	@sh tests/check-run-gate.sh
 
 # 2026-11-09 SIGPIPE regression: a client that hung up before the response
 # used to kill serve() (send_resp_full writes header and body separately, so

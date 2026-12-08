@@ -3714,9 +3714,28 @@ static Val cg_assign_mem(CG *g, Node *n)
      * Reading n->as.member.type here would read the value node through a
      * Type * and compare garbage against the struct names. */
     Val obj = cg_expr(g, n->as.assign_mem.obj);
-    struct_addr(g, &obj);
     Type *st = obj.ty;
-    if (!st || st->kind != TY_STRUCT || !st->name)
+    /* P20-5: anonymous struct = runtime map (i8*), no struct_addr / gep.
+     * Lower a new-member assignment onto the same lume_map_put_* a put()
+     * call uses, so interpreter / IR-text / LLVM all agree. */
+    if (st && st->kind == TY_STRUCT && !st->name) {
+        Val val = cg_expr(g, n->as.assign_mem.value);
+        const char *fn = map_put_fn(val.ty);
+        if (!obj.v || !val.v || !fn)
+            ERRV(g, "line %zu: cannot assign map member '%s'",
+                 n->line, n->as.assign_mem.name);
+        if (val.ty->kind == TY_BOOL)
+            val = coerce(g, type_prim(TY_INT), val, n->line);
+        LLVMValueRef key = cg_string_val(g, n->as.assign_mem.name,
+                                         (int)strlen(n->as.assign_mem.name));
+        LLVMTypeRef ats[3] = { g->i8ptr, g->i8ptr, ty_of(g, val.ty) };
+        LLVMValueRef vs[3] = { obj.v, key, val.v };
+        Val r = rt_call(g, type_prim(TY_INT), fn, 3, ats, vs);
+        if (!r.v) ERRV(g, "line %zu: map member assign failed", n->line);
+        return obj;
+    }
+    struct_addr(g, &obj);
+    if (!st || st->kind != TY_STRUCT)
         ERRV(g, "line %zu: field '%s' on a non-struct value",
              n->line, n->as.assign_mem.name);
     int idx = struct_field_idx(g, st->name, n->as.assign_mem.name);
