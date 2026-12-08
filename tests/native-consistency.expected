@@ -619,3 +619,8 @@ true
 0
 0.000007
 {"ok":null,"err":"fmt_cents(): decimals must be 0..6"}
+1
+2
+three
+{"a":1,"b":2,"c":"three"}
+17

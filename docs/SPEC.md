@@ -288,6 +288,26 @@ print(str(keys(p)));                 // ["x","y"]
   struct 上「挂函数」就把函数字段放进 map，用 `get(o, "f")()` 调（见 §6.1）。
 - 字段名可以和内建名同名（`{ len: int }` 合法），此时 `.len` 读字段而不是键数（见 §3.5）。
 
+**匿名 map 可渐进构造（P20-5，2026-12-07）。** 未标注类型的 map 字面量是匿名
+struct，运行时就是开放的 map：新字段可以用 `m.newfield = value` 逐步加入，
+类型检查会把新字段追加到该 map 的静态形状，后续 `m.newfield` 可读。三个后端
+（解释器、IR 文本、LLVM C API）都把新成员赋值降级到与 `put()` 相同的
+`lume_map_put_*` 路径：
+
+```lume
+let unit = { sku: "A-1" };
+unit.amount = 199;        // 形状增长：{ sku: string, amount: int }
+unit.currency = "CNY";
+print(unit.amount);       // 199
+```
+
+边界：**具名 struct 仍是封闭的字段表**——`p.typo = 1` 继续报
+`type has no field 'typo'`，拼写检查不因此放松；已有字段的类型仍需匹配。
+置入新字段等于动态建 map，需要固定 schema 时用 `type P = { ... }` 标注。
+形状增长是**全局**的：在 `if`/`while` 分支内给外层 map 新增字段，分支退出后
+该字段同样可读可查（类型检查在共享的类型对象上原地追加，与解释器的运行时
+行为一致，三后端语义相同）。分支内 `let` 的 map 仍受普通作用域约束。
+
 ### 3.7 enum 声明与 match 表达式（借鉴 Lean inductive 的日常面）
 
 ```lume
@@ -1316,6 +1336,24 @@ let r = http_patch(url,  ... 同 post,带 body);
   `LUME_NO_PROXY` 优先级最高，且无论是否设了 `LUME_HTTP_PROXY` 都生效——内网地址必须能绕过代理直连。
 - ⚠️ **本树无 Winsock**：`LUME_HAS_HTTP=0`，这些内建在 Windows 构建里**存在但调用即报错**
   （见 §6.10 与 §8 的 host/core 差异）。
+
+#### SQLite 建库（P20-2，2026-12-07）
+
+`sql_query` / `sql_write` 刻意**不带** `SQLITE_OPEN_CREATE`：路径写错时宁可报错，
+也不要静默生成一个空库。所以对一个尚不存在的文件直接 `sql_write` 会失败。
+语言内的建库惯用法是先用事务入口打开一次（它带 `CREATE`），随即提交：
+
+```lume
+let db = ".data/app.db";
+let boot = sql_tx_begin(db);   // READWRITE|CREATE，文件不存在即创建
+sql_tx_commit(boot);           // 立刻关闭，不留锁
+sql_write(db, "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)");
+```
+
+这条路径三后端一致、不依赖 sqlite3 CLI、也不需要预先 `write_file(db, "")` 垫空文件。
+空路径仍会报 `no database`，`--no-fs` 下同样被拒——keep the fail-loud default。
+`sql_tx_begin` 拿到的是事务句柄：GC 回收未提交句柄会自动 ROLLBACK（P6），
+所以建库后立即 `sql_tx_commit` 是必须的，不要依赖句柄自然销毁。
 
 ### 6.11 名字在表里但不可调用
 

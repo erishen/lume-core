@@ -232,6 +232,11 @@ bin/lume-core [选项] <脚本.lume>
   --no-pass        跳过优化 pass(有些 LLVM 版本在这步会崩)
 ```
 
+`--check` 会静态扫描入口脚本顶层:若声明了 `route`/`server`/`tool`/`verbs`
+等服务端入口,却没有顶层 `run()` 调用,会在 stderr 打印一条 warning(P20-3)。
+warning 不改变退出码(仍是 0),所以只声明路由、由 importer 调用的库文件照常通过;
+真正执行时仍会打印 `note: script completed without run()`。
+
 没装 `llvm-config` 时 `HAVE_LLVM` 关着,`make` 只产出解释器那条路
 (细节见 [NATIVE.md](NATIVE.md))。
 

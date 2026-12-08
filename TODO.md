@@ -2,7 +2,7 @@
 
 > **现状快照（2026-11-24 实测）**：HEAD `828d908` = tag **`v0.14.1`**，与 `origin/main` 同步、ahead 0、工作区干净；核心发版 v0.14.1 完成（ci `45033206420` / Release `45033206354` 均 success，CI 日志实证 AI gate 脚本断言通过）。下方 P1–P19 绝大多数已关闭（多为已落地条目的推理记录），**真正未勾选的 open 项只有 P14 的 spawn 集成（外部 resolve-lume sidecar 迁移）与 P19 的两项 deferred（AEAD 兼容测试 / retention scheduler）**。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。最新 CI：core `45033206420` 全绿。
 >
-> **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。**2026-12-07 更新**：P20-1 已随 v0.15.1 落地（core + 宿主树 `lang/`）；P20-4 以文档结案（SPEC §6.3/§6.10 + LUME.md），try() 隐式透传研究后否决（理由见文末）；仍 open 的是 P20-2 / P20-3 / P20-5。
+> **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。**2026-12-07 更新**：P20-1 已随 v0.15.1 落地（core + 宿主树 `lang/`）；P20-4 以文档结案（SPEC §6.3/§6.10 + LUME.md），try() 隐式透传研究后否决（理由见文末）；P20-2 / P20-3 / P20-5 同日落地（DSL SQL 建库惯用法 + `--check` 缺 run() 告警 + 渐进 map 构造，core + 宿主树 `lang/`）。五项 P20 全部结案。
 
 Priorities reflect the 2026-10-15 project review, after the v0.7.0 CI
 closure (asan zero-leak on Linux, Windows CI green without libgnurx).
@@ -2656,7 +2656,7 @@ int literals passes). The real rejection is *string-typed operands in
 arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
 — correct fail-loud behavior. oscar README gotcha corrected same day.
 
-- [ ] **P20-1 money / fixed-decimal formatting builtin.** Evidence:
+- [x] **P20-1 money / fixed-decimal formatting builtin.** Evidence:
   `str(12.30)` → `"12.3"`, `str(12.0)` → `"12"` — no fixed-point float
   formatting, no printf-style builtin. Every money app hand-rolls string
   slicing (oscar `lib/paypal.lume:76 money2()`: sign, single-digit zero-pad,
@@ -2692,18 +2692,39 @@ arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
   returns a string (simpler than rand_float's int-flavour/double-return
   row). Next step on approval: full landing through the 8-point checklist
   + HOST_PINNED hand-merge into `lang/`.
-- [ ] **P20-2 SQLite create flag.** Evidence: `sql_write` opens without
+- [x] **P20-2 SQLite create flag.** Evidence: `sql_write` opens without
   `SQLITE_OPEN_CREATE`; a fresh app must shell out to pre-create the file
   (`sqlite3 .data/app.db "SELECT 1;"` in oscar `make init`, Makefile:12).
   Proposal: explicit create option (optional param or a dedicated builtin),
   keeping the fail-loud default — no silent empty DB on a misconfigured path,
   but creation expressible in-language instead of depending on the sqlite3
   CLI being installed.
-- [ ] **P20-3 `--check` lint: missing trailing `run()`.** Evidence: a script
+
+  **2026-12-07 close (docs + idiom, no new builtin).** `sql_tx_begin(path)`
+  already opens `READWRITE|CREATE` (`builtins_sql.c:409`) and is wired into
+  all three backends, so creation is already expressible in-language. Adding
+  a 4th `sql_write` arg would break the fixed `lume_bi_sql_write(i8*,i8*,i8*)`
+  native signature; a new builtin would cost 12+ registration points ×2 trees.
+  Both conflict with the "no core builtin by reflex" discipline (host TODO
+  TSDB item). Closed by documenting the idiom in `docs/SPEC.md` §6.10 sidebar
+  ("SQLite 建库"): `let boot = sql_tx_begin(db); sql_tx_commit(boot);`
+  then normal `sql_write`. `tests/sqlite.lume` now creates its fixture that
+  way (wrapped in `try` so stub builds still SKIP) and asserts the handle.
+  Fail-loud default unchanged: empty path still errors, no silent empty DB.
+- [x] **P20-3 `--check` lint: missing trailing `run()`.** Evidence: a script
   that defines route/serve entrypoints but never calls `run()` exits rc=0
   with no output; the service never starts and `--check` gives no signal.
   Proposal: `--check` **warning** (not error — library-style files import
   fine) when entrypoints are defined but top-level `run()` is absent.
+
+  **2026-12-07 landed.** `src/main.c` 新增 `check_missing_run()`,在 `do_check`
+  分支对入口模块 AST 顶层做静态扫描(检查模式在 `loader_run` 里 exec 前就返回,
+  `vm.run_called`/`route_count` 恒为 0,只能用静态信号):声明了 `N_ROUTE`/
+  `N_SERVER`/`N_TOOL`/`N_VERBS` 却无顶层 `run()` 调用 → stderr warning,rc 仍 0。
+  只扫入口模块顶层、不下钻函数体(库文件与 helper 中的 run() 不触发)。
+  `tests/check-run-gate.sh` 覆盖 5 个场景(route-only/server-only/helper-run
+  告警;route+run/纯计算静默),接入 `make check` 的 `check-run-gate` 目标;
+  `docs/LUME.md` 命令行开关段同步说明。
 - [x] **P20-4 `try()` × `http_*` error-channel semantics.** Evidence (oscar
   README gotcha #2): network failures land in the result map's `err` field
   (`status=0`); wrapping the call in `try()` moves the response into `.ok`
@@ -2730,10 +2751,15 @@ arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
   内联发射（`codegen_call.c:2429`、`llvm_cg_call.inc:2211`），再同步宿主树
   `lang/`，收益只是省一次 `get(t,"ok",{})`。若日后仍要便利，走显式
   `try_result(fn)` / 解包 helper，或加 `--check` lint 警告，不改 `try()` 语义。
-- [ ] **P20-5 progressive map construction.** Evidence: `m.newfield = x`
-  after a map literal errors `type has no field`; every initializer must
-  carry all fields. `put()` exists as the escape hatch (oscar uses it), but
-  literal-typed maps cannot grow step by step — request-body building
-  (PayPal purchase_unit) wants progressive construction. Research item:
-  allow field addition on maps or an explicit builder form; weigh against
-  the typo-catching the current rule provides.
+- [x] **P20-5 progressive map construction** — 2026-12-07 landed. Anonymous
+  structs (runtime maps) may gain fields with `m.newfield = v`: the checker
+  grows the map's static shape in place (both the expression-position and
+  statement-position N_ASSIGN_MEMBER paths), so later reads type-check;
+  interpreter already did map_set, and both native emitters now lower the
+  new-member case onto the same `lume_map_put_*` as `put()`. Named structs
+  keep the strict `type has no field` typo rule and existing fields keep
+  their declared type. Coverage: `tests/native-consistency.lume/.expected`
+  (all three emitters) + host `tests/progressive-map-gate.sh`. Documented
+  in `docs/SPEC.md` §3.6. Original evidence: `m.newfield = x` after a map
+  literal used to error; request-body building (PayPal purchase_unit)
+  wants step-by-step construction.

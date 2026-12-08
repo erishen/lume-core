@@ -1576,3 +1576,20 @@ print(fmt_cents(1234, 3));
 print(fmt_cents(0, 0));
 print(fmt_cents(7, 6));
 print(str(try(() => fmt_cents(1, 7))));
+
+// ---- P20-5: progressive map construction (2026-12-07) ----
+// An anonymous struct is a runtime map; a new member may be added step by
+// step with `m.field = v` (typecheck grows the map's shape in place). All
+// three emitters lower it onto the same lume_map_put_* as put().
+let p205 = { a: 1 };
+p205.b = 2;
+p205.c = "three";
+print(p205.a);
+print(p205.b);
+print(p205.c);
+print(p205);
+// Existing field still keeps its declared type; a fresh map starts empty.
+let p205e = {};
+p205e.x = 9;
+p205e.y = 8;
+print(p205e.x + p205e.y);
