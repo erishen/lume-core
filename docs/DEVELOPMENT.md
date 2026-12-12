@@ -47,6 +47,7 @@ lume-core/
 │   ├── backend.c / backend_llvm.c   # 两条原生后端的编排与链接收尾
 │   ├── llvm_codegen.c + llvm_codegen_internal.h  # libLLVM 路：C API 建 IR（仅 HAVE_LLVM 时编）
 │   ├── llvm_cg_{expr,lit,call,stmt,scan}.inc     # 按注释区段切分，被 llvm_codegen.c 文本包含（单 TU，static 不变式）
+│   ├── llvm_cg_expr_{a_leaves,b_eq,c_binary,d_member,e_collections,f_tail}.inc # llvm_cg_expr.inc 的正文按主题拆出（仍是单 TU 文本包含，LLVM_INCS 通配已覆盖）
 │   ├── llvm_cg_call_bi_{random,metrics,io,collections,text}.inc  # llvm_cg_call.inc 里的 80 个内建分支按族拆出（同上，单 TU；LLVM_INCS 通配已覆盖）
 │   ├── cgcall_{a,b,c,d,e}_*.inc # codegen_call.c 的正文：a 闭包助手 / b 声明与 get / c acc / d_{random,metrics,io,collections,text} 五个内建族 / e cg_call（同样是单 TU 文本包含，挂钩见 Makefile 的 CG_CALL_INCS）
 │   ├── csig_{01_ltys,02_localfn,03_types,04_walksigs,05_infer}.inc # codegen_sig.c 的正文按主题拆出（同样单 TU 文本包含，挂钩见 Makefile 的 CSIG_INCS）

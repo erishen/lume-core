@@ -22,7 +22,9 @@
  * the error macros and every static prototype live in llvm_codegen_internal.h;
  * this file keeps the utilities and the two entry points and then textually
  * includes the section fragments llvm_cg_expr / llvm_cg_lit / llvm_cg_call /
- * llvm_cg_stmt / llvm_cg_scan .inc. Everything stays static and in ONE
+ * llvm_cg_stmt / llvm_cg_scan .inc -- and llvm_cg_expr.inc is itself an index
+ * over six llvm_cg_expr_*.inc fragments, so the expression surface reads in
+ * sections. Everything stays static and in ONE
  * translation unit on purpose: the text emitter (codegen*.c) defines the
  * same cg_* names as non-static symbols in the same binary, so making these
  * external linkage would collide. The .inc files are not compiled on their

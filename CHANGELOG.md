@@ -8,6 +8,25 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`llvm_cg_expr.inc` (1518 lines) is now an index over six fragments.** The
+  libLLVM emitter's expression surface, cut along the same thematic seams as
+  the text backend's `cgexpr_*.inc`: `llvm_cg_expr_{a_leaves,b_eq,c_binary,
+  d_member,e_collections,f_tail}.inc` (150/195/245/283/416/219 lines). The
+  index keeps a table of contents and the six `#include`s: 23 lines.
+
+  Every cut was asserted to sit at preprocessor depth 0 and outside any
+  backslash-continued macro before the files were written (`LUME_STR_LIKE_LLVM`
+  lives mid-file and spans two lines), and each function's leading comment
+  block moves with its function rather than staying in the previous fragment.
+
+  Verified: 1398 non-blank body lines re-join byte for byte; `build/
+  llvm_codegen.o` keeps its 1490 symbols with identical names and types; all
+  195 corpus files produce byte-identical `.ll` through `--compile-llvm` in a
+  clean A/B (old file restored and rebuilt, then the split version), and
+  identical `.ll` through `--compile-text` as well; `make test` 192/192;
+  `make check` green. `LLVM_INCS` already globs `src/llvm_cg_*.inc`, so the
+  fragments are pinned without a new variable.
+
 - **`bridge_serve.c` (1527 lines) is now an index over seven fragments.** The
   standalone HTTP server was one file with eight `/* ---- ---- */` banners:
   platform socket glue, JSON emission, the request object, response writers,
