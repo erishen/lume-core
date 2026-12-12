@@ -88,6 +88,12 @@ lume-core/
 > `backend_build_rt()` 会看片段的 mtime 重建；`tests/check-rt-parts.sh` 守着
 > `rt.c` 的 include 列表与 `rt_parts.h` 的清单不漂移。
 
+> 片段的四条门禁都在 `make check` 里：`check-inc-globs`（每个 `*_INCS` 通配
+> 至少解析到一个文件）、`check-frag-refs`（每个 `src/*.inc` 恰好被一个文件
+> include，且每条 `#include` 都落地）、`check-file-size`（`.c`/`.inc` 一律不超
+> 1000 行）、`check-rt-parts`（`rt.c`/`bridge_native.c` 的 include 列表与
+> `*_parts.h` 不漂移）。拆完一个文件后这四条都要绿。
+
 ---
 
 ## 编辑器支持

@@ -46,6 +46,27 @@ All notable changes to Lume are documented here. The format follows
   `builtins_math_stoch_a_special.inc` fails the check and prints the differing
   line; restoring it passes.
 
+- **`make check-frag-refs` and `make check-file-size`: two source-tree
+  guards for the fragment layout.**
+  Imports in this tree are hand-written lists of `#include "…inc"` lines, and
+  both ways that can go wrong are silent. An orphaned fragment — the output of
+  an aborted split, which is not hypothetical: this very series left a 1206-line
+  copy of `builtins_math_stochastic.inc` behind under a script-generated name,
+  and it was committed by a `git add src/builtins_math_stoch*.inc` glob before
+  anyone noticed — is never compiled, but it shows up in grep, in editor symbol
+  lists and in review as if it were live code. A dangling include only fails
+  when that translation unit happens to be compiled, so a check run on the
+  default backend passes while `build-asan/` keeps its old object.
+
+  `check-frag-refs` asserts every `src/*.inc` is included by exactly one file
+  (two indexes including the same fragment would define its statics twice) and
+  that every `#include "….inc"` resolves. `check-file-size` holds the 1000-line
+  ceiling that the splits exist to maintain, over `.c` and `.inc` alike — an
+  index that grows past it is a file that wants another split.
+
+  Both are mutation-tested: a stray `src/zz_orphan.inc` and a renamed include in
+  `builtins.c` each fail the first; a 1001-line file fails the second.
+
 ### Changed
 
 - **`llvm_cg_call.inc` (1161 lines) is now an index over seven fragments.**
