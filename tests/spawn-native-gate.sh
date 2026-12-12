@@ -30,7 +30,12 @@ if [ ! -x "${BIN}" ]; then
     exit 1
 fi
 
-STATIC_FILES="src/rt.c src/codegen_call.c src/llvm_codegen_internal.h src/codegen_scan.c src/llvm_cg_scan.inc"
+. tests/gate-sources.sh
+# The list lives in tests/gate-sources.sh: the two indexes are near-empty
+# now, so their fragments (rt_*.inc / cgcall_*.inc / llvm_cg_*.inc) have to
+# be scanned as well. An unmatched glob reaches the loop below as its own
+# literal name and fails the gate rather than shrinking it.
+STATIC_FILES=$(gate_sources)
 SPAWN_TOKEN_RE='"(spawn|proc_read|proc_wait|proc_kill)"|native_spawn|b_spawn|lume_spawn'
 
 # Keep every temp artefact in one directory, including the -o output of the

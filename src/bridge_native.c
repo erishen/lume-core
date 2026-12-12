@@ -448,8 +448,8 @@ static void json_raw(char **out, size_t *len, size_t *cap,
  * `*p++ = '"'` of the escape pair, and 20 control bytes gave "WRITE of size 7"
  * at the `\u` store. Both are ordinary JSON payloads, i.e. this was reachable
  * from any native (compiled) handler that stringifies a struct or map field
- * holding user text — the codegen path is @lume_srv_json_str (codegen_call.c:864,
- * llvm_cg_stmt.inc:867). json_esc in bridge_mcp.c, which the MCP and LSP
+ * holding user text — the codegen path is @lume_srv_json_str, declared in
+ * cgcall_b_declares.inc and llvm_cg_stmt.inc. json_esc in bridge_mcp.c, which the MCP and LSP
  * bridges share, never had this bug because it grows per character; this copy
  * grows once, so it has to ask for the ceiling. */
 static void json_esc(char **out, size_t *len, size_t *cap, const char *s)
