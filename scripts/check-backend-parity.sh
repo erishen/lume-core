@@ -12,21 +12,31 @@
 # trip. This script diffs the two sides' case labels so a new node type has to
 # be implemented twice in the same change.
 #
-# The text side is cut into one tu per section (see the header of src/codegen.c),
-# so they are concatenated here: a label that lives in codegen_stmt.c is still a
-# hit, not a divergence. The LLVM side is likewise split into .inc fragments
-# (llvm_cg_expr/lit/call/stmt/scan.inc, textually included by llvm_codegen.c),
-# so it is concatenated the same way.
+# Both sides are concatenated before the labels are collected, because both are
+# now indexes over fragments: the text emitter is the ten codegen*.c files plus
+# cgcall_*.inc (out of codegen_call.c), csig_*.inc (out of codegen_sig.c) and
+# cgexpr_*.inc (out of codegen_expr.c); the LLVM emitter is llvm_codegen.c plus
+# llvm_cg_*.inc. Missing a fragment set here is a silent hole in the guard --
+# after the codegen_expr.c split, a glob of codegen*.c alone saw 34 of the 37
+# node kinds and still exited 0, so the lists below are asserted non-empty.
 #
 # Nodes that are deliberately absent from one side go in KNOWN_DIFF below.
 
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-LEFT='src/codegen*.c'
-LEFT_TEXT="$(cat src/codegen*.c)"
+LEFT='src/codegen*.c src/cgcall_*.inc src/csig_*.inc src/cgexpr_*.inc'
 RIGHT='src/llvm_codegen.c src/llvm_cg_*.inc'
-RIGHT_TEXT="$(cat src/llvm_codegen.c src/llvm_cg_*.inc)"
+
+# Each glob must really expand: cat of a pattern that matches nothing reads
+# stdin and blocks, so resolve the lists once, up front, and fail loudly.
+LEFT_FILES=$(ls $LEFT 2>/dev/null) || LEFT_FILES=""
+RIGHT_FILES=$(ls $RIGHT 2>/dev/null) || RIGHT_FILES=""
+[ -n "$LEFT_FILES" ]  || { printf '%s\n' "FAIL backend parity: $LEFT matched no files" >&2; exit 1; }
+[ -n "$RIGHT_FILES" ] || { printf '%s\n' "FAIL backend parity: $RIGHT matched no files" >&2; exit 1; }
+
+LEFT_TEXT="$(cat $LEFT_FILES)"
+RIGHT_TEXT="$(cat $RIGHT_FILES)"
 
 # Lines that may legitimately differ (one emitter handles a node the other
 # does not, or vice versa). Each entry keeps its comment.

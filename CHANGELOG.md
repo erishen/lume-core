@@ -139,6 +139,18 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`scripts/check-backend-parity.sh` had gone blind to three fragment sets.**
+  The guard concatenates both emitters before diffing their `case N_...:`
+  labels, and the text side was still globbed as `src/codegen*.c` -- which no
+  longer covers `cgcall_*.inc`, `csig_*.inc` or `cgexpr_*.inc`. After the
+  `codegen_expr.c` split it saw 34 of the 37 node kinds and still exited 0, so
+  a genuinely one-sided node could have slipped through in exactly the files
+  that were most recently restructured. The globs now name the fragments, a
+  glob that expands to nothing fails loudly instead of blocking on stdin, and
+  `backend-parity` is part of `make check` (it was only in `make test`, which
+  the Windows lane never runs). Verified by mutation: a stray `case
+  N_FAKE_DRIFT:` appended to a fragment is now reported.
+
 - **The math fragments were never wired into the build.** `builtins_math.c`
   has been a thin aggregator over `builtins_math_*.inc` since the v0.10.1
   split, but no rule listed those files as prerequisites of
