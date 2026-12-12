@@ -32,7 +32,8 @@ lume-core/
 │   ├── parser_stmt.c / parser_expr.c
 │   ├── typecheck.c + typecheck_{expr,stmt}.c   # 静态类型检查 + Type 对象/构造器
 │   ├── value.c              # Value/Obj、GC（mark-sweep）、map/env/string、json 编解码
-│   ├── interp.c             # 树遍历解释器（value stack + jmp_buf 返回展开）+ 内建函数
+│   ├── interp.c             # 树遍历解释器（value stack + jmp_buf 返回展开）+ 内建函数；正文拆在 interp_*.inc，本文件只剩 TOC + 前向声明 + 八条 #include
+│   ├── interp_{a_vm,b_calls,c_eval,d_expr,e_stmt,f_stmtcases,g_seed,h_entry}.inc # interp.c 的正文按原分节横幅切出（单 TU；挂钩见 Makefile 的 INTERP_INCS）
 │   ├── bridge_stub.c        # 桥接替身：route/tool 登记进 VM 表；run() 打印并 exit(2)
 │   ├── builtins*.c          # 内建函数族（见下）
 │   ├── loader.c             # 多文件模块加载链（import/export）

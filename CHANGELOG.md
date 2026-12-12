@@ -8,6 +8,22 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`interp.c` (1982 lines) is now an index over eight fragments.** The
+  tree-walk interpreter already carried eight `/* ---------- ... ---------- */`
+  section banners and a table of contents that named them by line number; the
+  line numbers had drifted and the body was one flat file. Each banner now
+  starts a fragment -- `interp_{a_vm,b_calls,c_eval,d_expr,e_stmt,f_stmtcases,
+  g_seed,h_entry}.inc` (53/214/300/329/291/266/415/65 lines) -- and the TOC
+  names the fragment instead, so it can no longer go stale. `interp.c` keeps
+  the TOC, the includes and the twelve forward declarations the fragments need
+  to call each other in both directions: 53 lines.
+
+  Verified: 1879 non-blank body lines re-join byte for byte, `build/interp.o`
+  keeps its 631 symbols (names and types identical), all 195 corpus files emit
+  identical `.ll` through `--compile-text` with identical exit codes, and
+  `make test` is 192/192. `INTERP_INCS` pins the four build directories on the
+  fragments.
+
 - **`codegen_expr.c` (1628 lines) is now an index over six fragments.** The
   text backend's expression emitter was a flat list of 26 functions after its
   prototypes, with `cg_binary` (237), `cg_val_eq` (204) and `cg_index` (179)
