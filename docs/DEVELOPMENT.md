@@ -44,6 +44,7 @@ lume-core/
 │   ├── bridge_native_*.inc # 原生后端服务端运行时的正文（锁/socket/URL/文件/JSON/HTTP 管道/SQL+http_get 七段）；bridge_native.c 是索引，片段清单见 bridge_native_parts.h（backend.c 现编 build/bridge_native_sql.o 的陈旧判定靠它）
 │   ├── builtins_http_*.inc  # 出站 HTTP(S) 内建与入站 SSE 的正文，按 SSRF/URL/连接/代理/报文/内建/流式/推送 八段拆出；builtins_http.c 是索引（关掉 HTTP 时整组不进 SRCS，挂钩见 Makefile 的 HTTP_INCS）
 │   ├── builtins_*.inc       # 通用内建 builtins.c 的正文（值转换/标量转换/查找/序列/multipart/regex/导出包装 七段）；builtins.c 是索引（挂钩见 Makefile 的 BUILTINS_INCS；builtins_http_*.inc 与 builtins_math*.inc 属另两个 TU，依赖集用 filter-out 排掉）
+│   ├── builtins_math_stoch_*.inc # 随机与统计内建 builtins_math_stochastic.inc 的正文（特殊函数/PCG32 基础抽样/其余分布/路径模拟/BS 与检验/连接函数/VM 包装 七段）；数值核心与 rt_0*.inc 的孪生副本由 tests/special-fn-parity.sh 逐函数比对
 │   ├── loader.c             # 多文件模块加载链（import/export）
 │   ├── vdom.c               # vdom 值：el()/render() 的构造与序列化
 │   ├── rt.c + rt_*.inc      # 原生运行时（不在 SRCS，由 backend.c 在 --compile 时裸 cc 编成 build/rt.o 并链进产物）；正文拆在 rt_{01..08}_*.inc，rt.c 是索引 + TOC，清单见 rt_parts.h

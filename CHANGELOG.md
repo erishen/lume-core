@@ -24,7 +24,45 @@ All notable changes to Lume are documented here. The format follows
   pattern printed one line naming `CGEXPR_INCS` and nothing else, which is what
   makes the message actionable.
 
+- **`make special-fn-parity` compares the duplicated numerical core against
+  `rt.c`'s copy.** The file header has always said "keep the series / continued
+  fractions byte-for-byte in step with rt.c or the three backends drift", with
+  nothing enforcing it: the interpreter links the builtins copy (it does not
+  carry `rt.c`), compiled binaries link the rt copy, and no test compared the
+  two. A one-sided fix to the incomplete-gamma series would give the
+  interpreter and the native backends different answers for the same `chisq_p()`
+  call -- each side internally consistent, so nothing else in the suite sees it.
+
+  `tests/special-fn-parity.sh` extracts the four shared functions
+  (`igamma_series`, `igamma_cf`, `ibeta_cf`, `bi_gamma_sample`) from both sides
+  and diffs them after normalising the three differences that are allowed to
+  exist: comments (rt carries an "exp underflow" note the builtins copy does
+  not), the RNG entry point name (`rng_next` vs `bi_rng_next` -- different
+  binaries, same stream), and whitespace. Both sides are concatenated from
+  their fragments first, and an unmatched glob is a hard error rather than an
+  empty side that would compare equal.
+
+  Mutation-tested: changing `-745.0` to `-745.5` in
+  `builtins_math_stoch_a_special.inc` fails the check and prints the differing
+  line; restoring it passes.
+
 ### Changed
+
+- **`builtins_math_stochastic.inc` (1206 lines) is now an index over seven
+  fragments.** `builtins_math_stoch_{a_special,b_rng,c_rand,d_sim,e_bs,
+  f_copula,g_wrap}.inc` (166/142/328/141/200/98/121 lines); the index keeps the
+  header banner and the seven includes: 31 lines. No Makefile change was needed
+  -- `MATH_INCS` is `src/builtins_math*.inc`, which already matches the new
+  names, so the dependency set covers them by construction.
+
+  The seams are the sections the file already had: the incomplete gamma/beta
+  series and continued fractions with the erf/normcdf/norminv wrappers, the
+  PCG32 state and basic draws, the rest of the distributions, the path
+  simulators, Black-Scholes with the z/t/chi-square/F tests, the copulas, and
+  the VM wrappers around gamma/lgamma/igamma/ibeta and the three CDFs. One
+  banner ("Financial path simulators + Black-Scholes") covers two fragments; it
+  stays at the top of `d_sim` rather than being duplicated, since `e_bs` opens
+  on `bi_bs_valid` and needs no prose to be found.
 
 - **`codegen_scan.c` (1060 lines) is now an index over seven fragments, and
   `infer_node_type` is cut three ways inside one function.**
