@@ -601,7 +601,26 @@ build-fuzz/%.o: src/%.c src/lume.h $(INT_HDRS) Makefile | build-fuzz
 	$(FUZZ_CC) $(CFLAGS) -fsanitize=fuzzer-no-link,address,undefined \
 	    -c $< -o $@
 
+# libFuzzer 要编译器自带 fuzzer 运行时。CommandLineTools 的 clang 没有
+# libclang_rt.fuzzer_osx.a：所有对象都编完了，最后一步才是 ld 报 "library not
+# found"，看起来像源码回归。链接前先用一个空靶探一次能力，失败就给可执行的建议。
 $(FUZZ_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) | out
+	@printf 'int LLVMFuzzerTestOneInput(const unsigned char *d, unsigned long n){(void)d;(void)n;return 0;}\n' \
+	  | $(FUZZ_CC) -fsanitize=fuzzer -x c -o /dev/null - 2>/dev/null || { \
+	    echo "fuzz: $(FUZZ_CC) cannot link a libFuzzer target (probe failed)."; \
+	    case $$(uname -s) in \
+	      Linux) \
+	        echo "      Install a clang whose runtime includes libclang_rt.fuzzer," ; \
+	        echo "      or pass FUZZ_CC=/path/to/that/clang." ;; \
+	      *) \
+	        echo "      libFuzzer builds are Linux-only in this tree:" ; \
+	        echo "      src/fuzz_target.c compiles LLVMFuzzerTestOneInput only" ; \
+	        echo "      under __linux__ (see its header), so no compiler can link" ; \
+	        echo "      this target here." ; \
+	        echo "      Replay the corpus with the driver shape instead:" ; \
+	        echo "          make fuzz-driver" ;; \
+	    esac; \
+	    exit 1; }
 	$(FUZZ_CC) $(CFLAGS) -fsanitize=fuzzer,address,undefined \
 	    -o $@ $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) $(LDFLAGS) -lm
 
