@@ -447,6 +447,20 @@ CG_INCS := $(filter-out src/codegen_stmt_%.inc,$(wildcard src/codegen_*.inc))
 build/codegen.o build-asan/codegen.o \
 build-pack/codegen.o build-fuzz/codegen.o: $(CG_INCS)
 
+# 片段依赖全靠 $(wildcard)：模式里拼错一个字符，集合就静默变成空，依赖随之
+# 消失，变体目录会链旧 .o —— 正是这套 *_INCS 一开始要防的幻绿。下面这条门禁
+# 只问一件事：每个集合是否至少解析到一个文件（新增集合记得加进 INCS_SETS）。
+INCS_SETS := LLVM_INCS CG_CALL_INCS CSIG_INCS MATH_INCS CGEXPR_INCS \
+             INTERP_INCS BSERVE_INCS HTTP_INCS BNATIVE_INCS \
+             TYPECHECK_INCS PEXPR_INCS CGSTMT_INCS CG_INCS
+
+# 循环交给 make 的 foreach 展开：集合名是 make 变量名，$($(v)) 只有在
+# foreach 里才取得到值（写成 shell 的 for v 时 $(v) 是空的，会把全部集合当成空）。
+check-inc-globs:
+	@fail=0; \
+	$(foreach v,$(INCS_SETS),set -- $($(v)); \
+	  if [ $$# -eq 0 ]; then echo "FAIL check-inc-globs: $(v) resolved to no files -- wildcard typo?"; fail=1; fi; ) \
+	if [ $$fail -eq 0 ]; then echo "ok check-inc-globs: $(words $(INCS_SETS)) fragment sets resolve"; else exit 1; fi
 
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
@@ -498,7 +512,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts backend-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs backend-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
