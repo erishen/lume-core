@@ -28,7 +28,13 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/lume-static-cache.XXXXXX")
 SRV=""
 cleanup() {
     if [ -n "${SRV}" ]; then
+        # Escalate to KILL instead of waiting on TERM alone. TERM is a no-op
+        # when the surrounding shell inherited SIG_IGN for it (a harness that
+        # ignores TERM passes the disposition on across exec), and then
+        # `wait` would block here forever -- the suite would never return.
         kill "${SRV}" 2>/dev/null || :
+        sleep 0.2
+        kill -9 "${SRV}" 2>/dev/null || :
         wait "${SRV}" 2>/dev/null || :
     fi
     if [ -n "${TMP}" ] && [ -d "${TMP}" ]; then rm -rf "${TMP}"; fi
@@ -71,7 +77,11 @@ fi
 
 # Self-check 2: this bridge has NO Range implementation. Advertising
 # "Accept-Ranges: bytes" would make clients retry ranges we ignore.
-if grep -q 'Accept-Ranges: bytes' src/bridge_serve.c; then
+#
+# The scan has to cover bridge_serve_*.inc as well: the response writers moved
+# into fragments, so a header added there would sit one file away from an index
+# that no longer contains the string -- and this check would pass vacuously.
+if grep -q 'Accept-Ranges: bytes' src/bridge_serve.c src/bridge_serve_*.inc; then
     echo "FAIL static-cache: bridge_serve advertises Range support it lacks"
     exit 1
 fi
