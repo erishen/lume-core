@@ -6,6 +6,23 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The `lume: note: script completed without run()` line is now conditional.**
+  It used to print for *every* script that reached the end without calling
+  `run()` — that is, for every plain compute script, which is the normal shape
+  here ("a script is just a file — no server, no `run()`"). A note on stderr of
+  every non-server run contradicts the language's headline and lands in the
+  stderr of anything that reads it. The run path now asks the same question
+  `--check` already asked: `main.c` grew `scan_entrypoints()` (the P20-3 static
+  scan, now shared by both callers) and the note fires only when the entry
+  module declares `route`/`server`/`tool`/`verbs` with no top-level `run()` —
+  the one shape that was actually meant to be a service. Worded unchanged, so
+  the existing stderr filters in `tests/native_backends.sh`,
+  `tests/llvm-json/run.sh` and `scripts/verify-ai-lume.sh` keep working.
+  `tests/check-run-gate.sh` pins both run-time legs (plain silent, route-only
+  notes); `docs/LUME.md` and `docs/NATIVE.md` synced.
+
 ### Fixed
 
 - **`make lint` was red — 26 `-Wshadow` violations, no semantics change.**

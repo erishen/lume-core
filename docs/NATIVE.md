@@ -91,8 +91,9 @@ make native-consistency     # 或者它已经挂在 make test 上
 的)。并且**编译器只要往 stderr 打任何东西就算失败** —— 被 clang 或 LLVM 校验器
 抱怨的 IR,不算「编译通过」。解释器那条路会在 stderr 留一行
 `note: script completed without run()`(关于入口约定的提示,与夹具无关),这一行
-在比对前丢掉,其余 stderr 内容照旧算失败。缺 clang 或缺 libLLVM 时那一路 skip,
-不让整条套件变红。
+在比对前丢掉,其余 stderr 内容照旧算失败。这个夹具是纯脚本,解释器现在不再为它
+留那行(`tests/` 里声明了 `route`/`tool` 的夹具仍会留,所以过滤保留)。缺 clang
+或缺 libLLVM 时那一路 skip,不让整条套件变红。
 
 这个夹具是**故意窄的**(整型 + 显式 `let` 类型 + 结构体字段:函数/if/while/
 for/递归/比较/结构体传参/结构体返回/字段读/字段写/字面量取字段/顶层语句)。
@@ -395,6 +396,8 @@ C entry **只跑 `L_top` 这一个函数**,按源码顺序;和解释器一样,
 > `main();` 的脚本**跑两遍**(而解释器只跑一遍),没写的脚本解释器
 > `note: script completed without run()`、原生却照跑 —— 两个后端和解释器
 > 各说一套。现在统一成「entry 只跑顶层,`main()` 归顶层调」,三路一致。
+> (后续又把那行 note 收窄了一次:纯脚本解释器也不再打印,只有声明了服务端入口
+> 却没 `run()` 的脚本才留,和 `--check` 用同一套判定。)
 > 紧接着又把退出码找回来了:顶层**确实**调 `main()` 时,`L_top` 的返回类型就
 > 是 int,合成体把那次调用的返回值带出来,C entry 走
 > `call i64 @L_top()` → `trunc i64 %r to i32` → `ret i32 %t`;顶层没调

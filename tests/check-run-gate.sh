@@ -8,6 +8,11 @@
 # The warning is a warning, not an error: library-style files legitimately
 # declare routes without run(), and rc must stay 0 for --check. A script that
 # calls run() — or a plain compute script with no entrypoint — must be silent.
+#
+# The run path asks the same question, so the last two legs pin that down: a
+# plain script must be silent on stderr when executed ("a script is just a
+# file, no run()" is the language's headline), and a route-only script — the
+# one shape that was meant to be a service — still gets its single note.
 
 set -eu
 
@@ -84,5 +89,22 @@ expect_warning server-only    "${tmp}/server-only.lume"
 expect_warning run-in-func    "${tmp}/run-in-func.lume"
 expect_silent  route-with-run "${tmp}/route-with-run.lume"
 expect_silent  plain          "${tmp}/plain.lume"
+
+# Run-time note: plain stays silent, route-only still says so once.
+if ! "${BIN}" "${tmp}/plain.lume" > /dev/null 2> "${tmp}/plain.run.err"; then
+    echo "FAIL check-run-gate: plain script failed to execute"; exit 1
+fi
+if [ -s "${tmp}/plain.run.err" ]; then
+    echo "FAIL check-run-gate: plain script must be silent on stderr at run time:"
+    cat "${tmp}/plain.run.err"; exit 1
+fi
+
+if ! "${BIN}" "${tmp}/route-only.lume" > /dev/null 2> "${tmp}/route.run.err"; then
+    echo "FAIL check-run-gate: route-only script failed to execute"; exit 1
+fi
+if ! grep -q 'completed without run()' "${tmp}/route.run.err"; then
+    echo "FAIL check-run-gate: route-only script should note the missing run():"
+    cat "${tmp}/route.run.err"; exit 1
+fi
 
 echo "ok check-run-gate"

@@ -473,13 +473,17 @@ static void vm_teardown(VM *vm) {
  * vm.run_called / route_count are still zero — this has to be a static scan of
  * the entry module's top level. Only the top level and only the entry module:
  * imported library files legitimately declare routes/tools without a run(),
- * and a run() buried in a helper function is not a top-level entrypoint. */
-static void check_missing_run(VM *vm) {
-    Module *entry = (vm->modules && vm->module_count) ? vm->modules[0] : NULL;
-    if (!entry || !entry->prog) return;
+ * and a run() buried in a helper function is not a top-level entrypoint.
+ *
+ * The run path asks the same question (see the note at the end of main), so the
+ * scan itself lives here once and both callers read it. */
+typedef struct { bool entry; bool run; } RunScan;
 
-    bool has_entry = false;   /* route/server/tool/verbs declaration */
-    bool has_run = false;     /* top-level run() call */
+static RunScan scan_entrypoints(VM *vm) {
+    RunScan r = { false, false };
+    Module *entry = (vm->modules && vm->module_count) ? vm->modules[0] : NULL;
+    if (!entry || !entry->prog) return r;
+
     Node **stmts = entry->prog->as.program.stmts;
     int n = entry->prog->as.program.count;
     for (int i = 0; i < n; i++) {
@@ -487,7 +491,7 @@ static void check_missing_run(VM *vm) {
         if (!s) continue;
         if (s->type == N_ROUTE || s->type == N_SERVER ||
             s->type == N_TOOL  || s->type == N_VERBS) {
-            has_entry = true;
+            r.entry = true;
             continue;
         }
         if (s->type != N_EXPR_STMT) continue;
@@ -495,10 +499,15 @@ static void check_missing_run(VM *vm) {
         if (e && e->type == N_CALL && e->as.call.callee &&
             e->as.call.callee->type == N_VAR) {
             const char *nm = e->as.call.callee->as.var.name;
-            if (nm && strcmp(nm, "run") == 0) { has_run = true; break; }
+            if (nm && strcmp(nm, "run") == 0) { r.run = true; break; }
         }
     }
-    if (has_entry && !has_run)
+    return r;
+}
+
+static void check_missing_run(VM *vm) {
+    RunScan s = scan_entrypoints(vm);
+    if (s.entry && !s.run)
         fprintf(stderr,
                 "lume: warning: script declares route/server/tool but never "
                 "calls run() at top level; the service will not start\n");
@@ -903,10 +912,14 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* run() hands the process to agent-httpd. A script that never calls it
-     * is a pure language program (compute + print) — that is fine, just not
-     * a server. */
-    if (!vm.run_called)
+    /* run() hands the process to agent-httpd, and a script that never calls it
+     * is a plain program (compute + print) — the normal shape in this tree, so
+     * it stays silent: "a script is just a file, no run()" is the language's
+     * headline, and a note on every non-server run contradicts it (and lands in
+     * the stderr of anything that reads it). Only a script that declared
+     * route/server/tool and then fell off the end was meant to be a service;
+     * say so there, where the reader can act on it. */
+    if (!vm.run_called && scan_entrypoints(&vm).entry)
         fprintf(stderr, "lume: note: script completed without run()\n");
     int status = vm.main_status;   /* a top-level main() is the exit status */
     vm_teardown(&vm);
