@@ -8,6 +8,23 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`codegen_sig.c` (2020 lines) is now an index over five fragments.**
+  The signature-inference pass — the one both native backends read their
+  shapes from — was one 2020-line translation unit whose largest function,
+  `walk_sigs`, was 430 lines. It is cut at function boundaries only, so the
+  fragments are verbatim slices: `csig_01_ltys.inc` (LTys table, visible-name
+  collection, closure capture, lambda pre-registration), `csig_02_localfn.inc`
+  (`lf_*` local-function passes), `csig_03_types.inc` (`types_eq` /
+  `ret_shape_eq` / `type_desc` / `pin_slot`), `csig_04_walksigs.inc`
+  (`walk_sigs`) and `csig_05_infer.inc` (the entry points, including the
+  multi-module one). Still a single TU: the 1833 non-blank lines re-join into
+  the original byte for byte, the object file exports the same 83 symbols, and
+  `Makefile`'s new `CSIG_INCS` pins all four build directories on the
+  fragments (the stale-object trap the LLVM and cgcall fragments hit before).
+  Equivalence measured by rebuilding the unsplit file and diffing the whole
+  195-file corpus: identical `.ll` through both `--compile-text` and
+  `--compile-llvm`, identical exit codes.
+
 - **The libLLVM backend's `cg_builtin` (2618 lines, 80 branches) is split by
   family the same way the text backend's was.** `src/llvm_cg_call.inc` drops
   from 3755 to 1159 lines; the branches move verbatim into

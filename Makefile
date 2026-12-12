@@ -383,6 +383,12 @@ CG_CALL_INCS := $(wildcard src/cgcall_*.inc)
 build/codegen_call.o build-asan/codegen_call.o \
 build-pack/codegen_call.o build-fuzz/codegen_call.o: $(CG_CALL_INCS)
 
+# codegen_sig.c 同样是一层索引 + src/csig_*.inc(单 TU)。四个构建目录都要挂:
+# 漏一个, 改片段后那个变体就会继续链旧 .o(见上面 LLVM_INCS 的教训)。
+CSIG_INCS := $(wildcard src/csig_*.inc)
+build/codegen_sig.o build-asan/codegen_sig.o \
+build-pack/codegen_sig.o build-fuzz/codegen_sig.o: $(CSIG_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
