@@ -689,6 +689,12 @@ if [ -n "${sql_ran[0]:-}" ]; then
         head -20 "$WORK/tx-serve-build.log"
         fail "sql serve: cannot compile $TX_SERVE_SRC"
     fi
+    # The fixture's db path is relative on purpose (cwd is the repo root, and a
+    # Windows run has no /tmp to point at), so the file it creates has to be
+    # cleared here as well — removing it only before the run left an 8KB
+    # tx-cleanup.db behind after every suite, and a stale one silently carried
+    # rows into the next run.
+    rm -f tx-cleanup.db
 fi
 
 # ---- statistical builtins cross-backend consistency (P4 native gap) -------

@@ -422,7 +422,12 @@ endif
 # P14 emitter gate is part of the fast leg on every lane (ci.yml / release.yml
 # / windows.yml all run `make check`). It is command-only and needs no binary
 # beyond `all`, so it cannot be skipped by a stale target file.
-check: all ir-check $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
+# `lint` is a prerequisite rather than a separate CI step: it is cheap (one
+# -fsyntax-only pass, no objects) and every lane that runs `make check` then
+# covers the warning set of whichever compiler it uses — gcc on ubuntu,
+# clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
+# what let the target stay red for two months (2026-10).
+check: all lint ir-check $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -950,6 +955,14 @@ LINT_FLAGS := -Wall -Wextra -Wshadow -Wstrict-prototypes -Wno-unused-parameter -
 # 漂移从来没人查; 这里补上。llvm_codegen.c 要 LLVM 头文件, 不在 lint 范围内 ——
 # 它本来也不在这个 fork 的默认构建里, 走 --compile-llvm 的人才编得到。
 LINT_SRCS  := src/rt.c $(filter-out src/llvm_codegen.c,$(SRCS))
+# Windows 例外: IS_WINDOWS 会把 vendored 的 musl/TRE 正则(src/compat/regex,
+# 只在 mingw 下进 SRCS)拉进来, 而它是第三方代码 —— mingw gcc 12 的 -Wextra 对
+# regexec.c 报 6 处 sign-compare, -Werror 下整条 lint 直接红, 与语言改动无关。
+# 只在这个 lane 上摘掉 src/compat/%(实际就是那棵正则树), 不为它放松全局的
+# -Wextra: Linux/mac 两条腿仍然把自家 compat(sha2/ed25519) 一起查。
+ifeq ($(IS_WINDOWS),1)
+LINT_SRCS  := $(filter-out src/compat/%,$(LINT_SRCS))
+endif
 
 lint:
 	@echo "==> lint $(words $(LINT_SRCS)) source file(s)"
