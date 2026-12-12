@@ -21,6 +21,7 @@
 #include "backend.h"
 #include "codegen.h"
 #include "rt_parts.h"
+#include "bridge_native_parts.h"
 
 /* Portable directory creation for the `build/` object dir (mirrors main.c). */
 #ifdef _WIN32
@@ -162,21 +163,28 @@ static void src_compat_inc(char *buf, size_t n, const char *src)
         snprintf(buf, n, "src/compat/regex");
 }
 
-/* 片段路径 = LUME_RT_SRC 的同目录 + 片段名。返回非 0 表示放不下。 */
-static int rt_part_path(const char *part, char *buf, size_t n)
+/* 片段路径 = 锚点源文件(rt.c / bridge_native.c)的同目录 + 片段名。
+ * 返回非 0 表示放不下。 */
+static int sibling_part_path(const char *anchor, const char *part,
+                             char *buf, size_t n)
 {
     const char *slash = NULL;
-    for (const char *q = LUME_RT_SRC; *q; q++)
+    for (const char *q = anchor; *q; q++)
         if (*q == '/' || *q == '\\') slash = q;
     if (slash) {
-        size_t d = (size_t)(slash - LUME_RT_SRC) + 1;
+        size_t d = (size_t)(slash - anchor) + 1;
         if (d + strlen(part) >= n) return 1;
-        memcpy(buf, LUME_RT_SRC, d);
+        memcpy(buf, anchor, d);
         snprintf(buf + d, n - d, "%s", part);
     } else {
         snprintf(buf, n, "%s", part);
     }
     return 0;
+}
+
+static int rt_part_path(const char *part, char *buf, size_t n)
+{
+    return sibling_part_path(LUME_RT_SRC, part, buf, n);
 }
 
 /* rt.c 的正文拆在 src/rt_*.inc 里（见 src/rt_parts.h）。陈旧判定必须看全
@@ -196,6 +204,28 @@ static int rt_parts_newest(time_t *newest)
     } while (0);
     RT_PART_LIST(RT_STAT_ONE);
 #undef RT_STAT_ONE
+    return 0;
+}
+
+/* bridge_native.c 同 rt.c：正文拆在 src/bridge_native_*.inc（见
+ * src/bridge_native_parts.h）。--compile-text / --compile-llvm 链的
+ * build/bridge_native_sql.o 是 backend_build_native() 现编、按 mtime 缓存的，
+ * 只比索引文件的 mtime 时"改了片段、没碰索引"就不重编，程序静默链上旧的
+ * 服务端运行时。返回非 0 表示片段缺失（保守地重编）。 */
+static int native_parts_newest(time_t *newest)
+{
+    *newest = 0;
+#define NATIVE_STAT_ONE(p)                                                 \
+    do {                                                                   \
+        char pb[PATH_MAX];                                                 \
+        struct stat ps;                                                    \
+        if (sibling_part_path(LUME_NATIVE_SRC, (p), pb, sizeof pb) != 0 ||  \
+            stat(pb, &ps) != 0)                                            \
+            return 1;                                                      \
+        if (ps.st_mtime > *newest) *newest = ps.st_mtime;                  \
+    } while (0);
+    BNATIVE_PART_LIST(NATIVE_STAT_ONE);
+#undef NATIVE_STAT_ONE
     return 0;
 }
 
@@ -307,7 +337,10 @@ int backend_build_native(char *err, size_t err_size)
 
     struct stat ost;
     int have = stat(nat_obj_path(), &ost) == 0;
-    if (!xt_target() && have && ost.st_mtime >= st.st_mtime)
+    time_t parts_newest = 0;
+    int parts_missing = native_parts_newest(&parts_newest);
+    if (!xt_target() && !parts_missing && have && ost.st_mtime >= st.st_mtime &&
+        ost.st_mtime >= parts_newest)
         return 0;                        /* already up to date */
 
     lume_mkdir("build");
