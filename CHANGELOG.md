@@ -26,6 +26,33 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`builtins.c` (1165 lines) is now an index over seven fragments.**
+  The generic native builtins: `builtins_{a_conv,b_scalar,c_lookup,d_seq,
+  e_multipart,f_regex,g_wrap}.inc` (107/84/140/175/413/84/147 lines). The index
+  keeps the header comment and the five `#include`s: 35 lines.
+
+  The cuts follow the file's own two banners (`native builtins` at 16,
+  `multipart(body, content_type)` at 522) and then the seams between clusters:
+  value/argument conversion (`arg_string`, `str_of_value`, `value_from_map`,
+  `native_print`, the two accumulator defaults), the four scalar converters
+  (`str`/`int`/`float`/`bool`), lookups (`len`/`keys`/`get`/`default_route`/
+  `resolve`/`json`), sequence helpers (`num_str`/`push`/`try`/`stringify`/
+  `typeof`/`error`/`now`/`sort`), the RFC 7578 parser with `multipart()` behind
+  it, `regex_slice` + `str_match`, and finally `vm_native` with the whole block
+  of `b_*` export wrappers. Two cuts had to walk back above a function to keep
+  its leading comment with it (`native_num_str`'s `%.15g`/`%.16g`/`%.17g`
+  round-trip note, `regex_slice`'s NUL-mapping note).
+
+  `g_wrap` deliberately swallows the `P14 gated child processes` banner at 1140
+  -- what follows it is four more one-line `b_*` wrappers, the same register
+  table this fragment is; keeping them together means "the exported wrappers"
+  is one place to look, not two.
+
+  The `BUILTINS_INCS` dependency set needs `filter-out src/builtins_http_%.inc
+  src/builtins_math%.inc`: `builtins_*.inc` matches the fragments of two other
+  TUs, and without the filter editing an HTTP or math builtin would rebuild
+  this one (verified both directions).
+
 - **`codegen.c` (1119 lines) is now an index over five fragments.**
   The text backend's shell: `codegen_{a_util,b_free,c_lambda,d_emit,e_emitmulti}.inc`
   (191/49/114/332/400 lines). The index keeps the header comment, the five
