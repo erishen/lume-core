@@ -6,6 +6,8 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-12
+
 ### Added
 
 - **`make privacy-audit`: the whole object database, judged against a
