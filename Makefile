@@ -455,12 +455,18 @@ BUILTINS_INCS := $(filter-out src/builtins_http_%.inc src/builtins_math%.inc,\
 build/builtins.o build-asan/builtins.o \
 build-pack/builtins.o build-fuzz/builtins.o: $(BUILTINS_INCS)
 
+# codegen_scan.c 是七段 codegen_scan_*.inc 的索引(单 TU)。其中 c_call/d_str/
+# e_tail 三段切在 infer_node_type 同一个函数体内的语句边界上。
+CSCAN_INCS := $(wildcard src/codegen_scan_*.inc)
+build/codegen_scan.o build-asan/codegen_scan.o \
+build-pack/codegen_scan.o build-fuzz/codegen_scan.o: $(CSCAN_INCS)
+
 # 片段依赖全靠 $(wildcard)：模式里拼错一个字符，集合就静默变成空，依赖随之
 # 消失，变体目录会链旧 .o —— 正是这套 *_INCS 一开始要防的幻绿。下面这条门禁
 # 只问一件事：每个集合是否至少解析到一个文件（新增集合记得加进 INCS_SETS）。
 INCS_SETS := LLVM_INCS CG_CALL_INCS CSIG_INCS MATH_INCS CGEXPR_INCS \
              INTERP_INCS BSERVE_INCS HTTP_INCS BNATIVE_INCS \
-             TYPECHECK_INCS PEXPR_INCS CGSTMT_INCS CG_INCS BUILTINS_INCS
+             TYPECHECK_INCS PEXPR_INCS CGSTMT_INCS CG_INCS BUILTINS_INCS CSCAN_INCS
 
 # 循环交给 make 的 foreach 展开：集合名是 make 变量名，$($(v)) 只有在
 # foreach 里才取得到值（写成 shell 的 for v 时 $(v) 是空的，会把全部集合当成空）。
