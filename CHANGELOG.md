@@ -48,6 +48,26 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`llvm_cg_stmt.inc` (1157 lines) is now an index over seven fragments.**
+  `llvm_cg_stmt_{a_arm,b_loop,c_branch,d_def,e_fn,f_json,g_ret}.inc`
+  (64/181/253/240/113/104/195 lines); the index keeps the header and the seven
+  includes: 26 lines. No Makefile change: `LLVM_INCS` is
+  `src/llvm_cg_*.inc` and already covers the new names.
+
+  The seams are function boundaries the file already had: the match-arm scope
+  primitives with the for-in element type, `br_to` with the three loop forms,
+  `cg_if` with the statement dispatcher and `cg_block`, `cg_def` on its own
+  (it is the largest single function and the one place parameters, the return
+  slot and the body are laid out), then `cg_function`/`cg_closure`/
+  `cg_route_handler`, the two JSON helpers a route handler uses, and
+  `cg_handler_ret`.
+
+  One header detail cost a build: the file's first comment closes inline on its
+  third line (`Do not compile this file on its own. */`), so splicing the new
+  fragment table in front of it left a stray `*/` and a stray prose line --
+  "expected ';' after top level declarator" at line 15. The third attempt keeps
+  that sentence inside the rewritten banner.
+
 - **`builtins_math_stochastic.inc` (1206 lines) is now an index over seven
   fragments.** `builtins_math_stoch_{a_special,b_rng,c_rand,d_sim,e_bs,
   f_copula,g_wrap}.inc` (166/142/328/141/200/98/121 lines); the index keeps the
