@@ -8,6 +8,21 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`bridge_serve.c` (1527 lines) is now an index over seven fragments.** The
+  standalone HTTP server was one file with eight `/* ---- ---- */` banners:
+  platform socket glue, JSON emission, the request object, response writers,
+  SSE exports, docroot handling and the accept loop. The banners are now the
+  fragment boundaries -- `bridge_serve_{a_plat,b_json,c_req,d_resp,e_parse,
+  f_static,g_entry}.inc` (166/84/159/158/210/346/351 lines) -- and the file
+  keeps the banner comment, the platform includes and the seven `#include`s:
+  67 lines. Every cut was checked to land at preprocessor depth 0, so no `#if`
+  is split across two files.
+
+  Verified: 1376 non-blank body lines re-join byte for byte, `build/
+  bridge_serve.o` keeps its 214 symbols (names and types identical), all 195
+  corpus files emit identical `.ll`, `make test` 192/192. `BSERVE_INCS` pins
+  the four build directories on the fragments.
+
 - **`interp.c` (1982 lines) is now an index over eight fragments.** The
   tree-walk interpreter already carried eight `/* ---------- ... ---------- */`
   section banners and a table of contents that named them by line number; the

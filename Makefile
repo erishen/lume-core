@@ -406,6 +406,11 @@ INTERP_INCS := $(wildcard src/interp_*.inc)
 build/interp.o build-asan/interp.o \
 build-pack/interp.o build-fuzz/interp.o: $(INTERP_INCS)
 
+# bridge_serve.c 是七段 bridge_serve_*.inc 的索引(单 TU)。同理。
+BSERVE_INCS := $(wildcard src/bridge_serve_*.inc)
+build/bridge_serve.o build-asan/bridge_serve.o \
+build-pack/bridge_serve.o build-fuzz/bridge_serve.o: $(BSERVE_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale

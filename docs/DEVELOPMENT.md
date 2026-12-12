@@ -35,6 +35,7 @@ lume-core/
 │   ├── interp.c             # 树遍历解释器（value stack + jmp_buf 返回展开）+ 内建函数；正文拆在 interp_*.inc，本文件只剩 TOC + 前向声明 + 八条 #include
 │   ├── interp_{a_vm,b_calls,c_eval,d_expr,e_stmt,f_stmtcases,g_seed,h_entry}.inc # interp.c 的正文按原分节横幅切出（单 TU；挂钩见 Makefile 的 INTERP_INCS）
 │   ├── bridge_stub.c        # 桥接替身：route/tool 登记进 VM 表；run() 打印并 exit(2)
+│   ├── bridge_serve.c + bridge_serve_*.inc  # 独立二进制的进程内 HTTP 服务端（socket/JSON/req/响应/SSE/静态文件/入口）；正文拆在七段，本文件只剩横幅注释 + 平台头 + 七条 #include（挂钩见 Makefile 的 BSERVE_INCS）
 │   ├── builtins*.c          # 内建函数族（见下）
 │   ├── loader.c             # 多文件模块加载链（import/export）
 │   ├── vdom.c               # vdom 值：el()/render() 的构造与序列化
