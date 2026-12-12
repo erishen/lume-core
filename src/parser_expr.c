@@ -3,7 +3,8 @@
  * 调用;链内各层(primary/postfix/unary/factor/term/comparison/equality/
  * and/or)仅本文件内部使用。
  *
- * 2026-12-12: 正文按优先级链拆成六段 parser_expr_*.inc, 这里只留头注释与 include:
+ * 2026-12-12: 正文按优先级链分成六段 parser_expr_*.inc。本树只留头注释与
+ * include, 六段按序拼回即原正文 —— 不是改写, 只是排版。
  *
  *   a_istr     s!"..." 插值的单段子解析、istr_build, 以及结构体更新字面量
  *   b_primary  parse_primary 与其实现: 字面量/标识符/分组/闭包/容器字面量
@@ -12,7 +13,8 @@
  *   e_bits     shift → bitand → bitxor → bitor  (整数位运算层)
  *   f_logic    and → or → 三元 → parse_expression 入口
  *
- * 片段先决条件见 Makefile 的 PEXPR_INCS。注释里的“本文件”均指这棵索引树。
+ * 片段先决条件见 Makefile 的 PEXPR_INCS。注释里的“本文件”均指这个翻译单元
+ * (本树是索引 + 片段, 单文件布局的宿主树是拼回来的那一份)。
  */
 
 #include "parser_internal.h"
