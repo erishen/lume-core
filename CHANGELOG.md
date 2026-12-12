@@ -36,15 +36,26 @@ All notable changes to Lume are documented here. The format follows
   into CI, so it had been failing since the codegen split (f5e5e22,
   2026-10-14) while `make test` stayed green.
 
-- **`make lint` now also holds on gcc, and CI runs it.** gcc has no
+- **`make lint` now also holds on gcc, and `make check` runs it.** gcc has no
   `#pragma STDC FP_CONTRACT` support and warns `ignoring '#pragma'`, which
   `-Werror` turned into a build failure on the gcc leg. Both sites (`rt.c`'s
   matmul kernel and `native_matmul` in `builtins_math_quant.inc`) now guard the
   pragma with `#if defined(__clang__)`; gcc never honoured it, so nothing
-  changes there. `ci.yml` runs `make lint` in the ubuntu/macos `test` matrix
-  and in the `gcc:13-bookworm` job, which is what keeps this gate from rotting
-  unseen again. Verified clean on gcc 13.5 (with and without the
-  openssl/sqlite/LLVM dev packages) and on Apple clang 21.
+  changes there. `lint` is a prerequisite of `check`, so the ubuntu/macos test
+  matrix, the `gcc:13-bookworm` job and release-build all exercise it with no
+  per-lane step — that wiring is exactly what was missing while the target sat
+  red. On the Windows lane the vendored musl/TRE regex is filtered out of
+  `LINT_SRCS` (third-party code that mingw gcc 12 flags under `-Wextra`); the
+  Linux/macOS lanes still lint their own `src/compat`. Verified clean on gcc
+  13.5 (with and without the openssl/sqlite/LLVM dev packages), mingw gcc 12
+  in the Windows configuration, and Apple clang 21.
+
+- **The sql serve leg left `tx-cleanup.db` in the repo root after every run.**
+  The fixture's db path is relative on purpose (cwd is the repo root, and a
+  Windows run has no `/tmp` to point at), and `tests/native_backends.sh` only
+  removed the file *before* starting the server — so each `make test` left an
+  8KB sqlite file behind and a stale one silently carried rows into the next
+  run. It is removed after the leg now, pass or skip.
 
 ## [0.15.1] - 2026-12-05
 
