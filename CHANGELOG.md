@@ -6,6 +6,24 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`make check-inc-globs` fails when a fragment set resolves to no files.**
+  Every fragment dependency is `$(wildcard src/<set>_*.inc)`; a typo in one of
+  those patterns makes the set silently empty, the dependency disappears, and
+  the variant directories (`build-asan/`, `build-pack/`, `build-fuzz/`) link
+  stale objects -- the exact failure the `*_INCS` sets exist to prevent. The
+  target asks one question per set: does it resolve to at least one file? It is
+  wired into `make check`, and `INCS_SETS` is the list a new set must be added
+  to.
+
+  Two details that mattered. The loop is expanded with `foreach`, not a shell
+  `for`: set names are make variable names, so `$($(v))` only has a value
+  inside a make-level loop. And the check reports only the sets that are empty
+  rather than failing wholesale -- a mutation that renamed the `cgexpr_*.inc`
+  pattern printed one line naming `CGEXPR_INCS` and nothing else, which is what
+  makes the message actionable.
+
 ### Changed
 
 - **`codegen.c` (1119 lines) is now an index over five fragments.**
