@@ -26,6 +26,33 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`codegen_scan.c` (1060 lines) is now an index over seven fragments, and
+  `infer_node_type` is cut three ways inside one function.**
+  `codegen_scan_{a_shape,b_infer,c_call,d_str,e_tail,f_infer,g_scan}.inc`
+  (89/55/198/172/99/147/272 lines). The index keeps the header, the ten
+  includes and the two forward declarations: 50 lines.
+
+  `infer_node_type` is 676 lines and one `case N_CALL` of it is 469, so the
+  seams had to go inside the function: `c_call` (namespace member, closure
+  variable, HOF, len/env/argv/now/conversions/sqlite/tx/handler/try/range/sort),
+  `d_str` (string tools and scalar casts), `e_tail` (json/get/native fallback
+  and the case's closing brace). Fragments are plain text spliced into one
+  translation unit, so a case body spanning three files is legal — but it is
+  also why `tests/case-parity.sh` had to change, below.
+
+- **`tests/case-parity.sh` reads the text-side `infer_node_type` through a
+  spliced TU.** No single file holds that function end to end any more, and
+  `body()` needs a column-0 closing brace, so the old path extracted nothing --
+  which the script correctly reports as "one side extracted nothing" and then
+  fails. The new `tu INDEX GLOB` helper concatenates an index with its
+  fragments in include order (wildcard order for every index in this tree) and
+  hands `body()` the result; the glob is checked non-empty first, since `cat`
+  with an unmatched pattern reads stdin and hangs the run.
+
+  Mutation-tested: renaming one case label inside `codegen_scan_b_infer.inc`
+  makes the tripwire print the asymmetric label and exit 1; restoring it exits
+  0.
+
 - **`builtins.c` (1165 lines) is now an index over seven fragments.**
   The generic native builtins: `builtins_{a_conv,b_scalar,c_lookup,d_seq,
   e_multipart,f_regex,g_wrap}.inc` (107/84/140/175/413/84/147 lines). The index

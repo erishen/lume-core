@@ -17,11 +17,21 @@
 # parity); this catches the missing-case class statically.
 #
 # Both sides are split into per-section files, so the extraction paths below
-# point at the file that holds each function: on the text side infer_node_type
-# lives in codegen_scan.c, the builtin branches in cgcall_d_collections.inc and
-# the container helper tables in codegen_lit.c; on the LLVM side
-# (llvm_codegen.c textually includes llvm_cg_expr/lit/call/stmt/scan.inc) they
-# are llvm_cg_scan.inc, llvm_cg_call_bi_collections.inc and llvm_cg_lit.inc.
+# point at the file that holds each function: on the text side the builtin
+# branches live in cgcall_d_collections.inc and the container helper tables in
+# codegen_lit.c; on the LLVM side (llvm_codegen.c textually includes
+# llvm_cg_expr/lit/call/stmt/scan.inc) they are llvm_cg_scan.inc,
+# llvm_cg_call_bi_collections.inc and llvm_cg_lit.inc.
+#
+# infer_node_type is the exception: it is 676 lines of switch, so the text side
+# spread it over codegen_scan_{b_infer,c_call,d_str,e_tail,f_infer}.inc and no
+# single file holds it end to end. `body` needs a column-0 closing brace, so
+# grepping the index or any one fragment extracts nothing -- and that reads as
+# "one side extracted nothing" (see compare). The text side is therefore read
+# through `tu`, which concatenates an index with its fragments in include order
+# (wildcard order for every index in this tree) so a function that crosses a
+# fragment boundary is contiguous again. Any future split of the LLVM copy gets
+# the same treatment instead of pointing at whichever fragment looks likely.
 #
 # Fragments, not the indexes: codegen_call.c and rt.c are include-only indexes
 # now, so a path naming them would extract nothing -- and an empty extraction
@@ -35,6 +45,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' 0
 
 fail=0
+
+# tu INDEX GLOB -- print a translation unit with its fragments spliced in.
+# The glob must resolve to at least one file: `cat` with an unmatched pattern
+# reads stdin and hangs the check, and an empty TU would extract nothing.
+tu() {
+    if ! ls $2 > /dev/null 2>&1; then
+        echo "case-parity: no fragments match $2 (needed by $1)" >&2
+        exit 1
+    fi
+    cat "$1" $(ls $2) > "$tmp/tu.c"
+    printf '%s\n' "$tmp/tu.c"
+}
 
 # body FILE DEF-PATTERN -- print the function body from its definition line
 # to the first column-0 closing brace.
@@ -91,7 +113,8 @@ compare() {
 # ---- infer_node_type: both emitters' private copies -----------------------
 # The `$` anchor skips the forward declaration (`...Node *n);`), which would
 # otherwise be picked first and slice out the wrong region.
-scan_infer=$(body src/codegen_scan.c 'infer_node_type(CG \*g, Node \*n)$')
+scan_infer=$(body "$(tu src/codegen_scan.c 'src/codegen_scan_*.inc')" \
+                  'infer_node_type(CG \*g, Node \*n)$')
 llvm_infer=$(body src/llvm_cg_scan.inc 'static Type \*infer_node_type(CG \*g, Node \*n)$')
 compare "infer_node_type case labels" \
         "$(labels "$scan_infer")" "$(labels "$llvm_infer")"

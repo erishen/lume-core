@@ -49,6 +49,7 @@ lume-core/
 │   ├── rt.c + rt_*.inc      # 原生运行时（不在 SRCS，由 backend.c 在 --compile 时裸 cc 编成 build/rt.o 并链进产物）；正文拆在 rt_{01..08}_*.inc，rt.c 是索引 + TOC，清单见 rt_parts.h
 │   ├── codegen.c + codegen_internal.h  # 原生发射入口（CG context、容器助手、codegen_emit_ir）
 │   ├── codegen_{types,expr,scan,sig,stmt}.c   # 按原注释区段切分（纯搬移）
+│   ├── codegen_scan_*.inc  # 类型推断/块扫描 codegen_scan.c 的正文（形状原语/infer 前四 case/N_CALL 三段/其余 case/scan_stmt 七段）；其中 c_call、d_str、e_tail 切在 infer_node_type 同一函数体内的语句边界上，所以 tests/case-parity.sh 拼 TU 再提取而不是 grep 单个文件
 │   ├── codegen_{lit,call,match,print}.c       # expr 段二次切分：字面量/调用/match/print
 │   ├── irbuf.c              # IR 文本缓冲（文本后端专用）
 │   ├── backend.c / backend_llvm.c   # 两条原生后端的编排与链接收尾
