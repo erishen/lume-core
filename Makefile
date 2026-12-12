@@ -441,6 +441,13 @@ CGSTMT_INCS := $(wildcard src/codegen_stmt_*.inc)
 build/codegen_stmt.o build-asan/codegen_stmt.o \
 build-pack/codegen_stmt.o build-fuzz/codegen_stmt.o: $(CGSTMT_INCS)
 
+# codegen.c 是五段 codegen_*.inc 的索引(单 TU)。codegen_stmt_*.inc 是另一个
+# TU(codegen_stmt.c)的片段, 用 filter-out 排掉, 否则改语句后端会连累这里重编。
+CG_INCS := $(filter-out src/codegen_stmt_%.inc,$(wildcard src/codegen_*.inc))
+build/codegen.o build-asan/codegen.o \
+build-pack/codegen.o build-fuzz/codegen.o: $(CG_INCS)
+
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale

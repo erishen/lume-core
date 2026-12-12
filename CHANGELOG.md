@@ -8,6 +8,30 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`codegen.c` (1119 lines) is now an index over five fragments.**
+  The text backend's shell: `codegen_{a_util,b_free,c_lambda,d_emit,e_emitmulti}.inc`
+  (191/49/114/332/400 lines). The index keeps the header comment, the five
+  includes, the `cg_free` forward declaration and the five `#include`s: 51 lines.
+
+  `d_emit` and `e_emitmulti` are the two mirrored emitters: `codegen_emit_ir`
+  (single module) and `codegen_emit_ir_multi` (imported modules join, extra
+  "module-unique symbols" pass). Both were already written as the same eight
+  banner-separated passes, and both are single functions, so each stays whole --
+  splitting them at the banners would have produced eight tiny fragments
+  duplicated between the two paths, which is harder to read than the two
+  functions side by side.
+
+  `CG_INCS` needs `filter-out src/codegen_stmt_%.inc`: the obvious
+  `$(wildcard src/codegen_*.inc)` also matches the other translation unit's
+  fragments, so touching a statement fragment rebuilt `codegen.o` for nothing.
+  Checked both directions: touching `codegen_stmt_a_assign.inc` no longer
+  rebuilds it, touching `codegen_e_emitmulti.inc` still does.
+
+  Verified: every fragment is a byte-identical slice of the original;
+  `build/codegen.o` keeps its 109 symbols with identical names and types; all
+  195 corpus files emit byte-identical `.ll` with identical exit codes;
+  `make test` 192/192; `make check` green.
+
 - **`codegen_stmt.c` (1184 lines) is now an index over six fragments.**
   The statement half of the text backend: `codegen_stmt_{a_assign,b_loops,
   c_stmt,d_route,e_ret,f_fn}.inc` (85/285/216/174/173/206 lines). The index
