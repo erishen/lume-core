@@ -37,6 +37,7 @@ lume-core/
 │   ├── bridge_stub.c        # 桥接替身：route/tool 登记进 VM 表；run() 打印并 exit(2)
 │   ├── bridge_serve.c + bridge_serve_*.inc  # 独立二进制的进程内 HTTP 服务端（socket/JSON/req/响应/SSE/静态文件/入口）；正文拆在七段，本文件只剩横幅注释 + 平台头 + 七条 #include（挂钩见 Makefile 的 BSERVE_INCS）
 │   ├── builtins*.c          # 内建函数族（见下）
+│   ├── builtins_http_*.inc  # 出站 HTTP(S) 内建与入站 SSE 的正文，按 SSRF/URL/连接/代理/报文/内建/流式/推送 八段拆出；builtins_http.c 是索引（关掉 HTTP 时整组不进 SRCS，挂钩见 Makefile 的 HTTP_INCS）
 │   ├── loader.c             # 多文件模块加载链（import/export）
 │   ├── vdom.c               # vdom 值：el()/render() 的构造与序列化
 │   ├── rt.c + rt_*.inc      # 原生运行时（不在 SRCS，由 backend.c 在 --compile 时裸 cc 编成 build/rt.o 并链进产物）；正文拆在 rt_{01..08}_*.inc，rt.c 是索引 + TOC，清单见 rt_parts.h

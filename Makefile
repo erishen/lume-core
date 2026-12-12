@@ -411,6 +411,12 @@ BSERVE_INCS := $(wildcard src/bridge_serve_*.inc)
 build/bridge_serve.o build-asan/bridge_serve.o \
 build-pack/bridge_serve.o build-fuzz/bridge_serve.o: $(BSERVE_INCS)
 
+# builtins_http.c 是八段 builtins_http_*.inc 的索引(单 TU)。关掉 HTTP 时整个
+# 文件连同片段一起不进 SRCS,这条规则就只对启用 HTTP 的目录有意义。
+HTTP_INCS := $(wildcard src/builtins_http_*.inc)
+build/builtins_http.o build-asan/builtins_http.o \
+build-pack/builtins_http.o build-fuzz/builtins_http.o: $(HTTP_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale

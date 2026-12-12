@@ -8,6 +8,24 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`builtins_http.c` (1494 lines) is now an index over eight fragments.**
+  The outbound HTTP(S) builtins plus the inbound SSE leg, cut at the `/* ---- */
+  banners the file already carried: `builtins_http_{a_ssrf,b_url,c_conn,
+  d_proxy,e_msg,f_call,g_stream,h_tail}.inc` (73/113/210/183/165/197/273/189
+  lines). The index keeps the banner comment, the includes, the tunable
+  `#define`s and the eight `#include`s: 105 lines.
+
+  Cuts were asserted to sit at preprocessor depth 0 and outside any
+  backslash-continued macro -- the file is full of `#if defined(HAVE_OPENSSL)`
+  regions, and the TLS-on / TLS-off builds compile different text from the same
+  fragments, so a split inside one of those would only show up in the opt-out
+  lane.
+
+  Verified: 1320 non-blank body lines re-join byte for byte; `build/
+  builtins_http.o` keeps its 234 symbols with identical names and types; all
+  195 corpus files emit byte-identical `.ll`; `make test` 192/192; `make check`
+  green. `HTTP_INCS` pins the four build directories on the fragments.
+
 - **`llvm_cg_expr.inc` (1518 lines) is now an index over six fragments.** The
   libLLVM emitter's expression surface, cut along the same thematic seams as
   the text backend's `cgexpr_*.inc`: `llvm_cg_expr_{a_leaves,b_eq,c_binary,
