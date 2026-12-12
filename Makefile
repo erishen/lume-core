@@ -461,6 +461,18 @@ CSCAN_INCS := $(wildcard src/codegen_scan_*.inc)
 build/codegen_scan.o build-asan/codegen_scan.o \
 build-pack/codegen_scan.o build-fuzz/codegen_scan.o: $(CSCAN_INCS)
 
+# 两个源树卫生门禁。check-frag-refs：每个 src/*.inc 必须恰好被一个文件
+# include（孤儿片段不进任何编译，悬空 include 只在编到那个 TU 时才炸）；
+# check-file-size：任何一个 .c/.inc 不得超过 1000 行 —— 拆分的目的就是不让
+# 单个文件大到读不完，这条线放在门禁里而不是注释里。
+check-frag-refs:
+	@chmod +x tests/check-frag-refs.sh
+	@./tests/check-frag-refs.sh
+
+check-file-size:
+	@chmod +x tests/check-file-size.sh
+	@./tests/check-file-size.sh
+
 # 片段依赖全靠 $(wildcard)：模式里拼错一个字符，集合就静默变成空，依赖随之
 # 消失，变体目录会链旧 .o —— 正是这套 *_INCS 一开始要防的幻绿。下面这条门禁
 # 只问一件事：每个集合是否至少解析到一个文件（新增集合记得加进 INCS_SETS）。
@@ -526,7 +538,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
