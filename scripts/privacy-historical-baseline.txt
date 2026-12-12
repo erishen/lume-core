@@ -1,0 +1,45 @@
+# Historical privacy baseline -- read before editing.
+#
+# Each line is one blob id whose findings are ACCEPTED, because the blob sits in
+# this repository's *public history* and removing it would take a force-push.
+# All 19 entries are versions of CHANGELOG.md written before the scrub commit
+# ("fix(privacy): guard grows a private-name list and neutralises CHANGELOG"):
+# one private repo name appeared in a sentence about the OHLC indicator
+# builtins, next to a claim that the repo has a Python ETL. Nothing else is in
+# here -- no build-machine path, no credential, no second name. The name itself
+# is not spelled out in this file either; the guard's own rule would flag it.
+#
+# Why blob ids and not a pattern: an id hashes its content, so new content is a
+# new id. A leak committed tomorrow therefore cannot hide behind an entry below,
+# and `make privacy-audit` turns red on it. That is the whole point of the file:
+# without it the audit is red on every run for reasons nobody can act on, and a
+# gate that is always red is a gate nobody reads.
+#
+# Excused blobs are counted in the audit's output on every run, so this list
+# cannot quietly become "everything is fine". `make privacycheck` (HEAD scope)
+# never consults it: excusing what you are about to commit is the one thing this
+# mechanism must not be able to do.
+#
+# Prune an entry only after the blob is gone from the object database (a scrub,
+# or a fresh clone that never had it). The audit warns about entries it no
+# longer sees instead of failing on them.
+
+03c882b4e5a8d6e27a9bbf982031d41f97028da0
+0b89e8c617e28e0a46f2232bd943326ebe4998d1
+1e2566f7e4b550f60ef9b31b868a3b1f050a2495
+26c07a949ce8f0153d0b7a563305d1d71cba56b1
+676f2f831739168a96a884d58b219228a741b10b
+75982451c9de1ab9d9ff9aa70631f7d7e49914b5
+7bf852ee7086681e623de323be452e1c34a734d7
+86543cb387e7e3980634123776203d661058f59c
+8e8a9bd981d7ec4216fe2b3072f38e938ac09cf1
+90c56509ab85beb1caa5113893f9f61fa9007b9c
+a31d2be1245d16c7740561fd32833fca519c2aaa
+bbbae5196ff65bad818eb75057e3497fb0ad7a40
+bd4a5c7cac102c7a4c06a9ed449b27f699f9d4ab
+d6f87c9c22cc027cf61e41950143d5009e131693
+e1e60aaa18be26d4ec8795034b705a80c00ab48b
+e2c1e4d39a48d275b8704f534bc4b0f73e1a330c
+e710e2c7984f115e33dfc5e4004cefdcd6333a36
+e8b68f27a90db54a349e6c2a29f42ed2a5daea62
+f9ac57d56b7ac484bb11c57d7fb96cf27bd134bc

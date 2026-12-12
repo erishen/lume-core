@@ -8,6 +8,38 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`make privacy-audit`: the whole object database, judged against a
+  recorded baseline.** `check-repo-privacy.py --all` was red on every run for a
+  reason nobody could act on: this repository's public history carries a private
+  repo name in 19 versions of `CHANGELOG.md`, and removing them would take a
+  force-push. A gate that is permanently red is a gate nobody reads -- and the
+  one leak that *could* still be fixed (a new one) would have been buried in the
+  same output.
+
+  `--all --baseline <file>` excuses findings by **blob id**, which is the safe
+  granularity: an id hashes its content, so new content is a new id and a fresh
+  leak cannot hide behind an excused entry. The baseline is refused unless
+  `--all` is given -- excusing the tree you are about to commit is the one thing
+  it must never do -- and the audit prints how many blobs it excused on every
+  run, so the list cannot quietly become the whole answer. Entries that no
+  longer resolve (history scrubbed) are warnings with "prune this", not
+  failures.
+
+  `scripts/privacy-historical-baseline.txt` holds those 19 ids and says what
+  they contain, without spelling it. Verified by mutation: drop one entry and
+  the audit fails naming exactly that blob; add a nonexistent id and it warns
+  instead of passing silently; shorten an id to 10 chars and it is refused
+  (`--baseline` needs a full 40). The guard's self-test grew the matching
+  cases: listed id excused, unlisted id not, empty baseline excused nothing,
+  worktree entry (no id) never excused, short id rejected -- 5 rules live.
+
+  Same commit: four source-tree gate targets that were missing from `.PHONY`
+  (`check-inc-globs`, `check-frag-refs`, `check-file-size`, `special-fn-parity`)
+  are listed now. Without that, a stray file in the repo root with the gate's
+  name makes make skip the gate and exit 0 -- the exact failure the `.PHONY`
+  comment above the list warns about, and the four gates most likely to be
+  skimmed because their names look like files.
+
 - **`make check-inc-globs` fails when a fragment set resolves to no files.**
   Every fragment dependency is `$(wildcard src/<set>_*.inc)`; a typo in one of
   those patterns makes the set silently empty, the dependency disappears, and

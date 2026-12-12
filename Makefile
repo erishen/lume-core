@@ -1144,10 +1144,17 @@ ir-check: all
 # treecheck 只认 /Users|/home/<name>; 2026-11-07 审计发现公开历史里还有私有
 # 工作区名混在编译过的 CGI 二进制中, 凭据形态与敏感文件名同样无人拦。
 # check-repo-privacy.py 按字节扫 HEAD 全部 blob(含二进制)覆盖四类判据, 并
-# 在每次运行前自检正则仍生效(防「绿但什么都没查」)。只扫 HEAD; --all 是
-# 手动审计, 不挂 CI(已公开历史需重写才能清, 挂上只会永远红)。
+# 在每次运行前自检正则仍生效(防「绿但什么都没查」)。
+# 历史口径是另一条 (make privacy-audit): 全对象库 + 一份显式基线
+# scripts/privacy-historical-baseline.txt。已公开历史里那 19 个 CHANGELOG
+# blob 清不掉(要 force-push), 但基线是按 blob id 认领的 —— id 是内容哈希,
+# 新泄露必然是新 id, 于是「永远红」变成「只有新泄露才红」。基线永不作用于
+# HEAD 口径(--baseline 不带 --all 会被直接拒绝)。
 privacycheck:
 	@python3 scripts/check-repo-privacy.py
+
+privacy-audit:
+	@python3 scripts/check-repo-privacy.py --all --baseline scripts/privacy-historical-baseline.txt
 
 clean:
 	rm -rf build build-pack bin build-asan
@@ -1343,7 +1350,9 @@ endif
 # other mkdir-only directory targets above.
 .PHONY: all build bin build-asan build-pack check dump vscode-cpp test clean asan native native-text \
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
-         treecheck privacycheck ir-check letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
+         treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
+         check-file-size special-fn-parity \
+         letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
