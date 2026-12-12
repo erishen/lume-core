@@ -29,6 +29,7 @@ Value b_contains(VM *vm, int argc, Value *args);
 Value b_split(VM *vm, int argc, Value *args);
 Value b_join(VM *vm, int argc, Value *args);
 Value b_substr(VM *vm, int argc, Value *args);
+Value b_url_encode(VM *vm, int argc, Value *args);
 /* fmt_cents: integer cents -> fixed-decimal string (P20-1, 2026-12-05). */
 Value b_fmt_cents(VM *vm, int argc, Value *args);
 Value b_crypt_sha512(VM *vm, int argc, Value *args);
