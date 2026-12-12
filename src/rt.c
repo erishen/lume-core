@@ -3521,7 +3521,14 @@ double lume_bi_mean(const LumeList *l)
  * native reports a proper error, mirroring the quant-builtin convention. */
 LumeList *lume_bi_matmul(const LumeList *A, const LumeList *B)
 {
+    /* gcc has no FP_CONTRACT support and warns "ignoring #pragma" for it —
+     * a warning that -Werror turns into a build failure under `make lint`.
+     * Guarded rather than silenced tree-wide (-Wno-unknown-pragmas would
+     * also hide a genuine typo'd pragma): on gcc the pragma was already a
+     * no-op, so this changes nothing it does today. */
+#if defined(__clang__)
     #pragma STDC FP_CONTRACT OFF
+#endif
     if (!A || !B) return lume_list_new();
     int64_t m = lume_list_len(A), p = lume_list_len(B);
     LumeList *result = lume_list_new();

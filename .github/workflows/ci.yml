@@ -61,6 +61,15 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev libsqlite3-dev
 
+      # `make lint` (-Wall -Wextra -Wshadow -Wstrict-prototypes -Werror) runs
+      # before the build so a shadowed variable fails in seconds instead of
+      # after a full matrix. The warning set is a property of the compiler, not
+      # the OS, and this matrix is the only leg that sees both: clang on macOS,
+      # gcc on ubuntu. The target went red in 2026-10 (the codegen split) and
+      # stayed red because nothing in CI ever invoked it; the bookworm job
+      # below adds gcc 13.
+      - run: make lint
+
       # `make check` is the fast leg: the parser/type checker against every
       # example. `make test` adds the interpreter unit tests, the crypto unit
       # test, both native emitters and the backend parity check.
@@ -99,6 +108,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
       - name: container deps (libcrypt / libsqlite3 / clang / python3)
         run: apt-get update && apt-get install -y libcrypt-dev libsqlite3-dev clang python3
+      # gcc 13 warns where clang does not (the STDC FP_CONTRACT pragma is the
+      # one that already bit: gcc has no support for it and -Werror turned the
+      # "ignoring #pragma" note into a failure). Linting here keeps the gate
+      # honest on the toolchain nobody develops on.
+      - run: make HAVE_LLVM=0 lint
       - run: make HAVE_LLVM=0 check
       - run: make HAVE_LLVM=0 test
 

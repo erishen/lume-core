@@ -1692,7 +1692,12 @@ static void native_obv(VM *vm, int argc, Value *args, Value *out) {
  * 累加)——与 linalg.mat_mul 的纯 lume 三重循环逐位一致。非法输入
  * (空 / 非数字 / 行长不齐)一律 vm_set_error。 */
 static void native_matmul(VM *vm, int argc, Value *args, Value *out) {
+    /* 同 rt.c lume_bi_matmul:gcc 不实现 FP_CONTRACT,会对这条 pragma 报
+     * "ignoring" 警告(在 -Werror 的 make lint 下直接失败),所以只对 clang 生效。
+     * 对 gcc 而言它本来就没生效过,护栏不改变任何现有行为。 */
+#if defined(__clang__)
     #pragma STDC FP_CONTRACT OFF
+#endif
     ObjList *A, *B;
     if (argc < 2 || !arg_list(vm, args[0], &A) || !arg_list(vm, args[1], &B)) return;
     int m = A->count, p = B->count;
