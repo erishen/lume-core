@@ -83,6 +83,21 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`tests/case-parity.sh` compared nothing, in two independent ways.** Its
+  `str()` section anchored on `if (strcmp(bname, "str") == 0) {` and a
+  `} else if (strcmp(bname, "int")` terminator, neither of which the branch
+  chain has ever contained (the conversion group is written `== 0 ||` and the
+  chain has no `else if` ladder), so that section diffed two empty label sets
+  and reported `ok` every run. And it compared through `diff <(...)`, which a
+  plain `/bin/sh` rejects as a syntax error; the failed substitution left the
+  diff empty, so under `sh` all five sections reported `ok` without comparing
+  anything. Now the section extracts the real block boundary, both sides are
+  read from the fragments that hold them (`cgcall_d_collections.inc`,
+  `llvm_cg_call_bi_collections.inc`), `compare` runs on temp files so it works
+  under any shell, and an empty extraction is a failure rather than agreement.
+  Verified by injecting a single `case TY_PROBE9:` into the text side: the
+  check now fails with the label diff and goes green once removed.
+
 - **The three native-emitter gates were still scanning two files that are now
   indexes.** `spawn-native-gate`, `stream-native-gate` and `sse-native-gate`
   each asserted that a builtin has no native surface by grepping a hard-coded

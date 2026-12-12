@@ -18,13 +18,21 @@
 #
 # Both sides are split into per-section files, so the extraction paths below
 # point at the file that holds each function: on the text side infer_node_type
-# lives in codegen_scan.c, the str() builtin branch in codegen_call.c and the
-# container helper tables in codegen_lit.c; on the LLVM side (llvm_codegen.c
-# textually includes llvm_cg_expr/lit/call/stmt/scan.inc) they are
-# llvm_cg_scan.inc, llvm_cg_call.inc and llvm_cg_lit.inc.
+# lives in codegen_scan.c, the builtin branches in cgcall_d_collections.inc and
+# the container helper tables in codegen_lit.c; on the LLVM side
+# (llvm_codegen.c textually includes llvm_cg_expr/lit/call/stmt/scan.inc) they
+# are llvm_cg_scan.inc, llvm_cg_call_bi_collections.inc and llvm_cg_lit.inc.
+#
+# Fragments, not the indexes: codegen_call.c and rt.c are include-only indexes
+# now, so a path naming them would extract nothing -- and an empty extraction
+# used to compare equal to an empty extraction, i.e. report parity. `compare`
+# therefore fails on an empty side instead of diffing it.
 
 set -u
 cd "$(dirname "$0")/.." || exit 1
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' 0
 
 fail=0
 
@@ -48,13 +56,29 @@ labels() {
 }
 
 # compare NAME LEFT RIGHT -- symmetric difference of two label sets.
+#
+# Sides go through temp files rather than process substitution: `<(...)` is a
+# syntax error under a plain /bin/sh, and the failed substitution left $d empty,
+# which read as "no difference" -- five green lines from a script that had
+# not compared anything. An empty side is its own failure for the same reason:
+# extraction that matches nothing is what a moved function looks like here.
 compare() {
     name=$1
-    d=$(diff <(printf '%s\n' "$2") <(printf '%s\n' "$3"))
+    if [ -z "$2" ] || [ -z "$3" ]; then
+        echo "FAIL case-parity $name: one side extracted nothing"
+        echo "    (empty label set == the path in this script no longer holds"
+        echo "     that branch; fix the path, do not read it as parity)"
+        fail=1
+        return
+    fi
+    printf '%s\n' "$2" > "$tmp/left"
+    printf '%s\n' "$3" > "$tmp/right"
+    d=$(diff "$tmp/left" "$tmp/right")
     if [ -n "$d" ]; then
         echo "FAIL case-parity $name: the two emitters' copies disagree:"
         echo "$d" | sed 's/^/    /'
-        echo "    (< is codegen_scan.c / codegen_call.c / codegen_lit.c, > is llvm_cg_scan.inc / llvm_cg_call.inc / llvm_cg_lit.inc)"
+        echo "    (< is codegen_scan.c / cgcall_d_collections.inc / codegen_lit.c,"
+        echo "     > is llvm_cg_scan.inc / llvm_cg_call_bi_collections.inc / llvm_cg_lit.inc)"
         echo "    a label known to one copy but not the other is the"
         echo "    missing-case drift this tripwire exists for -- add the"
         echo "    case to both or document why they must differ."
@@ -73,16 +97,20 @@ compare "infer_node_type case labels" \
         "$(labels "$scan_infer")" "$(labels "$llvm_infer")"
 
 # ---- str() operand switch: both emitters' builtin-call branches -----------
-# The branch starts at `if (strcmp(bname, "str") == 0) {` and ends where the
-# int/float sibling begins.
+# The conversion group starts at `if (strcmp(bname, "str") == 0 ||` -- str,
+# string, int, float, stringify and json all share one block, dispatched by the
+# `is_str` test inside it -- and runs to the next builtin branch at the same
+# indentation. (It used to anchor on `== 0) {` plus a `} else if (... "int")`
+# terminator; the chain has never contained either, so this section compared
+# two empty extractions from the day it was written.)
 str_branch() {
-    awk '/if \(strcmp\(bname, "str"\) == 0\) \{/ { f = 1 }
-         f { print }
-         f && /\} else if \(strcmp\(bname, "int"\)/ { exit }' "$1"
+    awk '/^    if \(strcmp\(bname, "str"\)/ && !inb { inb = 1; start = NR }
+         inb && NR > start && /^    if \(strcmp\(bname, / { exit }
+         inb { print }' "$1"
 }
 compare "str() branch TY labels" \
-        "$(labels "$(str_branch src/codegen_call.c)")" \
-        "$(labels "$(str_branch src/llvm_cg_call.inc)")"
+        "$(labels "$(str_branch src/cgcall_d_collections.inc)")" \
+        "$(labels "$(str_branch src/llvm_cg_call_bi_collections.inc)")"
 
 # ---- container helper tables: list_push_fn / map_put_fn / map_get_fn ------
 # Same dual-copy class as infer_node_type: each emitter picks the runtime
