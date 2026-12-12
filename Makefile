@@ -526,7 +526,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs backend-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -2022,6 +2022,14 @@ route-cap-test: all
 backend-parity:
 	@chmod +x scripts/check-backend-parity.sh
 	@./scripts/check-backend-parity.sh
+
+# 随机/特殊函数的数值核心在两侧各有一份手抄副本：解释器用
+# builtins_math_stoch_*.inc（不链 rt.c），编译产物用 rt_0*.inc。文件头写着
+# "byte-for-byte in step"，此前只靠自觉。这条门禁逐函数比对（忽略注释、
+# 折叠 rng_next/bi_rng_next 的命名差），单侧改动会直接失败。
+special-fn-parity:
+	@chmod +x tests/special-fn-parity.sh
+	@./tests/special-fn-parity.sh
 
 # release.yml 的 tag 断言只读 Makefile 的版本。CHANGELOG.md 的标题是第二处
 # 手写的版本号, 每次 push/PR 都对齐一次, 免得发版时才发现问题。
