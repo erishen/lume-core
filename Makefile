@@ -423,6 +423,12 @@ BNATIVE_INCS := $(wildcard src/bridge_native_*.inc)
 build/bridge_native.o build-asan/bridge_native.o \
 build-pack/bridge_native.o build-fuzz/bridge_native.o: $(BNATIVE_INCS)
 
+# typecheck.c 是七段 typecheck_*.inc 的索引(单 TU)。typecheck_expr.c /
+# typecheck_stmt.c 不在这套片段里 —— 它们是独立 TU, 有自己的 .o。
+TYPECHECK_INCS := $(wildcard src/typecheck_*.inc)
+build/typecheck.o build-asan/typecheck.o \
+build-pack/typecheck.o build-fuzz/typecheck.o: $(TYPECHECK_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale

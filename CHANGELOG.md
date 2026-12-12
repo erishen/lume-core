@@ -8,6 +8,32 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`typecheck.c` (1223 lines) is now an index over seven fragments.**
+  The static checker's own half of the front end -- `typecheck_expr.c` and
+  `typecheck_stmt.c` were already separate translation units: `typecheck_
+  {a_types,b_report,c_free,d_scope,e_decls,f_rules,g_entry}.inc`
+  (220/115/45/257/186/112/263 lines). The index keeps the header comment, the
+  two includes and the seven `#include`s: 50 lines.
+
+  The cuts follow the file's own seams rather than line counts. `d_scope` holds
+  the two data tables that matter most for reviews -- `LUME_BUILTIN_NAMES[]` and
+  `LUME_BUILTIN_SIG[]`, the single source of truth for builtin names and their
+  arity bounds -- together with the scope primitives that read them. `f_rules`
+  is the assignability core (`type_compat`, `is_bool_ok`, `arith_result`);
+  `g_entry` is `type_check_module`'s two passes.
+
+  One cut needed walking back: the fragment boundary for `c_free` sits at the
+  comment block above `ck_free`, not at its signature, or the function would
+  have been separated from the paragraph explaining that it only frees the
+  checker's own bookkeeping.
+
+  Verified: every fragment is a byte-identical slice of the original covering
+  lines 27..1224; `build/typecheck.o` keeps its 365 symbols with identical
+  names and types; all 195 corpus files emit byte-identical `.ll` with
+  identical exit codes (the 97 negative fixtures are what actually exercise
+  this file); `make test` 192/192; `make check` green. `TYPECHECK_INCS` pins the
+  four build directories on the fragments.
+
 - **`bridge_native.c` (1493 lines) is now an index over seven fragments.**
   The VM-free server runtime the native backends link (`lume_srv_*`,
   `lume_bi_*`): `bridge_native_{a_lock,b_sock,c_url,d_file,e_json,f_http,
