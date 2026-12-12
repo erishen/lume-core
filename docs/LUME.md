@@ -50,7 +50,8 @@ make asan             # 用 ASan/UBSan 重编并跑单测
 - **模块**:`import "lib.lume" as lib;`,`export let/func` 才会被外部看到。
   见 `examples/modules/`。
 - **运行与退出**:没有 `main()` 时脚本跑完就结束;有 `main()` 返回整数,
-  那个整数就是进程退出码。纯脚本跑完会打一行
+  那个整数就是进程退出码。纯计算脚本跑完是**静默**的;只有声明了
+  `route`/`server`/`tool`/`verbs` 却没调 `run()` 的脚本,才会在 stderr 打一行
   `lume: note: script completed without run()`,不是报错。
 
 ---
@@ -235,7 +236,8 @@ bin/lume-core [选项] <脚本.lume>
 `--check` 会静态扫描入口脚本顶层:若声明了 `route`/`server`/`tool`/`verbs`
 等服务端入口,却没有顶层 `run()` 调用,会在 stderr 打印一条 warning(P20-3)。
 warning 不改变退出码(仍是 0),所以只声明路由、由 importer 调用的库文件照常通过;
-真正执行时仍会打印 `note: script completed without run()`。
+真正执行时用的是同一套判定:只有这种"声明了入口却没 `run()`"的脚本才会打印
+`note: script completed without run()`,纯计算脚本两端都静默。
 
 没装 `llvm-config` 时 `HAVE_LLVM` 关着,`make` 只产出解释器那条路
 (细节见 [NATIVE.md](NATIVE.md))。
