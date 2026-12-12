@@ -8,6 +8,19 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **The libLLVM backend's `cg_builtin` (2618 lines, 80 branches) is split by
+  family the same way the text backend's was.** `src/llvm_cg_call.inc` drops
+  from 3755 to 1159 lines; the branches move verbatim into
+  `src/llvm_cg_call_bi_{random,metrics,io,collections,text}.inc`, each family
+  claiming the names it owns and returning an empty `Val` otherwise, so the
+  chain still stops at the first match. The two emitters do *not* share a
+  branch list — the libLLVM side compares `int`/`float` four and two extra
+  times because opaque pointers need explicit conversions — so the grouping
+  came from this file's own branches (a name-to-family vote), not from copying
+  the other side's block numbers. `make` builds clean under `-Wall -Wextra`,
+  and all 195 corpus files emit byte-identical `.ll` through `--compile-llvm`
+  with identical exit codes (98 emit IR, 97 are negative fixtures).
+
 - **`rt.c` (5697 lines) is now an index over eight ordered fragments, and
   `build/rt.o` freshness follows the fragments.** The body moved to
   `src/rt_{01..08}_*.inc`, included in the original order, so it is still one
@@ -69,6 +82,7 @@ All notable changes to Lume are documented here. The format follows
   ships the `cmp` loop to re-measure instead of trusting the list.
 
 ### Fixed
+
 
 - **`make lint` was red — 26 `-Wshadow` violations, no semantics change.**
   `cg_builtin()` kept a function-scope `const Bi *b = builtin_find(bname)`
