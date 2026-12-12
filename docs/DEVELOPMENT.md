@@ -48,6 +48,7 @@ lume-core/
 │   ├── llvm_cg_call_bi_{random,metrics,io,collections,text}.inc  # llvm_cg_call.inc 里的 80 个内建分支按族拆出（同上，单 TU；LLVM_INCS 通配已覆盖）
 │   ├── cgcall_{a,b,c,d,e}_*.inc # codegen_call.c 的正文：a 闭包助手 / b 声明与 get / c acc / d_{random,metrics,io,collections,text} 五个内建族 / e cg_call（同样是单 TU 文本包含，挂钩见 Makefile 的 CG_CALL_INCS）
 │   ├── csig_{01_ltys,02_localfn,03_types,04_walksigs,05_infer}.inc # codegen_sig.c 的正文按主题拆出（同样单 TU 文本包含，挂钩见 Makefile 的 CSIG_INCS）
+│   ├── cgexpr_{a_helpers,b_leaves,c_equality,d_binary,e_access,f_tail}.inc # codegen_expr.c 的正文按主题拆出（单 TU；挂钩见 Makefile 的 CGEXPR_INCS）
 │   └── main.c               # CLI：--check / --dump / --watch / --compile / --no-pass
 ├── examples/                # 语言本体示例（无 UI、无服务器）
 │   ├── hello.lume               # 最小入门

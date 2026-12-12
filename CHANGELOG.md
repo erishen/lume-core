@@ -8,6 +8,17 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`codegen_expr.c` (1628 lines) is now an index over six fragments.** The
+  text backend's expression emitter was a flat list of 26 functions after its
+  prototypes, with `cg_binary` (237), `cg_val_eq` (204) and `cg_index` (179)
+  doing most of the work. Bodies moved verbatim into
+  `cgexpr_{a_helpers,b_leaves,c_equality,d_binary,e_access,f_tail}.inc`; the
+  file keeps its header, includes, prototypes and the six `#include`s. 1426
+  non-blank lines re-join byte for byte, `build/codegen_expr.o` keeps its 312
+  symbols, and all 195 corpus files emit identical `.ll` through
+  `--compile-text` with identical exit codes. `CGEXPR_INCS` pins the four
+  build directories on the fragments.
+
 - **`builtins_math_quant.inc` (1813 lines, 75 natives) split into eight
   domain fragments.** The math builtins were already split into four `.inc`
   domains, but the quant one had grown into a flat list of 75
