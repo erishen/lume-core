@@ -8,6 +8,42 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`rt.c` (5697 lines) is now an index over eight ordered fragments, and
+  `build/rt.o` freshness follows the fragments.** The body moved to
+  `src/rt_{01..08}_*.inc`, included in the original order, so it is still one
+  translation unit: 285 exported symbols before and after, symbol tables
+  compare equal, and the 195-file corpus under `examples/` + `tests/` emits
+  byte-identical `.ll` with identical exit codes. The table of contents at the
+  top was also lying (it pointed at L66/L143/... for sections that start at
+  L74/L151/..., and §18 was missing entirely), so it now names fragment files
+  instead of line numbers. Because `backend.c` compiles the runtime lazily and
+  compared only `rt.c`'s mtime, the fragments are listed in `src/rt_parts.h`,
+  stat'd by `backend_build_rt()`, and pinned against `rt.c`'s include list by
+  `tests/check-rt-parts.sh` (part of `make check`). Same pass fixes an
+  unrelated waste: `rt_last.st` was never seeded from disk, so the first
+  `backend_build_rt()` call in every process recompiled `rt.o` — one wasted
+  clang run per fixture under `ir-check`.
+
+- **`codegen_call.c` (4291 lines) split into fragments, and `cg_builtin`'s
+  80-branch chain turned into five named families.** The chain was 2607 lines
+  of `if (strcmp(bname, ...))` with every branch ending in a `return`; no
+  builtin name appeared in two branches (221 tests, 0 collisions), so grouping
+  them by subject cannot change which branch answers which name. `cg_builtin`
+  now chains `cg_bi_random` / `cg_bi_metrics` / `cg_bi_io` /
+  `cg_bi_collections` / `cg_bi_text`, each holding its branches verbatim; a
+  family that does not own the name returns a null `Val`, exactly what the old
+  chain did on falling off the end, and real errors still land in `g->err`
+  first-writer-wins. Verified by the same 195-file `.ll` diff and 192/192
+  `make test`.
+
+- **`TODO.md` (179 KB, 2765 lines) split into open work plus an archive.** The
+  closed projects (P1-P12, P15-P18) moved verbatim to
+  `docs/TODO-archive.md`; `TODO.md` keeps the open sections (P14, P19, P20,
+  Intentional boundaries), a status line, and one pointer per archived heading
+  — the headings stay because code, tests and the Makefile cite "TODO.md P17"
+  in 65 places. Verified line-set-identical: no original non-blank line is
+  missing from the pair, and the archive holds no unchecked item.
+
 - **The `lume: note: script completed without run()` line is now conditional.**
   It used to print for *every* script that reached the end without calling
   `run()` — that is, for every plain compute script, which is the normal shape

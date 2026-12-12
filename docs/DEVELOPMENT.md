@@ -37,7 +37,7 @@ lume-core/
 │   ├── builtins*.c          # 内建函数族（见下）
 │   ├── loader.c             # 多文件模块加载链（import/export）
 │   ├── vdom.c               # vdom 值：el()/render() 的构造与序列化
-│   ├── rt.c                 # 孤儿文件：代码不参与构建（不在 SRCS），早期原生后端残留；只被 RT_DEFS 当路径字符串塞进 LUME_RT_SRC
+│   ├── rt.c + rt_*.inc      # 原生运行时（不在 SRCS，由 backend.c 在 --compile 时裸 cc 编成 build/rt.o 并链进产物）；正文拆在 rt_{01..08}_*.inc，rt.c 是索引 + TOC，清单见 rt_parts.h
 │   ├── codegen.c + codegen_internal.h  # 原生发射入口（CG context、容器助手、codegen_emit_ir）
 │   ├── codegen_{types,expr,scan,sig,stmt}.c   # 按原注释区段切分（纯搬移）
 │   ├── codegen_{lit,call,match,print}.c       # expr 段二次切分：字面量/调用/match/print
@@ -45,6 +45,7 @@ lume-core/
 │   ├── backend.c / backend_llvm.c   # 两条原生后端的编排与链接收尾
 │   ├── llvm_codegen.c + llvm_codegen_internal.h  # libLLVM 路：C API 建 IR（仅 HAVE_LLVM 时编）
 │   ├── llvm_cg_{expr,lit,call,stmt,scan}.inc     # 按注释区段切分，被 llvm_codegen.c 文本包含（单 TU，static 不变式）
+│   ├── cgcall_{a,b,c,d,e}_*.inc # codegen_call.c 的正文：a 闭包助手 / b 声明与 get / c acc / d_{random,metrics,io,collections,text} 五个内建族 / e cg_call（同样是单 TU 文本包含，挂钩见 Makefile 的 CG_CALL_INCS）
 │   └── main.c               # CLI：--check / --dump / --watch / --compile / --no-pass
 ├── examples/                # 语言本体示例（无 UI、无服务器）
 │   ├── hello.lume               # 最小入门
@@ -64,8 +65,11 @@ lume-core/
 └── bin/lume-core            # 编译产物
 ```
 
-> `src/rt.c` 是早期原型的残留（未进 `SRCS`，不参与构建），已知孤儿，别照着它
-> 写新代码。
+> `src/rt.c` 不在 `SRCS` 里，但它**不是**孤儿：`backend.c` 在第一次 `--compile`
+> 时用裸 `cc -O2 -c` 把它编成 `build/rt.o`，每个原生产物都链它（文本后端与
+> libLLVM 后端共用）。因此改运行时就是改产物里的代码：改 `rt_*.inc` 后
+> `backend_build_rt()` 会看片段的 mtime 重建；`tests/check-rt-parts.sh` 守着
+> `rt.c` 的 include 列表与 `rt_parts.h` 的清单不漂移。
 
 ---
 
