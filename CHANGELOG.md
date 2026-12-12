@@ -36,6 +36,16 @@ All notable changes to Lume are documented here. The format follows
   into CI, so it had been failing since the codegen split (f5e5e22,
   2026-10-14) while `make test` stayed green.
 
+- **`make lint` now also holds on gcc, and CI runs it.** gcc has no
+  `#pragma STDC FP_CONTRACT` support and warns `ignoring '#pragma'`, which
+  `-Werror` turned into a build failure on the gcc leg. Both sites (`rt.c`'s
+  matmul kernel and `native_matmul` in `builtins_math_quant.inc`) now guard the
+  pragma with `#if defined(__clang__)`; gcc never honoured it, so nothing
+  changes there. `ci.yml` runs `make lint` in the ubuntu/macos `test` matrix
+  and in the `gcc:13-bookworm` job, which is what keeps this gate from rotting
+  unseen again. Verified clean on gcc 13.5 (with and without the
+  openssl/sqlite/LLVM dev packages) and on Apple clang 21.
+
 ## [0.15.1] - 2026-12-05
 
 ### Added
