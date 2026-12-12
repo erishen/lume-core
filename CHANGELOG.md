@@ -8,6 +8,31 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`parser_expr.c` (1250 lines) is now an index over six fragments.**
+  The expression half of the recursive-descent parser, cut along its precedence
+  ladder: `parser_expr_{a_istr,b_primary,c_postfix,d_unary,e_bits,f_logic}.inc`
+  (186/388/272/168/105/122 lines). The index keeps the header comment, the three
+  includes and the six `#include`s: 28 lines.
+
+  The ladder runs primary -> postfix -> unary -> factor -> term -> comparison ->
+  equality -> shift -> bitand/bitxor/bitor -> and/or -> ternary, so the cuts are
+  the levels themselves rather than arbitrary line counts: `d_unary` is
+  unary/`*`/`%`/`+`/`-`/comparison/equality, `e_bits` is the integer bitwise
+  tier, `f_logic` is and/or/ternary plus the `parse_expression` entry. That
+  matches how `cgexpr_*.inc` is cut on the codegen side, so the same level can
+  be read side by side in the parser, the checker and the backend.
+
+  `b_primary` is the biggest of the six because `parse_primary_impl` is one
+  function: splitting it would have meant cutting inside a function, which the
+  split rule forbids. It stays whole at 388 lines, forward declarations
+  included.
+
+  Verified: every fragment is a byte-identical slice of the original covering
+  lines 10..1250; `build/parser_expr.o` keeps its 92 symbols with identical
+  names and types; all 195 corpus files emit byte-identical `.ll` with identical
+  exit codes; `make test` 192/192; `make check` green. `PEXPR_INCS` pins the four
+  build directories on the fragments.
+
 - **`typecheck.c` (1223 lines) is now an index over seven fragments.**
   The static checker's own half of the front end -- `typecheck_expr.c` and
   `typecheck_stmt.c` were already separate translation units: `typecheck_

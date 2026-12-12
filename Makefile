@@ -429,6 +429,12 @@ TYPECHECK_INCS := $(wildcard src/typecheck_*.inc)
 build/typecheck.o build-asan/typecheck.o \
 build-pack/typecheck.o build-fuzz/typecheck.o: $(TYPECHECK_INCS)
 
+# parser_expr.c 是六段 parser_expr_*.inc 的索引(单 TU)。片段按优先级链切,
+# 与 codegen_expr 的 cgexpr_*.inc、typecheck 的规则段同一套切面对位。
+PEXPR_INCS := $(wildcard src/parser_expr_*.inc)
+build/parser_expr.o build-asan/parser_expr.o \
+build-pack/parser_expr.o build-fuzz/parser_expr.o: $(PEXPR_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
