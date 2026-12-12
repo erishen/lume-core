@@ -8,6 +8,18 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`builtins_math_quant.inc` (1813 lines, 75 natives) split into eight
+  domain fragments.** The math builtins were already split into four `.inc`
+  domains, but the quant one had grown into a flat list of 75
+  `native_*(VM *, int, Value *, Value *)` functions with no structure beyond
+  ordering. Its bodies now live in `builtins_math_quant_{stats,risk,
+  indicator,regress,ratio,rolling,ta,linalg}.inc`; the original file keeps the
+  header, the eight includes, and the 60 one-line `b_*` registration shims
+  verbatim in place, so `builtins_math.c` is untouched. Bodies are verbatim
+  slices (1667 non-blank lines re-join byte for byte) and
+  `build/builtins_math.o` keeps its 594 symbols; corpus IR through both
+  backends is unchanged, as it should be for interpreter-only natives.
+
 - **`codegen_sig.c` (2020 lines) is now an index over five fragments.**
   The signature-inference pass — the one both native backends read their
   shapes from — was one 2020-line translation unit whose largest function,
@@ -99,6 +111,18 @@ All notable changes to Lume are documented here. The format follows
   ships the `cmp` loop to re-measure instead of trusting the list.
 
 ### Fixed
+
+- **The math fragments were never wired into the build.** `builtins_math.c`
+  has been a thin aggregator over `builtins_math_*.inc` since the v0.10.1
+  split, but no rule listed those files as prerequisites of
+  `builtins_math.o` — so editing any math fragment, including all 2800 lines
+  of stochastic and quant code, left the object untouched and `make` happily
+  reported nothing to do. Same class as the stale-object traps the LLVM and
+  cgcall fragments hit, except this one had been live for weeks. `MATH_INCS`
+  now lists `src/builtins_math*.inc` (one wildcard covers both levels: the
+  four domains and the eight quant sub-fragments) against all four build
+  directories. Verified by touching `builtins_math_quant_risk.inc`: the object
+  rebuilds, and a second `make` does nothing.
 
 - **`tests/case-parity.sh` compared nothing, in two independent ways.** Its
   `str()` section anchored on `if (strcmp(bname, "str") == 0) {` and a

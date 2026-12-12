@@ -389,6 +389,13 @@ CSIG_INCS := $(wildcard src/csig_*.inc)
 build/codegen_sig.o build-asan/codegen_sig.o \
 build-pack/codegen_sig.o build-fuzz/codegen_sig.o: $(CSIG_INCS)
 
+# builtins_math.c 早就是聚合层(头部注释里列着四个 .inc), 但一直没挂依赖:
+# 改 builtins_math_*.inc 里任何一行, builtins_math.o 都不会重建。量化那几个
+# 片段本身又各自拆成了子片段, 所以这里用两级通配一起兜住。
+MATH_INCS := $(wildcard src/builtins_math*.inc)
+build/builtins_math.o build-asan/builtins_math.o \
+build-pack/builtins_math.o build-fuzz/builtins_math.o: $(MATH_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
