@@ -154,6 +154,21 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`static-cache-test.sh` stopped seeing the response writers.** Its
+  self-check greps the bridge for `Accept-Ranges: bytes` to prove the docroot
+  does not advertise Range support; the header is written in a fragment now, so
+  the grep looked in an index that no longer contains the string and the check
+  would have passed vacuously. It scans `src/bridge_serve*.inc` too, verified by
+  appending the header to `bridge_serve_f_static.inc` (fails) and removing it
+  (passes).
+
+- **`static-cache-test.sh` could hang in cleanup instead of failing.** The trap
+  sent TERM and then `wait`ed for the fixture server. When the surrounding shell
+  has SIG_IGN for TERM -- any harness that ignores it passes the disposition on
+  across exec -- TERM is a no-op, `wait` never returns, and the suite stops dead
+  with every assertion already green. Cleanup now escalates to KILL after a
+  short grace period.
+
 - **`scripts/check-backend-parity.sh` had gone blind to three fragment sets.**
   The guard concatenates both emitters before diffing their `case N_...:`
   labels, and the text side was still globbed as `src/codegen*.c` -- which no

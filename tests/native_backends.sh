@@ -661,7 +661,7 @@ if [ -n "${sql_ran[0]:-}" ]; then
         # "tx handle reclaim (r1=404 r2=404)" FAIL. Observed on a dev machine
         # where OrbStack forwards a containerised agent-httpd onto 18097.
         # Both server runtimes print "cannot listen on ..." immediately before
-        # exit(1) (src/bridge_native.c:734, src/bridge_serve.c:1279), so the
+        # exit(1) (src/bridge_native.c, src/bridge_serve_g_entry.inc), so the
         # log is the authoritative signal; a genuine route regression still
         # fails, because that line is only printed on a bind failure.
         if ! kill -0 "$TX_PID" 2>/dev/null || \
