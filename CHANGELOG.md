@@ -8,6 +8,31 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`codegen_stmt.c` (1184 lines) is now an index over six fragments.**
+  The statement half of the text backend: `codegen_stmt_{a_assign,b_loops,
+  c_stmt,d_route,e_ret,f_fn}.inc` (85/285/216/174/173/206 lines). The index
+  keeps the header comment, the ten includes, the forward declarations and the
+  six `#include`s: 65 lines.
+
+  The two orphan comment blocks that sat above the forward declarations --
+  one on why `p.x = e` spells the store from whichever side asks, one on the
+  capturing-closure escape guard -- travel with `a_assign`, because that is the
+  code they describe; left in the index they would have been two paragraphs
+  explaining nothing nearby.
+
+  `d_route` starts at the file's own `/* --- native server --- */` banner and
+  keeps the route-handler FFI signature together with the JSON field/struct
+  wrappers it calls; `e_ret` is `cg_handler_ret`, which is where a handler's
+  `return` turns into plain text or JSON. Those two only run on the native
+  server path, but they are compiled into the same TU as everything else, so
+  they stay fragments rather than optionals.
+
+  Verified: every fragment is a byte-identical slice of the original;
+  `build/codegen_stmt.o` keeps its 198 symbols with identical names and types;
+  all 195 corpus files emit byte-identical `.ll` with identical exit codes;
+  `make test` 192/192; `make check` green. `CGSTMT_INCS` pins the four build
+  directories on the fragments.
+
 - **`parser_expr.c` (1250 lines) is now an index over six fragments.**
   The expression half of the recursive-descent parser, cut along its precedence
   ladder: `parser_expr_{a_istr,b_primary,c_postfix,d_unary,e_bits,f_logic}.inc`
