@@ -23,6 +23,15 @@ All notable changes to Lume are documented here. The format follows
   `tests/check-run-gate.sh` pins both run-time legs (plain silent, route-only
   notes); `docs/LUME.md` and `docs/NATIVE.md` synced.
 
+- **README's two-tree sync list is measured again, and it was wrong.** It said
+  `typecheck_stmt.c` and `vdom.c` were still byte-for-byte identical with the
+  host tree; they are not — the checker here carries `let.annot` write-back for
+  the native emitters and the P1-3 for-scope rules, and the host carries
+  `lume_fmt_double` plus the `minijson.h` include in `vdom.c`. The paragraph
+  now names what really is identical (`lexer.c`, `parser.c`, `parser_stmt.c`,
+  `parser_expr.c`, `parser_internal.h`, `typecheck_internal.h`, `token.c`) and
+  ships the `cmp` loop to re-measure instead of trusting the list.
+
 ### Fixed
 
 - **`make lint` was red — 26 `-Wshadow` violations, no semantics change.**
