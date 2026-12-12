@@ -377,6 +377,12 @@ LLVM_INCS := $(wildcard src/llvm_cg_*.inc)
 build/llvm_codegen.o build-asan/llvm_codegen.o \
 build-pack/llvm_codegen.o build-fuzz/llvm_codegen.o: $(LLVM_INCS)
 
+# codegen_call.c 同理拆成 src/cgcall_*.inc(单 TU, 静态符号不变式不受影响)。
+# 同样挂四个构建目录: 变体规则漏了这条就还是"改了片段、变体跑旧 .o"。
+CG_CALL_INCS := $(wildcard src/cgcall_*.inc)
+build/codegen_call.o build-asan/codegen_call.o \
+build-pack/codegen_call.o build-fuzz/codegen_call.o: $(CG_CALL_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
