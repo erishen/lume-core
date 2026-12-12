@@ -603,8 +603,8 @@ fi
 # ---- native serve: abandoned sql_tx handle reclaimed at request boundary ----
 # The interpreter's tx handle is an OBJ_SQLTX with a GC finalizer; the native
 # handle is a plain heap struct, so the serve loop rolls back + closes every
-# still-open handle when a request ends (bridge_native.c
-# lume_bi_sql_tx_cleanup). Without that reclaim, the first /open below leaves
+# still-open handle when a request ends
+# (src/bridge_native_g_sql_http.inc, lume_bi_sql_tx_cleanup). Without that reclaim, the first /open below leaves
 # its transaction (and the BEGIN lock) open and the second /open's
 # sql_tx_begin would time out on SQLITE_BUSY. Two sequential 200s with a
 # fresh "ok" body prove the reclaim. Runs only when the sql probe passed
@@ -661,7 +661,7 @@ if [ -n "${sql_ran[0]:-}" ]; then
         # "tx handle reclaim (r1=404 r2=404)" FAIL. Observed on a dev machine
         # where OrbStack forwards a containerised agent-httpd onto 18097.
         # Both server runtimes print "cannot listen on ..." immediately before
-        # exit(1) (src/bridge_native.c, src/bridge_serve_g_entry.inc), so the
+        # exit(1) (src/bridge_native_f_http.inc, src/bridge_serve_g_entry.inc), so the
         # log is the authoritative signal; a genuine route regression still
         # fails, because that line is only printed on a bind failure.
         if ! kill -0 "$TX_PID" 2>/dev/null || \

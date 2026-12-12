@@ -417,6 +417,12 @@ HTTP_INCS := $(wildcard src/builtins_http_*.inc)
 build/builtins_http.o build-asan/builtins_http.o \
 build-pack/builtins_http.o build-fuzz/builtins_http.o: $(HTTP_INCS)
 
+# bridge_native.c 是七段 bridge_native_*.inc 的索引(单 TU)。它只在 native/服务端
+# 路径上、且 g_sql_http 片段整段受 LUME_HAS_SQLITE 守卫。
+BNATIVE_INCS := $(wildcard src/bridge_native_*.inc)
+build/bridge_native.o build-asan/bridge_native.o \
+build-pack/bridge_native.o build-fuzz/bridge_native.o: $(BNATIVE_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
