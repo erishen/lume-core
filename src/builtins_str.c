@@ -258,6 +258,53 @@ Value b_split(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, 
 Value b_join(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_join); }
 Value b_substr(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_substr); }
 
+/* url_encode(s) —— RFC 3986 percent-encoding（2026-12-12，sitemap/canonical 非
+ * ASCII URL 规范化支撑）。
+ * 保留（原样通过）两类字节：
+ *   - 非保留字符 unreserved：A-Z a-z 0-9 - . _ ~
+ *   - 路径/结构字符：/ : ? # @ 以及子分隔符 ! $ & ' ( ) * + , ; =
+ *     （这些是合法 URL 的定界符，浏览器与爬虫均原样接受，编码反而降低可读性）
+ * 其余一律按 UTF-8 字节转义为 %XX（大写十六进制）：空格、非 ASCII（中文等）、
+ * % " < > { } | \ ^ ` 以及控制字节。
+ * 对纯 ASCII 的安全 URL 是恒等操作；对含中文的 slug 输出可被爬虫直接消费的
+ * percent-encoded 形态（如 /nginx-%E9%85%8D%E7%BD%AE...）。 */
+void native_url_encode(VM *vm, int argc, Value *args, Value *out) {
+    if (argc < 1) { vm_set_error(vm, "url_encode() needs (s)"); return; }
+    const char *s = NULL;
+    size_t slen = 0;
+    if (!arg_string_len(vm, args[0], &s, &slen)) return;
+    sbuf b = {0};
+    static const char *hex = "0123456789ABCDEF";
+    for (size_t i = 0; i < slen; i++) {
+        unsigned char c = (unsigned char)s[i];
+        int safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '-' || c == '.' || c == '_' || c == '~'
+                || c == '/' || c == ':' || c == '?' || c == '#' || c == '@'
+                || c == '!' || c == '$' || c == '&' || c == '\'' || c == '('
+                || c == ')' || c == '*' || c == '+' || c == ',' || c == ';'
+                || c == '=';
+        if (safe) {
+            sb_chr(&b, (char)c);
+        } else {
+            if (b.len + 3 > (16u << 20)) {
+                free(b.p);
+                vm_set_error(vm, "url_encode() result too large");
+                *out = val_null();
+                return;
+            }
+            char esc[3] = { '%', hex[c >> 4], hex[c & 0x0F] };
+            sb_mem(&b, esc, 3);
+        }
+    }
+    if (b.oom) { free(b.p); *out = val_null(); return; }
+    if (!b.p) { *out = make_string(vm, "", 0); free(b.p); return; }
+    *out = make_string(vm, b.p, b.len);
+    free(b.p);
+}
+
+Value b_url_encode(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_url_encode); }
+
 /* fmt_cents(cents, decimals) — integer cents -> fixed-decimal string
  * (lume-core TODO P20-1, 2026-12-05, oscar-paypal-lume feedback). The whole
  * computation stays in the integer domain: sign, zero-pad and the decimal
