@@ -8,6 +8,25 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`bridge_native.c` (1493 lines) is now an index over seven fragments.**
+  The VM-free server runtime the native backends link (`lume_srv_*`,
+  `lume_bi_*`): `bridge_native_{a_lock,b_sock,c_url,d_file,e_json,f_http,
+  g_sql_http}.inc` (30/108/83/124/231/265/599 lines). The index keeps the
+  banner comment, the platform includes and the seven `#include`s: 74 lines.
+
+  Six fragments are the sections the file already marked with `/* ---- */`
+  banners. The seventh is deliberately coarser: the SQLite builtins and the
+  `http_get()` bridge share one `#if LUME_HAS_SQLITE` region (the bridge lives
+  inside it on purpose), so a cut between them would leave a fragment carrying
+  half a conditional and the other half carrying its `#endif`. One fragment
+  for the guarded region is the honest unit.
+
+  Verified: all 1440 fragment lines are byte-identical slices of the original;
+  `build/bridge_native.o` keeps its 138 symbols with identical names and types;
+  all 195 corpus files emit byte-identical `.ll`; `make test` 192/192;
+  `make check` green. `BNATIVE_INCS` pins the four build directories on the
+  fragments.
+
 - **`builtins_http.c` (1494 lines) is now an index over eight fragments.**
   The outbound HTTP(S) builtins plus the inbound SSE leg, cut at the `/* ---- */
   banners the file already carried: `builtins_http_{a_ssrf,b_url,c_conn,
