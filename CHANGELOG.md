@@ -6,6 +6,19 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`make lint` was red — 26 `-Wshadow` violations, no semantics change.**
+  `cg_builtin()` kept a function-scope `const Bi *b = builtin_find(bname)`
+  (used only by the table-dispatch block near the end) while 24 per-builtin
+  branches declare their own `Val b` / `char *b`; the list-read path of `get()`
+  declared `Type *rty` under an outer `rty`; `lume_http_serve_internal()`
+  returned the handler response into `Value res`, shadowing the
+  `struct addrinfo *res` that owns the listener address. Renamed to `bi`,
+  `lrty`, `resp`. `LINT_FLAGS` carries `-Werror`, but the target is not wired
+  into CI, so it had been failing since the codegen split (f5e5e22,
+  2026-10-14) while `make test` stayed green.
+
 ## [0.15.1] - 2026-12-05
 
 ### Added
