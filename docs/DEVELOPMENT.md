@@ -37,6 +37,7 @@ lume-core/
 │   ├── bridge_stub.c        # 桥接替身：route/tool 登记进 VM 表；run() 打印并 exit(2)
 │   ├── bridge_serve.c + bridge_serve_*.inc  # 独立二进制的进程内 HTTP 服务端（socket/JSON/req/响应/SSE/静态文件/入口）；正文拆在七段，本文件只剩横幅注释 + 平台头 + 七条 #include（挂钩见 Makefile 的 BSERVE_INCS）
 │   ├── builtins*.c          # 内建函数族（见下）
+│   ├── codegen_stmt_*.inc # 语句与函数体后端的正文（赋值/循环与 if/语句分派/native 路由/handler return/函数前言 六段）；codegen_stmt.c 是索引
 │   ├── parser_expr_*.inc  # 表达式解析优先级链的正文（插值/primary/postfix/unary→equality/位运算/逻辑+入口 六段）；parser_expr.c 是索引，切面与 cgexpr_*.inc 对位
 │   ├── typecheck_*.inc     # 静态检查器 typecheck.c 的正文（类型表示/渲染/释放/符号表+内置签名表/声明/类型规则/程序入口 七段）；typecheck_expr.c、typecheck_stmt.c 是独立 TU，不进这套片段
 │   ├── bridge_native_*.inc # 原生后端服务端运行时的正文（锁/socket/URL/文件/JSON/HTTP 管道/SQL+http_get 七段）；bridge_native.c 是索引，片段清单见 bridge_native_parts.h（backend.c 现编 build/bridge_native_sql.o 的陈旧判定靠它）

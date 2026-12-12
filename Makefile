@@ -435,6 +435,12 @@ PEXPR_INCS := $(wildcard src/parser_expr_*.inc)
 build/parser_expr.o build-asan/parser_expr.o \
 build-pack/parser_expr.o build-fuzz/parser_expr.o: $(PEXPR_INCS)
 
+# codegen_stmt.c 是六段 codegen_stmt_*.inc 的索引(单 TU)。d_route/e_ret 两段
+# 只在 native server 那条路径上被调用到，但都在同一个 TU 里编。
+CGSTMT_INCS := $(wildcard src/codegen_stmt_*.inc)
+build/codegen_stmt.o build-asan/codegen_stmt.o \
+build-pack/codegen_stmt.o build-fuzz/codegen_stmt.o: $(CGSTMT_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
