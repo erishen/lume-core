@@ -48,6 +48,24 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **`llvm_cg_call.inc` (1161 lines) is now an index over seven fragments.**
+  `llvm_cg_call_{a_rt,b_get,c_clo,d_get,e_bi,f_call,g_mem}.inc`
+  (24/73/210/317/119/360/50 lines); the index keeps the header and the
+  `llvm_fill_defaults` forward declaration: 28 lines. No Makefile change:
+  `LLVM_INCS` already matches the new names.
+
+  The 80 builtin branches were already extracted into
+  `llvm_cg_call_bi_*.inc`; these seven cover the rest: the runtime declaration
+  shims, the map-key shape and get-flavour lookups, the four closure-call
+  paths, `get(m,k[,default])` with `acc`, `cg_builtin` (which still includes the
+  five `bi_*` fragments, so the nesting is one level deeper), `cg_call`'s five
+  dispatch lines, and `cg_assign_mem`.
+
+  Third time in this series that the file's own header bit: line 3 closes the
+  opening comment inline (`Do not compile this file on its own. */`), so the
+  fragment table is spliced after line 2 and that sentence is carried into the
+  rewritten banner rather than left stranded.
+
 - **`llvm_cg_stmt.inc` (1157 lines) is now an index over seven fragments.**
   `llvm_cg_stmt_{a_arm,b_loop,c_branch,d_def,e_fn,f_json,g_ret}.inc`
   (64/181/253/240/113/104/195 lines); the index keeps the header and the seven
