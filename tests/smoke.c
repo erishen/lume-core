@@ -1558,7 +1558,7 @@ int main(void) {
     /* --- native JSON writer: escape width vs. buffer reservation -----------
      *
      * lume_srv_json_* is what the COMPILED backends emit for struct/map ->
-     * JSON (codegen_call.c:864, llvm_cg_stmt.inc:867), i.e. the response path
+     * JSON (declared in cgcall_b_declares.inc and llvm_cg_stmt.inc), i.e. the response path
      * of any native handler that stringifies a field holding user text.
      * json_esc used to reserve strlen(s)+2 while writing up to 6*strlen(s)+2,
      * so the reservation was under the escape width, not the input width: 24

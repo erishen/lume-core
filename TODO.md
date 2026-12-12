@@ -174,7 +174,7 @@ builtins close that gap without pulling the whole runtime in.
 
       **Step-2 security finding (2026-11-08 — blocks a naive landing).**
       `src/rt.c` has **zero** `getenv` / `LUME_*` gate logic, and
-      `codegen_call.c:3693` / `:3737` reject an unregistered builtin with
+      `cg_call` (`src/cgcall_e_call.inc`) rejects an unregistered builtin in both of
       "call to unknown function". So today a natively compiled binary
       simply cannot spawn — which is the *safe* default. Adding the helpers
       exactly as described above would instead produce a standalone binary
@@ -477,7 +477,8 @@ the evidence trail. Two corrigenda to the original wording:
   2026-11-04 crypt builtin) shows **10 source files / 11+ registration
   points**: `typecheck.c` (names + arity, 2), `interp.c`, `builtins.h`,
   `builtins_crypt.c`, `rt.c`, `codegen_scan.c`, `codegen_call.c` (declare
-  + emit, 2), `llvm_cg_scan.inc`, `llvm_cg_call.inc`. A host
+  + emit, 2 — the emit branch lands in one of `cgcall_d_*.inc`),
+  `llvm_cg_scan.inc`, `llvm_cg_call_bi_*.inc` (same, by family). A host
   `make sync-lang` is necessary but **not sufficient**:
   `scripts/sync-lang.py:97-133` marks `interp.c` / `typecheck.c` /
   `builtins.h` / `builtins_internal.h` as HOST_PINNED, so the registration
@@ -627,7 +628,8 @@ arithmetic* (`typecheck_expr.c:549`, e.g. a `c: string` param or `"12" * 2`)
   可靠边界：`http_*` 是 `{ok,status,body,err}`，`try()` 自身与语言 `Result` 是
   `{ok,err}`，按键存在性判定会卷入用户 Result / 普通 map，且 `try(try(f))`
   语义难定义。③ 落地要同时改解释器 `native_try`（`builtins.c:394`）与两条后端
-  内联发射（`codegen_call.c:2429`、`llvm_cg_call.inc:2211`），再同步宿主树
+  内联发射（`src/cgcall_d_collections.inc`、`src/llvm_cg_call_bi_collections.inc`
+  的 `try` 分支），再同步宿主树
   `lang/`，收益只是省一次 `get(t,"ok",{})`。若日后仍要便利，走显式
   `try_result(fn)` / 解包 helper，或加 `--check` lint 警告，不改 `try()` 语义。
 - [x] **P20-5 progressive map construction** — 2026-12-07 landed. Anonymous

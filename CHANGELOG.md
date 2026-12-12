@@ -83,6 +83,21 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **The three native-emitter gates were still scanning two files that are now
+  indexes.** `spawn-native-gate`, `stream-native-gate` and `sse-native-gate`
+  each asserted that a builtin has no native surface by grepping a hard-coded
+  list — `src/rt.c`, `src/codegen_call.c` — and those became include-only
+  indexes when the runtime and the text emitter were split, so a registration
+  added to `rt_*.inc` or `cgcall_*.inc` would have passed all three gates
+  while printing "no spawn token in emitters / rt.c". The list now lives in
+  `tests/gate-sources.sh`, sourced by all three, and it names the fragment
+  globs too. An unmatched glob reaches the gates' `[ -f ]` loop as its own
+  literal name, so a future rename fails the gate instead of silently
+  narrowing it. Verified by planting a `"spawn"` token in
+  `src/cgcall_d_io.inc`: the gate reports that file and line. Line-number
+  references into the split files (`TODO.md`, `docs/PII_AT_REST.md`,
+  `src/bridge_native.c`, `tests/smoke.c`) were rewritten to name the
+  fragment or function, since the numbers moved.
 
 - **`make lint` was red — 26 `-Wshadow` violations, no semantics change.**
   `cg_builtin()` kept a function-scope `const Bi *b = builtin_find(bname)`

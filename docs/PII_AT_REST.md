@@ -48,8 +48,9 @@ rows unreadable. Any option (a) design should not copy that limitation.
   An AEAD builtin should read its key in C and expose no key argument to the
   DSL. Name the variable so the mask catches it (e.g. `LUME_PII_SECRET`);
   a name without a credential keyword would be readable by untrusted scripts.
-- **Native twin pattern**: `src/rt.c:4818-4825` (`lume_bi_crypt_verify`) and
-  `src/codegen_call.c:566` show the exact shape the two native emitters need.
+- **Native twin pattern**: `src/rt_08_crypt.inc` (`lume_bi_crypt_verify`) and
+  `src/cgcall_b_declares.inc` (`emit_builtin_declares`) show the exact shape the
+  two native emitters need.
 
 ### 3.2 Corrigendum: "five coordinated edits" is an undercount
 
@@ -64,11 +65,11 @@ crypt builtin (2026-11-04):
 | `src/interp.c:1541` | dispatch table |
 | `src/builtins.h:48` | `b_*` prototype |
 | `src/builtins_crypt.c` | VM implementation + native twins |
-| `src/rt.c:4821` | native runtime twin |
+| `src/rt_08_crypt.inc` | native runtime twin |
 | `src/codegen_scan.c:374` | return-type inference for the text backend |
-| `src/codegen_call.c:566` + `:3368` | LLVM `declare` + emit branch (2 edits) |
+| `src/cgcall_b_declares.inc` + `src/cgcall_d_metrics.inc` | `declare` + emit branch (2 edits) |
 | `src/llvm_cg_scan.inc:369` | LLVM scan return type |
-| `src/llvm_cg_call.inc:1724` | LLVM call emission |
+| `src/llvm_cg_call_bi_collections.inc` | LLVM call emission |
 
 Plus `tests/native-consistency.lume` + `.expected`, a dedicated crypt test,
 `tests/builtin-parity.allow`, and `lang/PIN.manifest` / `lang/PIN.lag`.
