@@ -46,11 +46,24 @@ here.
 The front end here (`lexer.c`, `parser*.c`, `interp.c`, `value.c`,
 `typecheck*.c`, `loader.c`, `vdom.c`) is a **hand-maintained copy** of the same
 files in the host tree — not a fork that tracks automatically. They have drifted
-already: `lexer.c` / `parser_stmt.c` / `typecheck_stmt.c` / `vdom.c` / `token.c`
-are still byte-for-byte identical, while `interp.c`, `value.c`, `typecheck.c`, `loader.c` and the parser split
-(`parser.c` + `parser_expr.c` + `parser_stmt.c` + `parser_internal.h`) differ
-between the two trees. Both trees organize the parser the same way — the
-divergence is in content, not in file layout.
+already, and in both directions: as measured on 2026-12-12, `lexer.c`,
+`parser.c`, `parser_stmt.c`, `parser_expr.c`, `parser_internal.h`,
+`typecheck_internal.h` and `token.c` are byte-for-byte identical, while
+`typecheck.c`, `typecheck_expr.c`, `typecheck_stmt.c`, `interp.c`, `value.c`,
+`loader.c` and `vdom.c` differ — this tree carries checker work the host does
+not have yet (`let.annot` write-back for the native emitters, the P1-3
+for-scope rules), and the host carries its own (`lume_fmt_double`, the
+`minijson.h` include in `vdom.c`). Both trees organize the parser the same way
+— the divergence is in content, not in file layout. Re-measure before relying
+on this list, from a checkout where both trees are siblings:
+
+```sh
+for f in lexer.c parser.c parser_stmt.c parser_expr.c parser_internal.h \
+         typecheck.c typecheck_expr.c typecheck_stmt.c typecheck_internal.h \
+         interp.c value.c loader.c vdom.c token.c; do
+  cmp -s ../lume/lang/$f src/$f && echo "same  $f" || echo "DIFF  $f"
+done
+```
 
 Rules that follow from that:
 
