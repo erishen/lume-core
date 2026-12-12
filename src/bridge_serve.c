@@ -1420,7 +1420,7 @@ static void lume_http_serve_internal(const char *host, long port, int backlog, V
         vm_push(vm, match->handler);
         vm_push(vm, reqv);
         call_function(vm, match->handler, 1);
-        Value res = vm_pop(vm);
+        Value resp = vm_pop(vm);
 
         /* P18: handler 若在运行中通过 sse_open()/sse_send() 把响应以增量方式
          * 写给客户端, 连接就已按 200 + text/event-stream 提交, 无论是否报错
@@ -1473,9 +1473,9 @@ static void lume_http_serve_internal(const char *host, long port, int backlog, V
         int wants_sse = vm->sse_accept ? 1 : 0;
         Value sse_items = val_null();
         int has_sse = 0;
-        if (IS_OBJ(res) && AS_OBJ(res)->type == OBJ_MAP) {
+        if (IS_OBJ(resp) && AS_OBJ(resp)->type == OBJ_MAP) {
             int found = 0;
-            sse_items = map_get(vm, AS_OBJ(res), "sse", &found);
+            sse_items = map_get(vm, AS_OBJ(resp), "sse", &found);
             if (found && IS_OBJ(sse_items) && AS_OBJ(sse_items)->type == OBJ_LIST)
                 has_sse = 1;
         }
@@ -1503,14 +1503,14 @@ static void lume_http_serve_internal(const char *host, long port, int backlog, V
         }
 
         sbuf b = {0};
-        if (IS_OBJ(res) && AS_OBJ(res)->type == OBJ_STRING) {
-            Obj *s = AS_OBJ(res);
+        if (IS_OBJ(resp) && AS_OBJ(resp)->type == OBJ_STRING) {
+            Obj *s = AS_OBJ(resp);
             send_resp(cfd, 200, "text/html; charset=utf-8",
                       obj_string(s), obj_string_len(s), set_cookie);
-        } else if (IS_NULL(res)) {
+        } else if (IS_NULL(resp)) {
             send_resp(cfd, 204, "text/plain; charset=utf-8", NULL, 0, set_cookie);
         } else {
-            value_to_json(vm, &b, res);
+            value_to_json(vm, &b, resp);
             send_resp(cfd, 200, "application/json; charset=utf-8",
                       b.p ? b.p : "null", b.len ? b.len : 4, set_cookie);
             free(b.p);

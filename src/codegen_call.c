@@ -1009,12 +1009,12 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
         const char *art = et && et->kind == TY_STRING ? "i8*" :
                           et && et->kind == TY_FLOAT ? "double" :
                           (!et || et->kind == TY_ANY) ? "i8*" : "i64";
-        Type *rty = et && et->kind != TY_ANY ? et : any_type();
-        char *call = emit_instrf(g, rty,
+        Type *lrty = et && et->kind != TY_ANY ? et : any_type();
+        char *call = emit_instrf(g, lrty,
                                  "call %s @%s(i8* %s, i64 %s)",
                                  art, atfn, m.v, k.v);
         free(m.v); free(k.v); free(d.v);
-        return val_take(rty, call);
+        return val_take(lrty, call);
     } else {
         if (shape && shape->kind != TY_ANY) {
             const char *sfn; Type *srty;
@@ -1287,7 +1287,7 @@ static Val cg_builtin(CG *g, Node *n)
 {
     const char *bname = n->as.call.callee->as.var.name;
     int argc = n->as.call.argc;
-    const Bi *b = builtin_find(bname);
+    const Bi *bi = builtin_find(bname);
 
     /* now(): epoch seconds (SPEC §6.2, matching the interpreter's now()) —
      * no arguments, so the table path below (which requires argc >= 1)
@@ -2013,24 +2013,24 @@ static Val cg_builtin(CG *g, Node *n)
     }
 #endif /* LUME_HAS_SQLITE */
 
-    if (b) {
+    if (bi) {
         if (argc < 1)
             ERRV(g, "line %zu: '%s' takes at least one argument", n->line, bname);
         Val *av = (Val *)xmalloc((size_t)argc * sizeof *av);
         for (int i = 0; i < argc; i++) av[i] = cg_expr(g, n->as.call.args[i]);
 
-        int isf = av[0].ty && b->fn_f &&
+        int isf = av[0].ty && bi->fn_f &&
                   (av[0].ty->kind == TY_FLOAT ||
-                   (b->fn_i == NULL && av[0].ty->kind == TY_INT));
+                   (bi->fn_i == NULL && av[0].ty->kind == TY_INT));
         /* A float-only builtin (sqrt/exp/floor/...) has no int flavour, and
          * the interpreter's arg_num accepts either kind (native_sqrt tests
          * IS_NUM), so an int operand takes the float one — refusing
          * `sqrt(4)` while the interpreter answers 2 was a three-way split.
          * Only INT promotes: a string still falls through to the
          * "does not apply" error below rather than reaching coerce(). */
-        const char *fn  = isf ? b->fn_f  : b->fn_i;
-        const char *pty = isf ? b->pty_f : b->pty_i;
-        const char *rty = isf ? b->rty_f : b->rty_i;
+        const char *fn  = isf ? bi->fn_f  : bi->fn_i;
+        const char *pty = isf ? bi->pty_f : bi->pty_i;
+        const char *rty = isf ? bi->rty_f : bi->rty_i;
         if (!fn || !pty || !rty)
             ERRV(g, "line %zu: '%s' does not apply to this operand type", n->line, bname);
 
