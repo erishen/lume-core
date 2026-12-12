@@ -20,6 +20,7 @@
 
 #include "backend.h"
 #include "codegen.h"
+#include "rt_parts.h"
 
 /* Portable directory creation for the `build/` object dir (mirrors main.c). */
 #ifdef _WIN32
@@ -161,9 +162,46 @@ static void src_compat_inc(char *buf, size_t n, const char *src)
         snprintf(buf, n, "src/compat/regex");
 }
 
+/* 片段路径 = LUME_RT_SRC 的同目录 + 片段名。返回非 0 表示放不下。 */
+static int rt_part_path(const char *part, char *buf, size_t n)
+{
+    const char *slash = NULL;
+    for (const char *q = LUME_RT_SRC; *q; q++)
+        if (*q == '/' || *q == '\\') slash = q;
+    if (slash) {
+        size_t d = (size_t)(slash - LUME_RT_SRC) + 1;
+        if (d + strlen(part) >= n) return 1;
+        memcpy(buf, LUME_RT_SRC, d);
+        snprintf(buf + d, n - d, "%s", part);
+    } else {
+        snprintf(buf, n, "%s", part);
+    }
+    return 0;
+}
+
+/* rt.c 的正文拆在 src/rt_*.inc 里（见 src/rt_parts.h）。陈旧判定必须看全
+ * 部片段：只比 rt.c 的 mtime 会在"改了片段、没碰 rt.c"时留下旧 build/rt.o,
+ * 而代价是测试静默跑上一版运行时。返回非 0 表示片段缺失（保守地重编）。 */
+static int rt_parts_newest(time_t *newest)
+{
+    *newest = 0;
+#define RT_STAT_ONE(p)                                                     \
+    do {                                                                   \
+        char pb[PATH_MAX];                                                 \
+        struct stat ps;                                                    \
+        if (rt_part_path((p), pb, sizeof pb) != 0 ||                       \
+            stat(pb, &ps) != 0)                                            \
+            return 1;                                                      \
+        if (ps.st_mtime > *newest) *newest = ps.st_mtime;                  \
+    } while (0);
+    RT_PART_LIST(RT_STAT_ONE);
+#undef RT_STAT_ONE
+    return 0;
+}
+
 /* Compile the runtime helper once per build. Cheap to call repeatedly: the
- * object is rebuilt only when rt.c itself is newer. Backend-neutral, so both
- * the text and the libLLVM backends share it. */
+ * object is rebuilt only when rt.c (or any of its fragments) is newer.
+ * Backend-neutral, so both the text and the libLLVM backends share it. */
 int backend_build_rt(char *err, size_t err_size)
 {
     struct stat st;
@@ -176,10 +214,16 @@ int backend_build_rt(char *err, size_t err_size)
 
     struct stat ost;
     int have = stat(rt_obj_path(), &ost) == 0;
+    /* 把磁盘上已有对象的 mtime 播种进来。不播种的话 rt_last.st 是 0, 本进程
+     * 第一次调用必然不满足 rt_last.st >= st 而白编一次 rt.o —— 一个进程只
+     * 编一次还好, 而 ir-check 是每个夹具一个进程, 那 120 份夹具就白编 120 次。 */
+    if (have && rt_last.st.st_mtime == 0) rt_last.st = ost;
+    time_t parts_newest = 0;
+    int parts_missing = rt_parts_newest(&parts_newest);
     /* Cross-compiling rebuilds unconditionally: build/rt.o is a native
      * object and a windows .o must not be mixed into a posix link. */
-    if (!xt_target() && have && ost.st_mtime >= st.st_mtime &&
-        rt_last.st.st_mtime >= st.st_mtime)
+    if (!xt_target() && !parts_missing && have && ost.st_mtime >= st.st_mtime &&
+        ost.st_mtime >= parts_newest && rt_last.st.st_mtime >= st.st_mtime)
         return 0;                        /* already up to date */
 
     lume_mkdir("build");                /* no -p guarantee beyond this one */

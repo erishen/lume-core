@@ -427,7 +427,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1214,7 +1214,7 @@ endif
 .PHONY: all build bin build-asan build-pack check dump vscode-cpp test clean asan native native-text \
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck ir-check letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
-         fsroot-test spawn-test spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
+         fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
          http-noproxy-test interp2-test letexpr-test lint localfn-test map-index-test match2-test out \
@@ -1346,6 +1346,12 @@ unavailable-builtins-gate: all
 # See TODO.md P20-3 and tests/check-run-gate.sh.
 check-run-gate: all
 	@sh tests/check-run-gate.sh
+
+# rt.c 的正文拆在 src/rt_*.inc 里，清单在 src/rt_parts.h（backend.c 用它判
+# build/rt.o 是否陈旧）。两边漂移的后果是"改了片段不重建、测试跑旧运行时",
+# 而那种幻绿只有对着符号表才发现得了——所以这条门禁必须常驻 check。
+check-rt-parts:
+	@sh tests/check-rt-parts.sh
 
 # 2026-11-09 SIGPIPE regression: a client that hung up before the response
 # used to kill serve() (send_resp_full writes header and body separately, so
