@@ -479,6 +479,21 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`make fuzz` says why it cannot run on this host instead of failing at the
+  link.** On macOS the target rebuilt every object under `build-fuzz/` and then
+  died with a bare `ld: library 'libclang_rt.fuzzer_osx.a' not found`. Even
+  with a clang that ships that runtime it still cannot link: `src/fuzz_target.c`
+  defines `LLVMFuzzerTestOneInput` only under `__linux__` (its own header says
+  so). Two dead ends behind one confusing error.
+
+  The link recipe now probes the capability first -- a trivial
+  `-fsanitize=fuzzer` link to `/dev/null` -- and on failure prints the reason
+  for the host it is on: on Linux, install a clang with the fuzzer runtime or
+  point `FUZZ_CC` at one; elsewhere, state that libFuzzer builds are Linux-only
+  here and name the local alternative, `make fuzz-driver`, which replays the
+  whole corpus through the standalone driver shape with any compiler
+  (171 seeds, 142 parse / 29 parse-fail on this tree).
+
 - **Editing a `bridge_native_*.inc` fragment now rebuilds the native runtime
   object.** `--compile-text` / `--compile-llvm` link `build/bridge_native_sql.o`,
   which `backend_build_native()` compiles on demand and caches by mtime. The
