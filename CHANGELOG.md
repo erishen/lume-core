@@ -210,6 +210,30 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **Editing a `bridge_native_*.inc` fragment now rebuilds the native runtime
+  object.** `--compile-text` / `--compile-llvm` link `build/bridge_native_sql.o`,
+  which `backend_build_native()` compiles on demand and caches by mtime. The
+  staleness test compared that object only against `bridge_native.c`'s own
+  mtime, so once the body moved into fragments, editing a fragment left the
+  object alone and the compiled program silently linked the previous runtime.
+  Reproduced before the fix: `touch src/bridge_native_f_http.inc`, recompile,
+  object mtime unchanged.
+
+  `backend_build_native()` now also stats every fragment listed in the new
+  `src/bridge_native_parts.h` and rebuilds when any is newer, or when one is
+  missing (fail-safe: a renamed fragment turns into "always rebuild", never
+  into a stale object). This mirrors what `backend_build_rt()` already did for
+  `src/rt_*.inc` -- same class of bug, same shape of fix. The path helper both
+  use is now `sibling_part_path()`, anchored on `LUME_RT_SRC` /
+  `LUME_NATIVE_SRC`.
+
+  `tests/check-rt-parts.sh` grew from one fragment list to two: it now checks
+  that `bridge_native.c`'s `#include` list and `bridge_native_parts.h`'s `X()`
+  list agree and that every fragment exists and is non-empty, exactly as it
+  already did for `rt.c` / `rt_parts.h`. Three mutations were run against it
+  (drop an entry from the header, add an entry with no file behind it, add an
+  entry backed by an empty file) and each one fails the gate.
+
 - **`static-cache-test.sh` stopped seeing the response writers.** Its
   self-check greps the bridge for `Accept-Ranges: bytes` to prove the docroot
   does not advertise Range support; the header is written in a fragment now, so
