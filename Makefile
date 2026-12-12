@@ -401,6 +401,11 @@ CGEXPR_INCS := $(wildcard src/cgexpr_*.inc)
 build/codegen_expr.o build-asan/codegen_expr.o \
 build-pack/codegen_expr.o build-fuzz/codegen_expr.o: $(CGEXPR_INCS)
 
+# interp.c 是八段 interp_*.inc 的索引(单 TU)。同理:漏挂就会改片段后链旧对象。
+INTERP_INCS := $(wildcard src/interp_*.inc)
+build/interp.o build-asan/interp.o \
+build-pack/interp.o build-fuzz/interp.o: $(INTERP_INCS)
+
 # The vendored regex sources share tre.h + regex.h; INT_HDRS (src/*_internal.h)
 # does not reach into src/compat/regex, so wire the dependency explicitly —
 # otherwise editing tre.h (e.g. the `hidden` compatibility shim) leaves stale
