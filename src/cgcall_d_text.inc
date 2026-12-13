@@ -183,8 +183,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v || !a.ty || !b.ty ||
-            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING)
+            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING) {
+            free(a.v); free(b.v);
             ERRV(g, "line %zu: contains() needs two strings", n->line);
+        }
         char *iv = emit_instrf(g, type_prim(TY_INT),
                                "call i64 @lume_bi_contains(i8* %s, i8* %s)",
                                a.v, b.v);
@@ -201,8 +203,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v || !a.ty || !b.ty ||
-            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING)
+            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING) {
+            free(a.v); free(b.v);
             ERRV(g, "line %zu: split() needs two strings", n->line);
+        }
         /* The result is a list of strings: typing the element kind keeps
          * `for s in split(...)` readable through lume_list_at_s. */
         Val r = val_take(type_list(type_prim(TY_STRING)),
@@ -219,8 +223,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v || !a.ty || !b.ty ||
-            a.ty->kind != TY_LIST || b.ty->kind != TY_STRING)
+            a.ty->kind != TY_LIST || b.ty->kind != TY_STRING) {
+            free(a.v); free(b.v);
             ERRV(g, "line %zu: join() needs a list and a string", n->line);
+        }
         Val r = val_take(type_prim(TY_STRING),
                          emit_instrf(g, type_prim(TY_STRING),
                                      "call i8* @lume_bi_join(i8* %s, i8* %s)",
@@ -237,8 +243,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val c = cg_expr(g, n->as.call.args[2]);
         if (!a.v || !b.v || !c.v || !a.ty || !b.ty || !c.ty ||
             a.ty->kind != TY_STRING || b.ty->kind != TY_STRING ||
-            c.ty->kind != TY_STRING)
+            c.ty->kind != TY_STRING) {
+            free(a.v); free(b.v); free(c.v);
             ERRV(g, "line %zu: replace() needs three strings", n->line);
+        }
         Val r = val_take(type_prim(TY_STRING),
                          emit_instrf(g, type_prim(TY_STRING),
                                      "call i8* @lume_bi_replace(i8* %s, i8* %s, i8* %s)",
@@ -256,9 +264,11 @@ static Val cg_bi_text(CG *g, Node *n)
                           : (Val){ NULL, NULL, 0 };
         if (!a.v || !b.v || !a.ty || !b.ty ||
             a.ty->kind != TY_STRING || b.ty->kind != TY_INT ||
-            (argc == 3 && (!c.v || !c.ty || c.ty->kind != TY_INT)))
+            (argc == 3 && (!c.v || !c.ty || c.ty->kind != TY_INT))) {
+            free(a.v); free(b.v); free(c.v);
             ERRV(g, "line %zu: substr() needs a string and integer bounds",
                  n->line);
+        }
         /* The two-argument form spells len as -1, which the helper reads
          * as "to the end of the string" — the interpreter's default. */
         Val r = val_take(type_prim(TY_STRING),
@@ -275,8 +285,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v || !a.ty || !b.ty ||
-            a.ty->kind != TY_INT || b.ty->kind != TY_INT)
+            a.ty->kind != TY_INT || b.ty->kind != TY_INT) {
+            free(a.v); free(b.v);
             ERRV(g, "line %zu: fmt_cents() needs two ints", n->line);
+        }
         /* P20-1 (2026-12-05): integer cents -> fixed-decimal string, no
          * float in the money path. rt.c owns the C core; the interpreter's
          * native_fmt_cents mirrors it byte-for-byte. */
@@ -294,8 +306,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v || !a.ty || !b.ty ||
-            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING)
+            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING) {
+            free(a.v); free(b.v);
             ERRV(g, "line %zu: %s() needs two strings", n->line, bname);
+        }
         /* A list of match maps, each {text, index, groups}. */
         Val r = val_take(type_list(type_anon_struct()),
                          emit_instrf(g, type_list(type_anon_struct()),
@@ -314,8 +328,10 @@ static Val cg_bi_text(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!a.v || !b.v || !a.ty || !b.ty ||
-            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING)
+            a.ty->kind != TY_STRING || b.ty->kind != TY_STRING) {
+            free(a.v); free(b.v);
             ERRV(g, "line %zu: multipart() needs two strings", n->line);
+        }
         Val r = val_take(type_list(type_anon_struct()),
                          emit_instrf(g, type_list(type_anon_struct()),
                                      "call i8* @lume_bi_multipart(i8* %s, i8* %s)",
@@ -330,8 +346,10 @@ static Val cg_bi_text(CG *g, Node *n)
             ERRV(g, "line %zu: %s() needs a number", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
         if (!a.v || !a.ty ||
-            (a.ty->kind != TY_INT && a.ty->kind != TY_FLOAT))
+            (a.ty->kind != TY_INT && a.ty->kind != TY_FLOAT)) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a number", n->line, bname);
+        }
         a = coerce(g, type_prim(TY_FLOAT), a, n->line);
         if (!a.v) ERRV(g, "line %zu: %s() failed to lower", n->line, bname);
         /* exp has no domain check; log/ln refuse a non-positive argument
@@ -380,6 +398,7 @@ static Val cg_bi_text(CG *g, Node *n)
         case TY_STRUCT: fn = "lume_bi_bool_obj";  pty = "i8*";    break;
         case TY_ANY:    fn = "lume_bi_bool_slot"; pty = "i8*";    break;
         default:
+            free(a.v);
             ERRV(g, "line %zu: bool() cannot convert this value", n->line);
         }
         if (a.ty && a.ty->name) {

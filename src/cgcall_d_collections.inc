@@ -705,6 +705,10 @@ static Val cg_bi_collections(CG *g, Node *n)
                  * interpreter's str(null)/stringify(null) produce. */
                 fn = "@lume_rt_to_json_obj"; pty = "i8*"; break;
             default:
+                /* An enum value (or anything else the switch above does not
+                 * cover) is already a heap map here -- the fuzzer caught the
+                 * enum variant leaking its lume_map_new call. */
+                free(a.v);
                 ERRV(g, "line %zu: %s() cannot convert this value",
                      n->line, bname);
             }
@@ -722,6 +726,7 @@ static Val cg_bi_collections(CG *g, Node *n)
                 fn = "@lume_bi_int"; pty = "double"; rty = "i64";
                 rt = type_prim(TY_INT);
             } else {
+                free(a.v);
                 ERRV(g, "line %zu: int() only converts a float or a string here",
                      n->line);
             }
@@ -734,6 +739,7 @@ static Val cg_bi_collections(CG *g, Node *n)
                 fn = "@lume_bi_float"; pty = "i64"; rty = "double";
                 rt = type_prim(TY_FLOAT);
             } else {
+                free(a.v);
                 ERRV(g, "line %zu: float() only converts an int or a string here",
                      n->line);
             }

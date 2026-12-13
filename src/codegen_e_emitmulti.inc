@@ -50,6 +50,7 @@ char *codegen_emit_ir_multi(const char *mod_name, Node **mods,
         if (!mp || mp->type != N_PROGRAM) continue;
         if (!lume_resolve_localfns(mp, m, err, err_size)) {
             cg_free(&cg);
+            irbuf_free(&ir);   /* the module text, if any */
             return NULL;
         }
     }
@@ -123,11 +124,13 @@ char *codegen_emit_ir_multi(const char *mod_name, Node **mods,
                                            cg.err, sizeof cg.err) != 0) {
             if (err && err_size) snprintf(err, err_size, "%s", cg.err);
             cg_free(&cg);
+            irbuf_free(&ir);   /* the module text, if any */
             return NULL;
         }
     } else if (codegen_infer_signatures(prog, cg.err, sizeof cg.err) != 0) {
         if (err && err_size) snprintf(err, err_size, "%s", cg.err);
         cg_free(&cg);
+        irbuf_free(&ir);   /* the module text, if any */
         return NULL;
     }
     /* The pass rewrote the AST; this table still holds the copies pass 1 took
@@ -365,7 +368,12 @@ char *codegen_emit_ir_multi(const char *mod_name, Node **mods,
 
     if (cg.err[0]) {
         if (err && err_size) snprintf(err, err_size, "%s", cg.err);
+        /* L_top is allocated above and normally released just before the
+         * entry point is emitted; bailing out here would drop it (104 bytes,
+         * found by the fuzzer once the target started emitting IR). */
+        free(top_fn);
         cg_free(&cg);
+        irbuf_free(&ir);   /* the module text, if any */
         return NULL;
     }
 

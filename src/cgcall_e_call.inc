@@ -283,15 +283,26 @@ Val cg_call(CG *g, Node *n)
                  * Inline literals never reach this: g->expect pins them to
                  * the parameter type and they are built as aggregates. */
                 Type *pt = s->params ? s->params[i] : NULL;
-                if (!args[i].ty->name && pt && pt->kind == TY_STRUCT && pt->name)
+                if (!args[i].ty->name && pt && pt->kind == TY_STRUCT && pt->name) {
+                    /* The arguments already evaluated own their IR names (and
+                     * the two arrays are heap), so a refusal here has to let
+                     * them go: the fuzzer caught this path leaking a whole
+                     * call's worth of temporaries. */
+                    for (int j = 0; j <= i; j++) free(args[j].v);
+                    free(args); free((void *)ats);
                     ERRV(g, "line %zu: '%s' expects a '%s' struct, but argument "
                             "%d is an untyped map value — bind it to the struct "
                             "type first (`let v: %s = ...`)", n->line, name,
                          pt->name, i + 1, pt->name);
+                }
                 struct_addr(g, &args[i]);
             }
             ats[i] = llvm_ptr_type_of(args[i].ty);
-            if (!ats[i]) ERRV(g, "line %zu: bad argument type for '%s'", n->line, name);
+            if (!ats[i]) {
+                for (int j = 0; j <= i; j++) free(args[j].v);
+                free(args); free((void *)ats);
+                ERRV(g, "line %zu: bad argument type for '%s'", n->line, name);
+            }
         }
     }
 

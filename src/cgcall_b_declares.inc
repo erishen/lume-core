@@ -332,6 +332,19 @@ void emit_builtin_declares(CG *g)
 #endif
 }
 
+/* Release the operand temporaries an emit has already produced. Every one of
+ * them is a malloc'd IR name (a literal's %s constant, a temp), so a refusal
+ * that returns without dropping them leaks -- the fuzzer caught exactly that
+ * on `get(m, k, "d")` over an any-list receiver, three 4-byte %s constants
+ * left behind by the early ERRV. Clears each slot, so a branch that already
+ * consumed one can still call this. */
+static void drop_vals(Val *a, Val *b, Val *c)
+{
+    free(a->v); a->v = NULL;
+    free(b->v); b->v = NULL;
+    if (c) { free(c->v); c->v = NULL; }
+}
+
 /* get(m, k[, default]) emission — the shared core of the get() branch in
  * cg_builtin and of the str()/int()/float()/stringify()/json() accessor
  * shorthand: the interpreter spells str(m, k[, d]) as str(get(m, k[, d]))
@@ -344,8 +357,10 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
     Val m = cg_expr(g, mnode);
     Val k = cg_expr(g, knode);
     Val d = dnode ? cg_expr(g, dnode) : (Val){ NULL, NULL, 0 };
-    if (!m.v || !k.v)
+    if (!m.v || !k.v) {
+        drop_vals(&m, &k, &d);
         ERRV(g, "line %zu: get() needs a map, a key and a scalar default", line);
+    }
 
     /* The key's value shape, resolved while the receiver still carries its
      * declared field list: boxing a named struct into a map below keeps the
@@ -392,12 +407,14 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
          * the absent-key fallback the slot helper does not offer, so the
          * three-argument form is refused rather than silently misread.
          * Kept in step with the llvm emitter's copy. */
-        if (d.v)
+        if (d.v) {
+            drop_vals(&m, &k, &d);
             ERRV(g, "line %zu: get() on an any list with a default is not "
                     "supported on the native backends", line);
+        }
         Val r = rt_call(g, type_prim(TY_ANY), "lume_slot_at",
                         "i8* %s, i64 %s", m.v, k.v);
-        free(m.v); free(k.v);
+        drop_vals(&m, &k, &d);
         if (!r.v) ERRV(g, "line %zu: get() failed", line);
         return r;
     }
@@ -410,9 +427,11 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
          * (kept in step with the llvm emitter's copy). */
         if (d.v && d.ty && d.ty->kind != TY_ANY) {
             const char *sfn; Type *srty;
-            if (!get_flavour(d.ty, &sfn, &srty))
+            if (!get_flavour(d.ty, &sfn, &srty)) {
+                drop_vals(&m, &k, &d);
                 ERRV(g, "line %zu: get() cannot read a %s off an any value",
                      line, ty_str(d.ty));
+            }
             if (strcmp(sfn, "lume_map_get_i") == 0)
                 fn = "lume_slot_get_i";
             else if (strcmp(sfn, "lume_map_get_f") == 0)
@@ -421,9 +440,11 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                 fn = "lume_slot_get_s";
             else if (strcmp(sfn, "lume_map_get_obj") == 0)
                 fn = "lume_slot_get_obj";
-            else
+            else {
+                drop_vals(&m, &k, &d);
                 ERRV(g, "line %zu: get() cannot read a %s off an any value",
                      line, ty_str(d.ty));
+            }
             /* The result keeps the default's own type where codegen has one:
              * a [] default reads a json array back as a list, a {} default an
              * anonymous map, a string default a string. BOOL keeps the
@@ -448,14 +469,18 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
          * the dynamic slot path (lume_list_at_slot / any). The default
          * check below still sees the raw et (NULL skips it, as before). */
         const char *atfn = et ? list_at_fn(et) : "lume_list_at_slot";
-        if (!atfn)
+        if (!atfn) {
+            drop_vals(&m, &k, &d);
             ERRV(g, "line %zu: get() cannot index a list of %s",
                  line, et ? ty_str(et) : "unknown");
+        }
         if (d.v && d.ty && d.ty->kind != TY_ANY &&
             !(et && d.ty->kind == et->kind) &&
-            !(d.ty->kind == TY_BOOL && et && et->kind == TY_INT))
+            !(d.ty->kind == TY_BOOL && et && et->kind == TY_INT)) {
+            drop_vals(&m, &k, &d);
             ERRV(g, "line %zu: get() default is %s but the list holds %s",
                  line, ty_str(d.ty), et ? ty_str(et) : "unknown");
+        }
         const char *art = et && et->kind == TY_STRING ? "i8*" :
                           et && et->kind == TY_FLOAT ? "double" :
                           (!et || et->kind == TY_ANY) ? "i8*" : "i64";
@@ -476,14 +501,18 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                  * lume_map_get_any for this slot (map_get_fn routes
                  * TY_NULL there too). */
                 sfn = "lume_map_get_any"; srty = type_anon_struct();
-            } else if (!get_flavour(shape, &sfn, &srty))
+            } else if (!get_flavour(shape, &sfn, &srty)) {
+                drop_vals(&m, &k, &d);
                 ERRV(g, "line %zu: get() cannot read a value of type %s",
                      line, ty_str(shape));
+            }
             if (d.v && d.ty && d.ty->kind != TY_ANY && d.ty->kind != shape->kind &&
                 !(d.ty->kind == TY_BOOL && shape->kind == TY_INT) &&
-                !(d.ty->kind == TY_INT && shape->kind == TY_BOOL))
+                !(d.ty->kind == TY_INT && shape->kind == TY_BOOL)) {
+                drop_vals(&m, &k, &d);
                 ERRV(g, "line %zu: get() default is %s but key %s holds %s",
                      line, ty_str(d.ty), knode->as.lit.text, ty_str(shape));
+            }
             fn = sfn; rty = srty;
         } else if (m.ty && m.ty->kind == TY_STRUCT && !m.ty->name &&
                    struct_common_shape(m.ty) == NULL && !d.v) {
@@ -517,6 +546,7 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
         snprintf(dflt, sizeof dflt, "%s %s", rt_arg_type(d.ty), d.v);
         darg = dflt;
         free(d.v);
+        d.v = NULL;
     } else if (rty->kind == TY_STRING || rty->kind == TY_NULL ||
                rty->kind == TY_ANY ||
                rty->kind == TY_LIST || rty->kind == TY_STRUCT ||
@@ -530,7 +560,7 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
         darg = "double 0.0";
     }
     Val r = rt_call(g, rty, fn, "i8* %s, i8* %s, %s", m.v, k.v, darg);
-    free(m.v); free(k.v);
+    drop_vals(&m, &k, &d);
     if (!r.v) ERRV(g, "line %zu: get() failed", line);
     return r;
 }

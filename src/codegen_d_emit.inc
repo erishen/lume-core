@@ -20,6 +20,7 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
      * this is the guard for paths that compile without checking). */
     if (!lume_resolve_localfns(prog, 0, err, err_size)) {
         cg_free(&cg);
+        irbuf_free(&ir);   /* the module text, if any */
         return NULL;
     }
 
@@ -68,6 +69,7 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
     if (cg.err[0]) {
         if (err && err_size) snprintf(err, err_size, "%s", cg.err);
         cg_free(&cg);
+        irbuf_free(&ir);   /* the module text, if any */
         return NULL;
     }
     /* The pass rewrote the AST; this table still holds the copies pass 1 took
@@ -273,8 +275,13 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
      * to hand out IR the caller would happily write to disk — the driver then
      * reports the real cause instead of a syntax error from clang. */
     if (cg.err[0]) {
+        /* L_top is allocated above and normally released just before the entry
+         * point; bailing out here drops it (104 bytes -- the fuzzer found this
+         * the first time the target started emitting IR). */
+        free(top_fn);
         if (err && err_size) snprintf(err, err_size, "%s", cg.err);
         cg_free(&cg);
+        irbuf_free(&ir);   /* the module text, if any */
         return NULL;
     }
 
