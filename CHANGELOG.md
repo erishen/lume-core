@@ -6,6 +6,14 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **TODO 勾选归一化，并新增 `make todo`。** 三条未勾选项都不是本仓的待办：`spawn()`
+  的余量在外部 `resolve-lume` 的 sidecar 迁移；P19 的 AEAD 兼容测试只在选 (a) 时
+  才唤醒（verdict 选的是 (b)）；retention scheduler 那条指向的 agent-httpd P3 已在
+  2026-12-07 关闭（无通用 hook、外部 cron + 一次性 CLI），现把该结论直接写进条目。
+  三条一并标 `[x]`、推理保留，本仓未勾选项归零；`make todo` 打印的就是这份队列。
+
 ## [0.16.0] - 2026-12-12
 
 ### Added

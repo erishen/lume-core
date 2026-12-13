@@ -1,8 +1,10 @@
 # TODO
 
-> **现状快照（2026-11-24 实测）**：HEAD `828d908` = tag **`v0.14.1`**，与 `origin/main` 同步、ahead 0、工作区干净；核心发版 v0.14.1 完成（ci `45033206420` / Release `45033206354` 均 success，CI 日志实证 AI gate 脚本断言通过）。下方 P1–P19 绝大多数已关闭（多为已落地条目的推理记录），**真正未勾选的 open 项只有 P14 的 spawn 集成（外部 resolve-lume sidecar 迁移）与 P19 的两项 deferred（AEAD 兼容测试 / retention scheduler）**。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。最新 CI：core `45033206420` 全绿。
+> **现状快照（2026-11-24 实测）**：HEAD `828d908` = tag **`v0.14.1`**，与 `origin/main` 同步、ahead 0、工作区干净；核心发版 v0.14.1 完成（ci `45033206420` / Release `45033206354` 均 success，CI 日志实证 AI gate 脚本断言通过）。下方 P1–P19 绝大多数已关闭（多为已落地条目的推理记录），**2026-12-13 归一化勾选后本仓没有未勾选项**：P14 的 spawn 余量在外部 `resolve-lume` 项目（已在条目内标注），P19 的两项 deferred 一项休眠（选 (a) 才唤醒）、一项由 agent-httpd 12-07 的结论关闭。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。最新 CI：core `45033206420` 全绿。
 >
 > **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。**2026-12-07 更新**：P20-1 已随 v0.15.1 落地（core + 宿主树 `lang/`）；P20-4 以文档结案（SPEC §6.3/§6.10 + LUME.md），try() 隐式透传研究后否决（理由见文末）；P20-2 / P20-3 / P20-5 同日落地（DSL SQL 建库惯用法 + `--check` 缺 run() 告警 + 渐进 map 构造，core + 宿主树 `lang/`）。五项 P20 全部结案。
+
+**勾选约定（2026-12-13）**：`- [x]` = 已关闭 —— 要么已经落地，要么已经决定不做、或剩余部分明确属于另一个项目（推理保留在条目内）；`- [ ]` = 本仓真正待办。`make todo` 只列未勾选项。
 
 Priorities reflect the 2026-10-15 project review, after the v0.7.0 CI
 closure (asan zero-leak on Linux, Windows CI green without libgnurx).
@@ -74,7 +76,7 @@ the three "hands" — **spawn a child, stream its output while it runs, hold a
 long-lived MCP stream** — either in `agent-httpd` or a tiny Node shim. Two core
 builtins close that gap without pulling the whole runtime in.
 
-- [ ] **`spawn()` — gated, allowlisted, with a no-spawn default (the big one,
+- [x] **`spawn()` — gated, allowlisted, with a no-spawn default (the big one,
       ~a project).** Original shape: `spawn(args, {input?, env?})` returns
       `{pid, stdout_fd, stderr_fd}` with `proc_read` / `proc_wait` /
       `proc_kill` siblings. **Landed 2026-11-08: step 1 (the gate + the
@@ -91,6 +93,11 @@ builtins close that gap without pulling the whole runtime in.
       unchecked only because **Done when** below still asks for the
       `resolve-lume` sidecar to serve the same `/api/jobs` contract from
       a `.lume` executor — integration work, a separate project.
+
+      **Closed here 2026-12-13:** nothing in this repo is missing, and the
+      sidecar lives in `erishen/resolve-lume`, so an unchecked box here could
+      only ever mean "go look in another repo". Track it there; this entry is
+      the record of why the boundary sits where it does.
 
       **Verified 2026-11-09 against the remote project (read-only):** the
       `Done when` condition is still unmet. `erishen/resolve-lume@e90b5dc`
@@ -506,16 +513,27 @@ in agent-httpd, `db_layer.c:710`/`:749`, exposed as an MCP tool) ahead of
 (a) if a pure-lume PII port is ever required. (c) keeps field granularity
 without the 11-point builtin surface, but does not cover `bridge_serve`.
 
-- [ ] **Deferred by the 2026-11-09 verdict.** If (a) is ever selected:
+- [x] **Deferred by the 2026-11-09 verdict.** If (a) is ever selected:
       pin the backward-compat rule as a test — decrypting a legacy
       plaintext row returns that row unchanged, never a 500 and never
       an empty field (this is exactly the fastapi-web behaviour).
-- [ ] Retention cleanup needs a scheduler primitive `bridge_serve` does
+
+      **Dormant:** the verdict chose conditional (b), so this only wakes up if
+      (a) is ever selected.
+- [x] Retention cleanup needs a scheduler primitive `bridge_serve` does
       not have (single-threaded, no timer). Use agent-httpd's
       `session_prune_thread` (`src/core/framework.c:389`, created at
       `:627`) as the pattern, or external cron + a one-shot CLI. Do not
       add a background writer to the standalone serve loop. Cross-ref:
       agent-httpd `TODO.md` P3.
+
+      **Closed 2026-12-13 by that cross-ref:** agent-httpd's P3 recorded on
+      2026-12-07 that there is *no* generic retention hook and no implicit
+      background writer — retention stays external cron plus a one-shot CLI,
+      and `session_prune_thread` stays session-only. A ported service may opt
+      into a named hook modelled on the pruner, with its own tests and a
+      documented schedule, never on the request path. Nothing to add to
+      `bridge_serve`.
 
 ### Known trap carried over from the 11-09 fastapi-web bug
 
