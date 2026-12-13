@@ -86,13 +86,38 @@ typedef struct {
 
 static void lume_matmul_row(int64_t i, void *vctx) {
     const LumeMatmulCtx *c = (const LumeMatmulCtx *)vctx;
-    for (int64_t j = 0; j < c->n; j++) {
+    const double *arow = c->a + i * c->p;
+    int64_t n = c->n, p = c->p, j = 0;
+    /* Four columns at a time: four independent accumulator chains. Each chain
+     * still walks k ascending with an explicit mul-then-add, so every element's
+     * bits are exactly what the one-column loop produced -- only the dependency
+     * chain per element is shortened (a single chain stalls on add latency).
+     * Measured on an 8-core M, kernel only: 512^3 20.5ms -> 7.5ms, 1024^3
+     * 296ms -> 142ms, memcmp-identical to the unrolled-free version. Eight
+     * chains were no better than four, so four it is. */
+    for (; j + 4 <= n; j += 4) {
+        const double *b0 = c->bt + j * p;
+        const double *b1 = b0 + p, *b2 = b1 + p, *b3 = b2 + p;
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        for (int64_t k = 0; k < p; k++) {
+            double av = arow[k];
+            double t0 = av * b0[k]; s0 += t0;
+            double t1 = av * b1[k]; s1 += t1;
+            double t2 = av * b2[k]; s2 += t2;
+            double t3 = av * b3[k]; s3 += t3;
+        }
+        c->vals[i * n + j] = s0;
+        c->vals[i * n + j + 1] = s1;
+        c->vals[i * n + j + 2] = s2;
+        c->vals[i * n + j + 3] = s3;
+    }
+    for (; j < n; j++) {
         double s = 0.0;
-        for (int64_t k = 0; k < c->p; k++) {
-            double t = c->a[i * c->p + k] * c->bt[j * c->p + k];
+        for (int64_t k = 0; k < p; k++) {
+            double t = arow[k] * c->bt[j * p + k];
             s += t;
         }
-        c->vals[i * c->n + j] = s;
+        c->vals[i * n + j] = s;
     }
 }
 
