@@ -486,6 +486,19 @@ check-file-size:
 	@chmod +x tests/check-file-size.sh
 	@./tests/check-file-size.sh
 
+# check-errv-frees：类型门拒绝一个「已经求值出来」的值时，必须先把那个 %tN 名字
+# 释放掉（`Val a = cg_expr(...)` 之后 `if (!a.v || !a.ty || 类型不对) ERRV` 就是
+# 典型形状）。这类泄漏真跑 `lume build` 看不见——进程随即退出——但在 fuzz 里是实打
+# 实的 4 字节漏，2026-12-13 三轮战役手工找出 20 多个同型点。改成门禁的意思是：下
+# 一个内建的类型门写错，红在 `make check`，而不是红在 CI 的 fuzz 战役上。
+# 覆盖面有意收窄到 `!x.v ||` 这一种形状：`!x.v`（求值就失败，没东西可放）和
+# `if (!fn)`（`map_put_fn` 那种按目标类型判断的）都不在此列。
+check-errv-frees:
+	@if ! command -v python3 >/dev/null 2>&1; then \
+	  echo "errv-frees: python3 not found, skipped"; exit 0; fi
+	@python3 tests/check-errv-frees.py --self-test
+	@python3 tests/check-errv-frees.py
+
 # 片段依赖全靠 $(wildcard)：模式里拼错一个字符，集合就静默变成空，依赖随之
 # 消失，变体目录会链旧 .o —— 正是这套 *_INCS 一开始要防的幻绿。下面这条门禁
 # 只问一件事：每个集合是否至少解析到一个文件（新增集合记得加进 INCS_SETS）。
@@ -551,7 +564,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1420,7 +1433,7 @@ todo:
 .PHONY: all build bin build-asan build-pack check dump vscode-cpp test clean asan native native-text \
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
-         check-file-size special-fn-parity \
+         check-file-size check-errv-frees special-fn-parity \
          letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
