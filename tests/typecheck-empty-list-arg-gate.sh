@@ -1,19 +1,18 @@
 #!/bin/sh
-# Gate (2026-12-13): `--check` must reject an argument that carries no list
-# element type where the callee's signature has already settled on one.
+# Gate (2026-12-13): `--check` must reject a bare `[]` literal where the
+# callee's signature has already settled on a list element type.
 #
-# Two shapes do that: the empty literal `[]` (typed any[], printed `?[]`) and a
-# binding whose elements were never pinned (`let a = [];`). The compiled
-# backends resolve a signature once and refuse both — "argument 1 of 'f' is a
-# ?[], but the parameter was already resolved as a float[]" — so before this
-# gate `--check` happily passed programs that would not build, and the only
-# symptom was a codegen error ten seconds later, without a line number form the
-# user could act on.
+# The shape is real: `f([])` for `func f(v: float[])` passed `--check` and ran
+# fine under the interpreter, while both compiled backends refused it -- the
+# one-signature-per-name rule reports "argument 1 of 'f' is a ?[], but the
+# parameter was already resolved as a float[]" -- with no line the writer could
+# act on. The checker now gives the same verdict one step earlier and names
+# the fix (`let v: float[] = []`).
 #
 # The gate also pins what must stay legal, because the same rule could easily
-# overreach: annotated empty lists (`let v: float[] = []`, then `f(v)`), any-typed
-# parameters, and the many `get(map, key, [])` / `print([])` / `[] == []` shapes
-# the existing tests already rely on.
+# overreach: annotated empty lists (`let v: float[] = []`, then `f(v)`),
+# any-typed parameters, and the many `get(map, key, [])` / `print([])` /
+# `[] == []` shapes the existing tests already rely on.
 
 set -eu
 
