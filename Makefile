@@ -551,7 +551,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1379,7 +1379,7 @@ todo:
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
          http-noproxy-test interp2-test letexpr-test lint localfn-test map-index-test match2-test out \
          range-test route-cap-test sci-test sql-test ternary-test trailing-closure-test tuple-test zlib-test \
-         todo
+         todo check-run-gate typecheck-empty-list-arg-gate
 # crypt_sha512 内建单测（glibc 生成 $6$ / macOS 平台报错 都算 PASS）。
 crypt-test: all
 	@./$(TARGET) tests/test-crypt.lume > /tmp/lume-crypt-test.out 2>&1; \
@@ -1507,6 +1507,13 @@ unavailable-builtins-gate: all
 # See TODO.md P20-3 and tests/check-run-gate.sh.
 check-run-gate: all
 	@sh tests/check-run-gate.sh
+
+# 2026-12-13: an argument with no list element type (?[] -- the empty literal or
+# an unpinned `let a = [];`) must be rejected where the callee's signature has
+# already fixed one. The compiled backends always rejected it; --check did not,
+# so it passed programs that would not build. See the script's header.
+typecheck-empty-list-arg-gate: all
+	@sh tests/typecheck-empty-list-arg-gate.sh
 
 # rt.c 的正文拆在 src/rt_*.inc 里，清单在 src/rt_parts.h（backend.c 用它判
 # build/rt.o 是否陈旧）。两边漂移的后果是"改了片段不重建、测试跑旧运行时",
