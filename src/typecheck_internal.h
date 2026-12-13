@@ -12,6 +12,14 @@
 typedef struct CSym {
     char *name;
     Type *type;          /* can be NULL while a struct def is being filled */
+    /* `let a = [];` with no annotation: the binding never states its element
+     * type, and the emitters refuse handing it to a parameter already
+     * resolved to, say, float[]. Recorded on the symbol because the type
+     * alone cannot carry it -- `?[]` and "a list whose elements failed to
+     * resolve" are both TY_LIST(any), and only the shape of the initializer
+     * tells the two apart. Cleared on the first assignment that is not
+     * another empty literal. */
+    unsigned char empty_list_init;
     struct CSym *next;
 } CSym;
 
@@ -93,6 +101,10 @@ void scope_decl(Checker *c, CScope *s, const char *name, Type *t,
                 size_t line); /* 同层重名编译错(用户声明之间, 内置名可遮蔽) */
 bool is_builtin_name(const char *name);
 Type *scope_get(CScope *s, const char *name);
+/* The symbol itself, not just its type: `empty_list_init` lives there. */
+CSym *scope_sym(CScope *s, const char *name);
+/* Mark (or clear) "bound by a bare [] literal and never given a type". */
+void scope_mark_empty_list(CScope *s, const char *name, int on);
 void scope_put_ns(CScope *s, const char *name, Module *m);
 Module *scope_get_ns(CScope *s, const char *name);
 StructDef *find_struct(Checker *c, const char *name);

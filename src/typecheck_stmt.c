@@ -206,6 +206,16 @@ void ck_stmt(Checker *c, Node *n) {
             else
                 scope_decl(c, c->scope, n->as.let.name,
                            annot ? annot : (it ? it : any_type()), n->line);
+            /* `let a = [];` is the one binding shape that states nothing about
+             * its elements, and the emitters reject handing it to a parameter
+             * already resolved to float[]. The type cannot carry that fact
+             * (`?[]` and "elements failed to resolve" are both list(any)), so
+             * the symbol records it. An annotated binding needs no mark: the
+             * annotation is the evidence. */
+            if (!annot && n->as.let.init &&
+                n->as.let.init->type == N_LIST_LIT &&
+                n->as.let.init->as.list.count == 0)
+                scope_mark_empty_list(c->scope, n->as.let.name, 1);
             if (n->is_export)
                 export_add(c, n->as.let.name,
                            scope_get(c->scope, n->as.let.name));

@@ -29,7 +29,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' 0
 trap 'exit 1' 1 2 3 15
 
-DIAG='empty [] has no element type'
+# Both messages have to name the literal; the rest of the wording differs
+# because only one of them can point at a binding by name.
+DIAG='empty []'
 
 # expect_reject <name> <body>
 expect_reject() {
@@ -60,12 +62,20 @@ expect_ok() {
 expect_reject literal 'func f(v: float[]): int { return len(v); }
 print(f([]));'
 
-# Not asserted either way: `let a = []; f(a);` is still rejected by the
-# emitters (their one-signature rule sees a ?[]) while --check accepts it. The
-# checker cannot tell it apart from a list whose elements merely failed to
-# resolve -- both carry elem = any, and CSym keeps no initializer node -- so
-# widening the rule to cover it rejected tests/optim-consistency.lume, which
-# does build. Left as a documented gap rather than a half-right rule.
+# The same verdict has to reach the binding shape. `let a = [];` carries no
+# element type either, and the emitters refuse it for the same reason; the type
+# alone cannot say so (both shapes are list(any)), which is why the symbol
+# records the initializer shape instead.
+expect_reject binding 'func f(v: float[]): int { return len(v); }
+let a = [];
+print(f(a));'
+
+# ...but only until something pins the elements: this one is well typed, and
+# the mark must not outlive the assignment.
+expect_ok assigned 'func f(v: float[]): int { return len(v); }
+let a = [];
+a = [1.0];
+print(f(a));'
 
 # Second argument position, so the diagnostic has to name argument 2.
 expect_reject second-arg 'func g(x: int, v: int[]): int { return x + len(v); }
