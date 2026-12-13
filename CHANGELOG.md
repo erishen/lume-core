@@ -18,6 +18,16 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **checker 在「同名 `let` 遮住 `func` 声明」时按闭包签名检查函数体，NULL 数组越界
+  读（CI fuzz 阶段 2 抓到的崩溃）。** `let f = (x) => x;` 后跟 `func f() {}`：Pass C
+  已把声明注册进作用域，所以 `let` 那条报「duplicate declaration」，但**收集用的那
+  一遍走查不会因诊断停下**，接着检查 `func f` 的函数体时按名字查回来的却是闭包类型
+  （`count = 1`），而声明本身没写参数（`names == NULL`）——`ck_fn` 的参数循环于是
+  `names[i]` 解引用 NULL（`ck_ctor_shadow`，UBSan load of null pointer + SEGV）。
+  修法：注册时把函数类型反向标到自己的声明节点（`Type.func`），检查函数体只认这个
+  身份；名字被遮住时改用声明自己写出来的签名重建，不再借别人的类型。这个形状在语料
+  里是第一次出现（本轮新增三个夹具改变了变异流），`tests/fuzz-bad/fn-decl-shadowed-by-let.lume`
+  钉住「拒绝但不崩」。
 - **libLLVM 后端三条拒绝路径漏放自己申请的临时数组（fuzz 腿抓到的，都是正常拒绝，
   不是崩溃）。** 三处都是同一个形状：`xmalloc` 出 scratch 数组后直接 `ERRV`/`ERRX`
   返回，数组没人放。`Val.v` 在这个后端是 `LLVMValueRef`（IR 自己持有），所以只需要

@@ -1,0 +1,9 @@
+// A `let` may override a same-name declaration, and the duplicate diagnostic
+// for it is only *noted* during the collecting walk -- that walk keeps going
+// and then checks the `func` body. It used to type that body against whatever
+// the name resolved to at that point, i.e. the closure's one-parameter
+// signature, and walked the parameter loop over the declaration's NULL names
+// array: a NULL load inside ck_ctor_shadow (CI fuzz target, 2026-12-13).
+// Nothing here is meant to compile; it only has to be rejected, not crash.
+let f = (x) => x;
+func f() {}

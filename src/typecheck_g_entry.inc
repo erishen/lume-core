@@ -192,15 +192,20 @@ bool type_check_module(struct Module *self, struct Module **mods, int mod_count,
                                        : any_type();
             if (s->as.func.ret)
                 s->as.func.ret = ret;   /* same write-back, for the emitters */
-            scope_decl(&c, c.scope, fname,
-                       type_func_arity(s->as.func.required, 0, s->as.func.arity,
-                                       params, ret), s->line);
+            /* Tag the type with the declaration it was built from: the walk
+             * that checks bodies has to tell "the entry registration put
+             * here" from a same-name binding that shadowed it since
+             * (`let f = (x) => x;` before `func f() {}`), and the node is the
+             * only identity that survives the shadowing. */
+            Type *fnty = type_func_arity(s->as.func.required, 0,
+                                         s->as.func.arity, params, ret);
+            fnty->func = s;
+            scope_decl(&c, c.scope, fname, fnty, s->line);
             /* Only a top-level function can be exported; a local's export
              * flag is never set by the parser, and its cname must not leak
              * into the module surface anyway. */
             if (s->is_export && !s->as.func.cname)
-                export_add(&c, s->as.func.name,
-                           scope_get(c.scope, fname));
+                export_add(&c, s->as.func.name, fnty);
         }
         free(allfns);
     }
