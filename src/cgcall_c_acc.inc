@@ -107,8 +107,10 @@ static Val emit_acc_call(CG *g, Node *mnode, Node *knode, Node *dnode,
     Val m = cg_expr(g, mnode);
     Val k = cg_expr(g, knode);
     Val d = dnode ? cg_expr(g, dnode) : (Val){ NULL, NULL, 0 };
-    if (!m.v || !k.v)
+    if (!m.v || !k.v) {
+        drop_vals(&m, &k, &d);
         ERRV(g, "line %zu: accessor needs a map and a key", line);
+    }
 
     /* A named struct is a raw GEP struct with no runtime map header, so
      * the helper would read its first field as the header — the same

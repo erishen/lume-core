@@ -467,8 +467,10 @@ static Val cg_bi_collections(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         if (!a.v || !a.ty ||
             (a.ty->kind != TY_LIST && a.ty->kind != TY_STRING &&
-             a.ty->kind != TY_ANY))
+             a.ty->kind != TY_ANY)) {
+            free(a.v);
             ERRV(g, "line %zu: len() needs a list, a string or an any value", n->line);
+        }
         if (a.ty->kind == TY_STRING) {
             char *rv = emit_instrf(g, type_prim(TY_INT),
                                    "call i64 @lume_bi_len_s(i8* %s)",
@@ -492,8 +494,10 @@ static Val cg_bi_collections(CG *g, Node *n)
         Val l = cg_expr(g, n->as.call.args[0]);
         Val e = cg_expr(g, n->as.call.args[1]);
         const char *fn = list_push_fn(e.ty);
-        if (!l.v || !e.v || !l.ty || l.ty->kind != TY_LIST || !fn)
+        if (!l.v || !e.v || !l.ty || l.ty->kind != TY_LIST || !fn) {
+            free(l.v); free(e.v);
             ERRV(g, "line %zu: push() needs a list and a scalar", n->line);
+        }
         if (e.ty->kind == TY_BOOL) e = coerce(g, type_prim(TY_INT), e, n->line);
         Val r = rt_call(g, type_prim(TY_INT), fn, "i8* %s, %s %s", l.v,
                         rt_arg_type(e.ty), e.v);
@@ -509,8 +513,10 @@ static Val cg_bi_collections(CG *g, Node *n)
         Val k = cg_expr(g, n->as.call.args[1]);
         Val v = cg_expr(g, n->as.call.args[2]);
         const char *fn = map_put_fn(v.ty);
-        if (!m.v || !k.v || !v.v || !fn)
+        if (!m.v || !k.v || !v.v || !fn) {
+            free(m.v); free(k.v); free(v.v);
             ERRV(g, "line %zu: put() needs a map, a key and a scalar", n->line);
+        }
         if (v.ty->kind == TY_BOOL) v = coerce(g, type_prim(TY_INT), v, n->line);
         Val r = rt_call(g, type_prim(TY_INT), fn, "i8* %s, i8* %s, %s %s", m.v, k.v,
                         rt_arg_type(v.ty), v.v);

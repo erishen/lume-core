@@ -151,8 +151,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: %s() takes exactly one argument", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         const char *fn = strcmp(bname, "mean") == 0 ? "lume_bi_mean"
                        : strcmp(bname, "variance") == 0 ? "lume_bi_variance"
                        : strcmp(bname, "stddev") == 0 ? "lume_bi_stddev"
@@ -180,8 +182,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: %s() takes (list, scalar)", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         Val p = cg_expr(g, n->as.call.args[1]);
         if (!p.v || !p.ty || (p.ty->kind != TY_INT && p.ty->kind != TY_FLOAT)) {
             free(a.v); free(p.v);
@@ -206,8 +210,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: autocorrelation() takes (series, lag)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: autocorrelation() needs a list", n->line);
+        }
         Val lag = cg_expr(g, n->as.call.args[1]);
         if (!lag.v || !lag.ty || (lag.ty->kind != TY_INT && lag.ty->kind != TY_FLOAT)) {
             free(a.v); free(lag.v);
@@ -259,8 +265,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: %s() takes (x, y)", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!b.v || !b.ty || b.ty->kind != TY_LIST) {
             free(a.v); free(b.v);
@@ -291,8 +299,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 4)
             ERRV(g, "line %zu: macd() takes (prices, fast, slow, signal)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: macd() needs a list", n->line);
+        }
         Val f = cg_expr(g, n->as.call.args[1]);
         Val s = cg_expr(g, n->as.call.args[2]);
         Val sig = cg_expr(g, n->as.call.args[3]);
@@ -327,8 +337,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 3)
             ERRV(g, "line %zu: bollinger() takes (prices, window, k)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: bollinger() needs a list", n->line);
+        }
         Val w = cg_expr(g, n->as.call.args[1]);
         if (!w.v || !w.ty || (w.ty->kind != TY_INT && w.ty->kind != TY_FLOAT)) {
             free(a.v); free(w.v);
@@ -366,8 +378,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: %s() takes (list, window)", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         Val w = cg_expr(g, n->as.call.args[1]);
         if (!w.v || !w.ty || (w.ty->kind != TY_INT && w.ty->kind != TY_FLOAT)) {
             free(a.v); free(w.v);
@@ -504,8 +518,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 3)
             ERRV(g, "line %zu: z_test() takes (list, mu, sigma)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: z_test() needs a list", n->line);
+        }
         Val m = cg_expr(g, n->as.call.args[1]);
         Val s = cg_expr(g, n->as.call.args[2]);
         if (!m.v || !m.ty || (m.ty->kind != TY_INT && m.ty->kind != TY_FLOAT) ||
@@ -535,8 +551,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: tstat() takes (list, mu)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: tstat() needs a list", n->line);
+        }
         Val m = cg_expr(g, n->as.call.args[1]);
         if (!m.v || !m.ty || (m.ty->kind != TY_INT && m.ty->kind != TY_FLOAT)) {
             free(a.v); free(m.v);
@@ -558,8 +576,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: f_stat() takes (a, b)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: f_stat() needs a list", n->line);
+        }
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!b.v || !b.ty || b.ty->kind != TY_LIST) {
             free(a.v); free(b.v);
@@ -575,8 +595,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: chisq_stat() takes (observed, expected)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: chisq_stat() needs a list", n->line);
+        }
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!b.v || !b.ty || b.ty->kind != TY_LIST) {
             free(a.v); free(b.v);
@@ -592,8 +614,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: %s() takes exactly one argument", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         const char *fn = strcmp(bname, "pct_change") == 0
                              ? "lume_bi_pct_change" : "lume_bi_rank";
         char *t = emit_instrf(g, type_list(type_prim(TY_FLOAT)),
@@ -632,8 +656,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: %s() takes (list, window)", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         Val w = cg_expr(g, n->as.call.args[1]);
         if (!w.v || !w.ty || (w.ty->kind != TY_INT && w.ty->kind != TY_FLOAT)) {
             free(a.v); free(w.v);
@@ -663,8 +689,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 3)
             ERRV(g, "line %zu: %s() takes (list, window, scalar)", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a list", n->line, bname);
+        }
         Val w = cg_expr(g, n->as.call.args[1]);
         if (!w.v || !w.ty || (w.ty->kind != TY_INT && w.ty->kind != TY_FLOAT)) {
             free(a.v); free(w.v);
@@ -702,8 +730,10 @@ static Val cg_bi_metrics(CG *g, Node *n)
         if (argc != 2)
             ERRV(g, "line %zu: ewma() takes (list, alpha)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: ewma() needs a list", n->line);
+        }
         Val p = cg_expr(g, n->as.call.args[1]);
         if (!p.v || !p.ty || (p.ty->kind != TY_INT && p.ty->kind != TY_FLOAT)) {
             free(a.v); free(p.v);

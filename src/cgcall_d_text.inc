@@ -24,8 +24,10 @@ static Val cg_bi_text(CG *g, Node *n)
         if (argc < 1)
             ERRV(g, "line %zu: %s() needs a string", n->line, bname);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_STRING)
+        if (!a.v || !a.ty || a.ty->kind != TY_STRING) {
+            free(a.v);
             ERRV(g, "line %zu: %s() needs a string", n->line, bname);
+        }
         const char *fn = strcmp(bname, "upper") == 0 ? "lume_bi_upper"
                        : strcmp(bname, "lower") == 0 ? "lume_bi_lower"
                        : strcmp(bname, "capitalize") == 0

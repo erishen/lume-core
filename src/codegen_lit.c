@@ -410,8 +410,9 @@ static Val cg_map_lit(CG *g, Node *n)
         Val k = val_take(type_prim(TY_STRING),
                          cg_string_val(g, n->as.map.keys[i], strlen(n->as.map.keys[i])));
         const char *fn = map_put_fn(v.ty);
-        if (!fn) { free(k.v); free(v.v); ERRV(g, "line %zu: map values must be int, float, string or a container",
-                                              n->line); }
+        if (!fn) { free(k.v); free(v.v); free(m.v);
+            ERRV(g, "line %zu: map values must be int, float, string or a container",
+                 n->line); }
         if (v.ty && v.ty->kind == TY_BOOL) v = coerce(g, type_prim(TY_INT), v, n->line);
         Val r = rt_call(g, type_prim(TY_INT), fn, "i8* %s, i8* %s, %s %s", m.v, k.v,
                         rt_arg_type(v.ty), v.v);
