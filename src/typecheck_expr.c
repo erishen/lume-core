@@ -823,10 +823,42 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
                             n->as.call.argc);
                 return any_type();
             } else {
-                for (int i = 0; i < n->as.call.argc; i++)
-                    expect_compat(c, ck_expr(c, n->as.call.args[i],
-                                             callee_t->types[i]),
-                                  callee_t->types[i], n->line, "argument");
+                for (int i = 0; i < n->as.call.argc; i++) {
+                    Node *argexpr = n->as.call.args[i];
+                    Type *want = callee_t->types ? callee_t->types[i] : NULL;
+                    Type *got = ck_expr(c, argexpr, want);
+                    /* Where the callee wants a *concrete* list, refuse an
+                     * argument that does not actually say what its elements
+                     * are. The shape the emitters actually refuse is the bare
+                     * `[]` literal: codegen records one signature per name and
+                     * rejects a `?[]` argument against a parameter already
+                     * resolved to float[] ("one function name has one
+                     * signature"), which is a codegen-time error with no line
+                     * the writer can act on. Reject it here instead, same
+                     * verdict, one line earlier, with a fix in the message.
+                     * Deliberately narrow: a binding whose elements were never
+                     * pinned (`let a = [];`, or the list-of-unknown-expressions
+                     * shape `tests/optim-consistency.lume` leans on) scans as
+                     * `any` in the emitters and is accepted there, so it must
+                     * stay accepted here too -- an earlier, wider version of
+                     * this rule rejected optim-consistency and was wrong to.
+                     * Annotated slots are untouched as well: `let v: float[] =
+                     * [];` states the element type, so ck_list hands back
+                     * float[] and this rule sees a well-typed value. */
+                    bool want_typed_list = want && want->kind == TY_LIST &&
+                                           want->elem && want->elem->kind != TY_ANY;
+                    bool empty_lit = argexpr->type == N_LIST_LIT &&
+                                     argexpr->as.list.count == 0;
+                    if (want_typed_list && empty_lit) {
+                        ck_fail(c, n->line,
+                                "argument %d: empty [] has no element type "
+                                "where %s is expected (bind it first: "
+                                "let v: %s = [])",
+                                i + 1, ty_str(want), ty_str(want));
+                        continue;
+                    }
+                    expect_compat(c, got, want, n->line, "argument");
+                }
             }
 
             Type *ret = callee_t->ret ? callee_t->ret : any_type();

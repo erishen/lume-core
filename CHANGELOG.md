@@ -58,6 +58,24 @@ All notable changes to Lume are documented here. The format follows
     顺手踩到编译后端的一个既有严格性：字面量 `[]` 是 `?[]`，不能当 `float[]`
     传参（解释器会放过）——测试里改用带类型的空容器。
 
+### Fixed
+
+- **`--check` 不再放过把空字面量 `[]` 传给已定型 list 形参。**
+  `func f(v: float[]): int` 配 `f([])` 以前能过 `--check`、解释器也照跑，但
+  `--compile-text` 拒绝：编译端把 `[]` 视作元素类型未知的 `?[]`，撞上「一个函数名
+  只有一个签名」的规则，报 `argument 1 of 'f' is a ?[]`。现在检查器在**实参本身就是
+  空 `[]` 字面量**、形参又是具体元素类型的 list 时直接报错，并把绑定写法写进提示
+  （`bind it first: let v: float[] = []`）。
+  - 规则刻意只认字面量。第一版把「元素类型未知的 list 值」一并拒掉，`make test`
+    立刻在 `lib-backends` 的 `optim: text backend` 挂掉：`tests/optim-consistency.lume`
+    里的 `ey` 在检查器中同样退化为 `list`(any)，而编译端的扫描器能从元素推出
+    `float[]`，那个程序本来就能构建。
+  - 残留形状：`let a = []; f(a);` 仍只在编译期被拒。检查器中这两种形状都是 `any`，
+    符号表又只存 `name/type`、不保留初始化节点，无从区分——所以门禁不对它断言，
+    只在脚本里留注释说明为什么。
+  - 新门禁 `tests/typecheck-empty-list-arg-gate.sh` 接入 `make check`：字面量被拒
+    （含「报第几个实参」的位置校验），显式标注、任意形参、嵌套用法仍照旧通过。
+
 ### Changed
 
 - **计时口径：新链接的二进制首跑要预热。** macOS 对刚写出来的可执行文件做一次
