@@ -6,6 +6,18 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Fixed
+
+- **`cg_unary` 在一元负号拒绝时漏掉已求值操作数的名字（fuzz 战役抓到的 5 字节泄漏）。**
+  `-v()` 里 v 没有返回类型，`cg_call` 的 no-return-type 分支按解释器语义给出 `null`
+  这个名称字符串，一元负号拿到 `TY_NULL` 后走 `ERRV`——名字已经求值出来了，归本层
+  所有，但拒绝时直接返回，每次漏 5 字节。`check-errv-frees` 门禁同时补上了这个形状
+  （`if (!x.ty || ...)` 后紧跟 `ERRV`，此前只认 `!x.v || ...`），`cg_unary` 是它
+  当时唯一命中的点。夹具 `tests/codegen-refusal-bad/unary-neg-void.lume` 让语料回放
+  以 ASan 覆盖这条路径。
+
 ## [0.16.6] - 2026-12-13
 
 ### Added

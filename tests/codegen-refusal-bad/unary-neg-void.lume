@@ -1,0 +1,11 @@
+// tests/codegen-refusal-bad/unary-neg-void.lume — 对一个没有返回值的调用取负
+//
+// 这不是崩溃用例, 是「拒绝一个表达式」的正常路径: `v()` 没有返回类型, cg_call
+// 的 no-return-type 分支按解释器语义给出 `null`, 于是一元负号拿到 TY_NULL 拒绝
+// 它。拒绝时那个 `"null"` 名字已经求值出来了, 归本层所有: 以前直接 ERRV 返回,
+// 每拒绝一次漏 5 字节 (fuzz 战役在语料变异里抓到, cgexpr_b_leaves.inc 的
+// cg_unary, 2026-12-13)。`check-errv-frees` 门禁也随之扩到 `!x.ty || ...` 形状。
+// 由 `make fuzz-ci` 阶段 1/3 的种子回放以 ASan 覆盖。
+func v() { }
+
+print(-v());

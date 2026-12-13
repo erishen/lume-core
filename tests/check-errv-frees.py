@@ -31,6 +31,11 @@ import sys
 # `if (!x.v || ...)` on one line. Anything with the bare `!x.v` *without* a
 # `||` is left alone: that is the "evaluation failed, nothing owned" case.
 GATE = re.compile(r'if\s*\([^)]*!\s*(\w+)\.v\s*\|\|[^)]*\)')
+# The same refusal, gated on the *type* instead of the name: a Val that was
+# evaluated (its `v` is a heap name) can still be rejected for having the
+# wrong type, e.g. `-f()` where f returns nothing leaves `v = "null"` and
+# `ty = TY_NULL`. Added after a fuzz run found exactly that in cg_unary.
+GATE_TY = re.compile(r'if\s*\([^)]*!\s*(\w+)\.ty\s*\|\|[^)]*\)')
 ERR = re.compile(r'\b(ERRV|ERRX)\(')
 # Refusal bodies that legitimately release through a helper instead of a bare
 # free (cgcall_b_declares.inc's drop_vals covers m/k/d at once).
@@ -50,7 +55,7 @@ def scan_file(path):
         return
     lines = text.split('\n')
     for i, line in enumerate(lines):
-        m = GATE.search(line)
+        m = GATE.search(line) or GATE_TY.search(line)
         if not m:
             continue
         var = m.group(1)
