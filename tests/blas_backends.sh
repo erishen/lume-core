@@ -13,6 +13,15 @@ echo "blas: interpreter"
 echo "blas: text backend"
 "$BIN" --compile-text -o "$TMP/blas.t.exe" "$SRC" 2>/dev/null
 "$TMP/blas.t.exe" 2>/dev/null | tr -d '\r' > "$TMP/text.out"
+# 行并行（pthread）与强制串行（LUME_MATMUL_MT=0）必须产生同一份输出。
+# blas-consistency.lume 的 96x96 段超过并行阈值，这一段真跑线程。
+echo "blas: text backend (serial rows, LUME_MATMUL_MT=0)"
+LUME_MATMUL_MT=0 "$TMP/blas.t.exe" 2>/dev/null | tr -d '\r' > "$TMP/text.serial.out"
+if ! diff -q "$TMP/text.out" "$TMP/text.serial.out" >/dev/null; then
+  echo "FAIL blas: parallel vs serial rows drift"
+  diff "$TMP/text.out" "$TMP/text.serial.out" || true
+  exit 1
+fi
 
 if "$BIN" --compile-llvm -o "$TMP/blas.l.exe" "$SRC" 2>/dev/null; then
   echo "blas: llvm backend"
