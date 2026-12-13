@@ -1,0 +1,12 @@
+// tests/codegen-refusal-bad/untyped-param.lume — 参数类型推断不出来的函数
+//
+// 这不是崩溃用例, 是「拒绝一个函数定义」的正常路径: double() 从没被调用过,
+// 签名推断就没有实参可用, 于是 emit 阶段拒绝它并要求加注解。两个后端都必须
+// 拒绝, 且拒绝时不许漏掉自己申请的临时数组 —— libLLVM 后端的 cg_def 曾经
+// 直接 ERRX 返回, 每拒绝一次漏 8 字节 (fuzz 腿在语料回放里抓到, 2026-12-13)。
+// 由 `make fuzz-ci` 阶段 1/3 的种子回放以 ASan 覆盖。
+export let factor = 7;
+
+export func double(n) {
+  return n * 2;
+}

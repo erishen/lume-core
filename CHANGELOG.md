@@ -16,6 +16,17 @@ All notable changes to Lume are documented here. The format follows
   口径：先全种子回放（阶段 3），再跑 `FUZZ_CI_LLVM_RUNS=4000`（阶段 4，同 seed）；
   没有 libLLVM 的树两段都打印 skipped 而不是假装绿。
 
+### Fixed
+
+- **libLLVM 后端三条拒绝路径漏放自己申请的临时数组（fuzz 腿抓到的，都是正常拒绝，
+  不是崩溃）。** 三处都是同一个形状：`xmalloc` 出 scratch 数组后直接 `ERRV`/`ERRX`
+  返回，数组没人放。`Val.v` 在这个后端是 `LLVMValueRef`（IR 自己持有），所以只需要
+  放数组本身：`cg_def` 的 `pts`/`pv`（每拒绝一个函数 8 字节，参数类型推断不出来时
+  到达，`ERRX_DEF` 走和成功路径同一套收尾）、`cg_call` 的 `avs`/`ats`（实参类型没有
+  codegen 型时 8+8 字节，`ERRV_CALL`）、`lvcg_bi_random` 的 `av`（操作数类型没有对应
+  flavour 时 argc*8 字节）。三处都由 `make fuzz-ci` 阶段 3 的种子回放钉住；新增
+  `tests/codegen-refusal-bad/untyped-param.lume` 专门覆盖第一处。
+
 ## [0.16.5] - 2026-12-13
 
 ### Added

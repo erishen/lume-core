@@ -1,4 +1,16 @@
 
+/* Refusals after the argument arrays exist must release them first. `avs` and
+ * `ats` are scratch: LLVMBuildCall2 reads them and the IR keeps its own
+ * references to the values, so a call that never gets built owns nothing.
+ * Plain ERRVs returned over the top and leaked both arrays — the libLLVM fuzz
+ * leg caught 8 + 8 bytes on a call whose argument type had no codegen type,
+ * which is the routine "bad argument type" refusal, not a crash. */
+#define ERRV_CALL(...)                                                        \
+    do {                                                                      \
+        free(ats); free(avs);                                                 \
+        ERRV(g, __VA_ARGS__);                                                 \
+    } while (0)
+
 static Val cg_call(CG *g, Node *n)
 {
     AT(g);
@@ -242,7 +254,7 @@ static Val cg_call(CG *g, Node *n)
             ats[i] = ptr_of(g, a.ty);
         }
         avs[i] = a.v;
-        if (!ats[i]) ERRV(g, "line %zu: bad argument type for '%s'", n->line, name);
+        if (!ats[i]) ERRV_CALL("line %zu: bad argument type for '%s'", n->line, name);
     }
 
     /* Defaults: fill the omitted trailing params so the fixed-arity callee
@@ -256,9 +268,9 @@ static Val cg_call(CG *g, Node *n)
 
     char fname[160];
     if (snprintf(fname, sizeof fname, "L_%s", name) >= (int)sizeof fname)
-        ERRV(g, "line %zu: function name too long for symbol: '%s'", n->line, name);
+        ERRV_CALL("line %zu: function name too long for symbol: '%s'", n->line, name);
     LLVMValueRef fcallee = LLVMGetNamedFunction(g->mod, fname);
-    if (!fcallee) ERRV(g, "line %zu: '%s' was never defined", n->line, name);
+    if (!fcallee) ERRV_CALL("line %zu: '%s' was never defined", n->line, name);
 
     /* The call type is rebuilt from the signature rather than read back off the
      * callee: LLVMGetElementType(LLVMTypeOf(callee)) no longer yields the
@@ -267,7 +279,7 @@ static Val cg_call(CG *g, Node *n)
      * points nowhere near the real mistake. Going through the same helpers
      * cg_function used guarantees the two agree. */
     if (s->arity > 64)
-        ERRV(g, "line %zu: '%s' has too many parameters", n->line, name);
+        ERRV_CALL("line %zu: '%s' has too many parameters", n->line, name);
     LLVMTypeRef pt[65];
     for (int i = 0; i < s->arity; i++)
         pt[i] = ptr_of(g, s->params ? s->params[i] : NULL);
@@ -357,4 +369,6 @@ static Val cg_call(CG *g, Node *n)
         return val_make(type_prim(TY_NULL), LLVMConstNull(g->i8ptr));
     return val_make(s->ret, res);
 }
+
+#undef ERRV_CALL
 

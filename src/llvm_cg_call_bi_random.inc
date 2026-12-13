@@ -34,12 +34,19 @@ static Val lvcg_bi_random(CG *g, Node *n)
 
         Val *av = (Val *)xmalloc((size_t)argc * sizeof *av);
         for (int i = 0; i < argc; i++) av[i] = cg_expr(g, n->as.call.args[i]);
+        /* Three refusals below happen while `av` is live. `Val.v` here is an
+         * LLVMValueRef (the IR owns it), so only the array itself goes back:
+         * a plain ERRV returned over the top and leaked argc*8 bytes — the
+         * libLLVM fuzz leg caught 32 bytes on a builtin whose operand type
+         * had no flavour. */
 
         int isf = av[0].ty && av[0].ty->kind == TY_FLOAT && b->fn_f;
         const char *fn  = isf ? b->fn_f  : b->fn_i;
         const char *pty = isf ? b->pty_f : b->pty_i;
-        if (!fn || !pty)
+        if (!fn || !pty) {
+            free(av);
             ERRV(g, "line %zu: '%s' does not apply to this operand type", n->line, bname);
+        }
 
         /* The helper's parameter type is not always the operand's: `min` has an
          * int and a float flavour and the operand picks one. */
@@ -47,11 +54,14 @@ static Val lvcg_bi_random(CG *g, Node *n)
         for (int i = 0; i < argc; i++)
             if (av[i].ty && av[i].ty->kind != want->kind)
                 av[i] = coerce(g, want, av[i], n->line);
-        if (g->err[0]) return (Val){ NULL, NULL };
+        if (g->err[0]) { free(av); return (Val){ NULL, NULL }; }
 
         LLVMTypeRef pt = ty_from_spelling(g, pty);
         LLVMTypeRef rt = ty_from_spelling(g, isf ? b->rty_f : b->rty_i);
-        if (!pt || !rt) ERRV(g, "line %zu: bad helper signature for '%s'", n->line, bname);
+        if (!pt || !rt) {
+            free(av);
+            ERRV(g, "line %zu: bad helper signature for '%s'", n->line, bname);
+        }
 
         LLVMTypeRef *pts = (LLVMTypeRef *)xmalloc(sizeof(LLVMTypeRef) * (argc > 0 ? argc : 1));
         LLVMValueRef *vv = (LLVMValueRef *)xmalloc(sizeof(LLVMValueRef) * (argc > 0 ? argc : 1));

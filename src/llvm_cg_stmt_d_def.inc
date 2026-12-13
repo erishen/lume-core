@@ -1,3 +1,21 @@
+/* A refusal inside cg_def must still release what this function owns: `pts`
+ * (the LLVMFunctionType input type array) and, once allocated, `pv` (the
+ * LLVMGetParams output array). LLVMFunctionType and LLVMBuildStore only read
+ * them and the IR keeps its own references, so nothing about the function
+ * definition survives the scratch arrays. A plain ERRX returned straight out
+ * and leaked both — the libLLVM fuzz leg caught 8 bytes per refused function
+ * on a parameter whose type the checker never inferred, which is a normal
+ * refusal (the CLI reports "has no known type"), not a crash. Jumping to
+ * def_fail runs the same teardown the success path uses, so a refusal also
+ * leaves g->locals, g->fn and the break/continue stacks pointing where the
+ * caller expects. */
+#define ERRX_DEF(...)                                                          \
+    do {                                                                       \
+        if (g->err[0] == '\0')                                                \
+            snprintf(g->err, sizeof g->err, __VA_ARGS__);                      \
+        goto def_fail;                                                         \
+    } while (0)
+
 static void cg_def(CG *g, const char *sym, char **names, Type **params,
                    int arity, Type *ret, Node *body, int has_cap,
                    Node *capfn, size_t line)
@@ -9,9 +27,13 @@ static void cg_def(CG *g, const char *sym, char **names, Type **params,
         if (has_cap) pts[0] = g->i8ptr;
         for (int i = 0; i < arity; i++) {
             pts[i + (has_cap ? 1 : 0)] = params ? ptr_of(g, params[i]) : NULL;
-            if (!pts[i + (has_cap ? 1 : 0)])
+            if (!pts[i + (has_cap ? 1 : 0)]) {
+                /* def_fail would tear down a locals table this call has not
+                 * built yet, so the scratch array goes here. */
+                free(pts);
                 ERRX(g, "line %zu: parameter '%s' has no codegen type",
                      line, names ? names[i] : "?");
+            }
         }
     }
 
@@ -127,7 +149,7 @@ static void cg_def(CG *g, const char *sym, char **names, Type **params,
          * exit 1 at the failure cleanup below, which is what --compile-text
          * already did for the same input. */
         if (!ty_of(g, a->ty))
-            ERRX(g, "line %zu: variable '%s' has no codegen type "
+            ERRX_DEF("line %zu: variable '%s' has no codegen type "
                     "(its type could not be inferred, e.g. an empty list)",
                  line, a->name);
         a->slot = LLVMBuildAlloca(g->ab, ty_of(g, a->ty), "lv");
@@ -169,24 +191,24 @@ static void cg_def(CG *g, const char *sym, char **names, Type **params,
                     idx = (size_t)j; found = 1; break;
                 }
             if (!found)
-                ERRX(g, "line %zu: internal: captured '%s' missing from the "
+                ERRX_DEF("line %zu: internal: captured '%s' missing from the "
                         "signature pass list", line, a->name);
             LLVMValueRef idxv = LLVMConstInt(g->i64, idx, 0);
             LLVMValueRef el = LLVMBuildGEP2(g->ab, g->i8ptr, capp,
                                             &idxv, 1, "cape");
             if (!el)
-                ERRX(g, "line %zu: cannot address captured '%s'", line, a->name);
+                ERRX_DEF("line %zu: cannot address captured '%s'", line, a->name);
             LLVMValueRef raw = LLVMBuildLoad2(g->ab, g->i8ptr, el, "capl");
             if (!raw)
-                ERRX(g, "line %zu: cannot load captured '%s'", line, a->name);
+                ERRX_DEF("line %zu: cannot load captured '%s'", line, a->name);
             LLVMTypeRef vt = ptr_of(g, a->ty);
             LLVMTypeRef pt = vt ? LLVMPointerType(vt, 0) : NULL;
             if (!pt)
-                ERRX(g, "line %zu: captured variable '%s' has no codegen type",
+                ERRX_DEF("line %zu: captured variable '%s' has no codegen type",
                      line, a->name);
             LLVMValueRef tp = LLVMBuildBitCast(g->ab, raw, pt, "cap");
             if (!tp)
-                ERRX(g, "line %zu: cannot capture '%s'", line, a->name);
+                ERRX_DEF("line %zu: cannot capture '%s'", line, a->name);
             a->slot = tp;
         }
     }
@@ -214,6 +236,7 @@ static void cg_def(CG *g, const char *sym, char **names, Type **params,
         else                                   LLVMBuildRet(g->ab, LLVMConstNull(rty));
     }
 
+def_fail:
     if (preset) {
         /* The pre-scanned table stays owned by the driver and the copy here is
          * shallow, so the driver's `v` is the same block. Emit-time binds push
@@ -242,4 +265,6 @@ static void cg_def(CG *g, const char *sym, char **names, Type **params,
     free(pts);
     free(pv);
 }
+
+#undef ERRX_DEF
 
