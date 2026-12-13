@@ -17,22 +17,40 @@
 // 语言约束（同 pinn.lume）：'/' 恒 float·let 函数作用域（循环变量唯一）·
 // list 值语义（修改经 push 返回新容器）。
 //
-// 版本：v0.1.0（2026-11-11·墙 3）。
+// 版本：v0.2.0（2026-12-13·mat_vec 改走 C kernel，逐位不变）。
 
 // A(m×p)·B(p×n) -> float[][]（C kernel 背书·逐位一致于 linalg.mat_mul）。
 export func mat_mul(A: float[][], B: float[][]): float[][] {
   return matmul(A, B);
 }
 
-// 矩阵-向量积：A(m×p)·x(p) -> float[m]（C kernel 一次乘法·x 视为 p×1）。
+// 矩阵-向量积：A(m×p)·x(p) -> float[m]。
+// 直线调用 C kernel：把 x 当成 p×1 的列矩阵交给 matmul，累加契约（元素 k 升序·
+// 显式 mul-then-add·无 FMA 紧缩）与手写点积完全一致，所以结果**逐位相同**
+// （tests/blas-consistency.lume 的两个 mat_vec 用例都在守这一点）。
+// 形状不规整时（null 向量 / 行长与 x 不等）退回原来的纯 lume 循环——包括行短时
+// 读越界的报错，行为与旧实现一字不差，只是慢路径不再覆盖常见输入。
 export func mat_vec(A: float[][], x: float[]): float[] {
-  let out: float[] = [];
-  for (let i = 0; i < len(A); i = i + 1) {
-    let s: float = 0.0;
-    for (let k = 0; k < len(x); k = k + 1) {
-      s = s + A[i][k] * x[k];
+  let p: int = len(x);
+  let regular: bool = p > 0;
+  if (regular) {
+    for (let i = 0; i < len(A); i = i + 1) {
+      if (len(A[i]) != p) { regular = false; }
     }
-    out = push(out, s);
   }
+  if (!regular) {
+    let slow: float[] = [];
+    for (let i2 = 0; i2 < len(A); i2 = i2 + 1) {
+      let s0: float = 0.0;
+      for (let k0 = 0; k0 < len(x); k0 = k0 + 1) { s0 = s0 + A[i2][k0] * x[k0]; }
+      slow = push(slow, s0);
+    }
+    return slow;
+  }
+  let cols: float[][] = [];
+  for (let k = 0; k < p; k = k + 1) { cols = push(cols, [x[k]]); }
+  let C: float[][] = matmul(A, cols);
+  let out: float[] = [];
+  for (let i3 = 0; i3 < len(C); i3 = i3 + 1) { out = push(out, C[i3][0]); }
   return out;
 }

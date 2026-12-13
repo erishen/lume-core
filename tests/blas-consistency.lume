@@ -36,9 +36,9 @@ for (let i = 0; i < len(CM); i = i + 1) {
 }
 print(bd);
 if (bd == 0.0) {
-  print("PASS blas v0.1.0: mat_mul bit-exact vs reference");
+  print("PASS blas v0.2.0: mat_mul bit-exact vs reference");
 } else {
-  print("FAIL blas v0.1.0: mat_mul drift vs reference");
+  print("FAIL blas v0.2.0: mat_mul drift vs reference");
 }
 // 2×2·纯 float 元素（int 混合在 C kernel 层宽化·经库类型仍是 float[][]）。
 print(blas.mat_mul([[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]));
@@ -62,9 +62,9 @@ for (let r = 0; r < len(mv); r = r + 1) {
 }
 print(vd);
 if (vd == 0.0) {
-  print("PASS blas v0.1.0: mat_vec bit-exact vs hand dot");
+  print("PASS blas v0.2.0: mat_vec bit-exact vs hand dot");
 } else {
-  print("FAIL blas v0.1.0: mat_vec drift");
+  print("FAIL blas v0.2.0: mat_vec drift");
 }
 
 // 大矩阵段（2026-12-13）：96³ = 884736 次乘加，超过 matmul 行并行的
@@ -106,3 +106,31 @@ if (bd96 == 0.0) {
 } else {
   print("FAIL blas: 96x96 drift");
 }
+
+// mat_vec 走 C kernel 之后的两类覆盖（2026-12-13）：
+//   ① 尺寸够大→真的过 fast path（96×96），仍须与手写点积逐位相等；
+//   ② 形状不规整→必须退回旧的纯 lume 循环（行长 > len(x) 时忽略多余列），
+//      空向量→每行 0.0。这两条是 fast path 的门槛，也是"行为不变"的依据。
+let V96: float[] = [];
+for (let kv = 0; kv < 96; kv = kv + 1) { V96 = push(V96, (kv * 11) * 0.003 - 0.7); }
+let MV: float[] = blas.mat_vec(A96, V96);
+let bdmv: float = 0.0;
+for (let iv = 0; iv < 96; iv = iv + 1) {
+  let sv: float = 0.0;
+  for (let kv2 = 0; kv2 < 96; kv2 = kv2 + 1) { sv = sv + A96[iv][kv2] * V96[kv2]; }
+  let dv: float = MV[iv] - sv;
+  if (dv < 0.0) { dv = 0.0 - dv; }
+  if (dv > bdmv) { bdmv = dv; }
+}
+print(bdmv);
+if (bdmv == 0.0) {
+  print("PASS blas v0.2.0: 96x96 mat_vec bit-exact via C kernel path");
+} else {
+  print("FAIL blas: 96x96 mat_vec drift");
+}
+// 行长 3 > len(x) 2：旧循环忽略多余列，结果 1*2 + 2*3 = 8。
+print(blas.mat_vec([[1.0, 2.0, 3.0]], [2.0, 3.0]));
+// 空向量：每行 0.0，形状仍按行数给出。（字面量 [] 是 ?[]，编译后端拒绝当
+// float[] 传参，所以先落一个带类型的空容器——这本身就是门禁的一部分。）
+let EMPTY: float[] = [];
+print(blas.mat_vec([[1.0, 2.0], [3.0, 4.0]], EMPTY));
