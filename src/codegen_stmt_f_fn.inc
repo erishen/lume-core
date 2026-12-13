@@ -164,7 +164,14 @@ static void cg_def(CG *g, const char *sym, const char *title,
 
     if (preset) {
         /* The pre-scanned table stays owned by the driver (it is freed right
-         * after this define closes); only the shallow copy here goes away. */
+         * after this define closes) and the copy here is shallow, so the
+         * driver's `v` is the same block. Emit-time binds — a match arm, a
+         * `let` expression inside the top-level body — push onto this table
+         * and asg_push's xrealloc can therefore MOVE it: the driver would go
+         * on holding the old block and free it at the end, a double free
+         * (ASan caught exactly that on a fuzzed top-level let expression).
+         * Publish the live vector back before dropping the copy. */
+        *g->preset_locals = g->locals;
         memset(&g->locals, 0, sizeof g->locals);
     } else {
         asgs_free(&g->locals);

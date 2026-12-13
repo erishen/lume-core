@@ -1,0 +1,29 @@
+// tests/letexpr-top-capacity.lume — 顶层 let 表达式撞上 L_top 预扫表的容量边界
+// 运行: make letexpr-top-test (并入 make test); 也由 make asan 的发射腿与
+// fuzz-ci 阶段 1 以 ASan 回放。
+//
+// 顶层语句会被 pass 1.7 预扫成一张 locals 表(容量按 asg_push 倍增: 8/16/...),
+// 发射 L_top 时 cg_def 以 preset 模式**浅拷贝**它: 驱动侧和函数侧共用同一个 v。
+// 顶层 let 表达式只在发射期 asg_push 新增绑定, 一旦把表推过容量, xrealloc 会搬走
+// 整块内存, 驱动侧仍握着旧指针 —— 收尾 asgs_free 就 double free(ASan 在自由 fuzz
+// 战役里抓到的正是这个, 1536 字节块被释放两次)。8 个顶层绑定刚好填满首档容量,
+// 第 9 个绑定(下面这条 let 表达式)就会触发搬移; 断言值同时确认搬移之后槽位没错位。
+//
+// 不变量: 两个后端都不许崩、不许泄漏, 且下面两条断言都要 PASS。
+
+func check(name: string, cond: bool) {
+  if (cond) { print("PASS " + name); }
+  else { print("FAIL " + name); }
+}
+
+let a0 = 0;
+let a1 = 1;
+let a2 = 2;
+let a3 = 3;
+let a4 = 4;
+let a5 = 5;
+let a6 = 6;
+let a7 = 7;
+
+check("top-let-expr-over-capacity", (let t = 1 in t + 41) == 42);
+check("top-locals-still-readable", a3 + a7 == 10);

@@ -983,6 +983,33 @@ letexpr-test: all
 	done; \
 	echo "==> letexpr tests passed"
 
+# 顶层 let 表达式 vs L_top 预扫表的归属 —— 2026-12-13 自由 fuzz 战役抓到的
+# double free: 顶层语句在 pass 1.7 被预扫成一张 locals 表, 发射 L_top 时 cg_def
+# 以 preset 模式浅拷贝它(驱动侧与函数侧共用同一个 v); 顶层 let 表达式只在发射期
+# asg_push, 推过容量后 xrealloc 搬走整块 -> 驱动侧还握着旧指针, 收尾 asgs_free
+# 就二次释放(表为空时则是整块泄漏)。两个夹具分别钉住「刚好填满容量再来一条
+# let 表达式」和「空表」两种形态, 且都对值做断言, 防止修好崩溃却错位槽位。
+# 每条夹具自带 2 条 PASS; 两个后端各跑一遍, 三处(reference/text/llvm)口径一致。
+letexpr-top-test: all
+	@set -e; \
+	for f in letexpr-top-capacity letexpr-top-sparse; do \
+	  ./$(TARGET) tests/$$f.lume > /tmp/lume-$$f.out 2>&1; \
+	  rc=$$?; cat /tmp/lume-$$f.out; \
+	  if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-$$f.out || [ $$(grep -c PASS /tmp/lume-$$f.out) -ne 2 ]; then \
+	    echo "==> $$f: reference run failed (rc=$$rc)"; exit 1; fi; \
+	  for be in text llvm; do \
+	    if [ "$$be" = llvm ] && ./$(TARGET) --compile-llvm tests/$$f.lume -o /dev/null 2>&1 | grep -q "needs a build with libLLVM"; then \
+	      echo "ok   $$f: libLLVM backend skipped (no libLLVM)"; continue; fi; \
+	    if [ "$$be" = llvm ]; then flag=--compile-llvm; else flag=--compile-text; fi; \
+	    ./$(TARGET) $$flag tests/$$f.lume -o /tmp/$$f_$$be > /dev/null 2>&1 || { echo "==> $$f $$be compile failed"; exit 1; }; \
+	    /tmp/$$f_$$be > /tmp/$$f_$$be.out 2>&1; rc=$$?; \
+	    if [ $$rc -ne 0 ] || grep -q FAIL /tmp/$$f_$$be.out || [ $$(grep -c PASS /tmp/$$f_$$be.out) -ne 2 ]; then \
+	      echo "==> $$f $$be output mismatch (rc=$$rc):"; cat /tmp/$$f_$$be.out; exit 1; fi; \
+	    echo "ok   $$f: $$be backend 2/2"; \
+	  done; \
+	done; \
+	echo "==> top-level let-expr ownership tests passed"
+
 # P14 spawn 是 POSIX-only（pipe/fork/execvp/waitpid）；Windows 的 check lane
 # 既不含 spawn-test，也不该把它塞进 make test 的依赖里。
 ifeq ($(IS_WINDOWS),1)
@@ -1026,7 +1053,7 @@ else
 ZLIB_TEST := zlib-test
 endif
 
-test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
+test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
       native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
@@ -1402,8 +1429,13 @@ asan-compile: $(ASAN_TARGET) $(CRYPTO_OBJS)
 	# backends (codegen.c / llvm_codegen.c) are never exercised under a
 	# sanitizer at all.
 	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) --compile-text examples/native-fact.lume >/dev/null || exit 1
+	# 顶层 let 表达式的表归属(preset 浅拷贝 + 发射期增长)只有 ASan/LSan 看得见:
+	# 崩溃形态是 double free, 泄漏形态是整块丢失, 两者都不改变退出码。
+	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) --compile-text tests/letexpr-top-capacity.lume >/dev/null || exit 1
 ifeq ($(HAVE_LLVM),1)
 	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) --compile-llvm examples/native-fact.lume >/dev/null || exit 1
+	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) --compile-llvm tests/letexpr-top-capacity.lume >/dev/null || exit 1
+	@ASAN_OPTIONS=$(ASAN_BASE_OPTS) ./$(ASAN_TARGET) --compile-text tests/letexpr-top-sparse.lume >/dev/null || exit 1
 endif
 	# A backend can be leak-clean and still wrong in a way no exit code sees:
 	# IR that compiles, links, exits 0 and prints nothing. native_backends.sh
@@ -1434,7 +1466,7 @@ todo:
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
          check-file-size check-errv-frees special-fn-parity \
-         letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
+         letexpr-top-test letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
