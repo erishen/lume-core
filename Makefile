@@ -1339,6 +1339,14 @@ endif
 		./tests/native_backends.sh || exit 1
 	@echo "ok   ASan LSan emitter gate passed"
 
+# The TODO file marks closed decisions with [x] as well as landed work, so an
+# unchecked box is the only thing that means "pending here". This prints that
+# queue and nothing else -- the file is long on purpose (the reasoning for what
+# we decided *against* is the useful part), and reading it end to end to find
+# out whether anything is left is exactly what went wrong before.
+todo:
+	@grep -n '^ *- \[ \]' TODO.md || echo "TODO.md: nothing pending"
+
 # `build` / `bin` / `build-asan` are listed too even though they are also real
 # directory names: their recipe is just `mkdir -p`, so claiming them phony
 # costs nothing and stops make from ever trying to "rebuild" the directory
@@ -1357,7 +1365,8 @@ endif
          ai-produce \
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
          http-noproxy-test interp2-test letexpr-test lint localfn-test map-index-test match2-test out \
-         range-test route-cap-test sci-test sql-test ternary-test trailing-closure-test tuple-test zlib-test
+         range-test route-cap-test sci-test sql-test ternary-test trailing-closure-test tuple-test zlib-test \
+         todo
 # crypt_sha512 内建单测（glibc 生成 $6$ / macOS 平台报错 都算 PASS）。
 crypt-test: all
 	@./$(TARGET) tests/test-crypt.lume > /tmp/lume-crypt-test.out 2>&1; \
