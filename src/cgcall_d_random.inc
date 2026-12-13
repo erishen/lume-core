@@ -236,8 +236,10 @@ static Val cg_bi_random(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: shuffle() takes one list", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind != TY_LIST)
+        if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
+            free(a.v);
             ERRV(g, "line %zu: shuffle() needs a list", n->line);
+        }
         char *t = emit_instrf(g, type_list(type_prim(TY_FLOAT)),
                               "call i8* @lume_bi_shuffle(i8* %s)", a.v);
         free(a.v);

@@ -4,6 +4,21 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **内建调用「求值完再因类型拒绝」时不再漏掉实参名。** fuzz 战役在 `make
+  fuzz-ci` 上报出 4 字节泄漏（`xstrdup` ← `emit_instrf`），一路追下去是一整类
+  形状：实参先 `cg_expr` 求值造出 `%tN`，随后静态类型不符就 `ERRV` 早退，那个
+  名字没人放。逐处补上释放，覆盖 `mean/variance/stddev/…` 这类「needs a list」
+  门（15 处）、`upper/lower/capitalize/trim`、`shuffle`、`len`、`push`、`put`、
+  `m.field` 赋值，以及 accessor（与 `get()` 共用 `drop_vals`，一并释放可选的
+  第三个默认值）。
+- **map 字面量的值类型不被接受时，已经建好的 map 名也一并放掉。** 同一次战役的
+  另一处：`map_put_fn` 返回 NULL 早退时只释放了 key 和 value，`lume_map_new`
+  那一步造出的 map 名（4 字节）留在堆上。
+
 ## [0.16.3] - 2026-12-13
 
 ### Changed

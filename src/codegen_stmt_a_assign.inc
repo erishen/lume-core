@@ -36,9 +36,11 @@ Val cg_assign_mem(CG *g, Node *n)
     if (st && st->kind == TY_STRUCT && !st->name) {
         Val val = cg_expr(g, n->as.assign_mem.value);
         const char *fn = map_put_fn(val.ty);
-        if (!obj.v || !val.v || !fn)
+        if (!obj.v || !val.v || !fn) {
+            free(obj.v); free(val.v);
             ERRV(g, "line %zu: cannot assign map member '%s'",
                  n->line, n->as.assign_mem.name);
+        }
         if (val.ty->kind == TY_BOOL)
             val = coerce(g, type_prim(TY_INT), val, n->line);
         char *key = cg_string_val(g, n->as.assign_mem.name,
