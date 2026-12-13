@@ -3,6 +3,7 @@
  * 结构的推导(scalar_from_word / tool_param_struct)也在此。 */
 
 #include "typecheck_internal.h"
+#include "arena.h"   /* arena_alloc: the checker's scratch param vectors */
 
 void ck_blk(Checker *c, Node *n) {
     if (n->type != N_BLOCK) { ck_stmt(c, n); return; }
@@ -25,6 +26,14 @@ void ck_fn(Checker *c, char **names, Type *ft, Node *body, Node **defaults) {
     c->scope->fn_root = 1;   /* P1-3: for-init 遮蔽检查只走到这里——更外层是
                               * 模块全局/内置，局部遮蔽它们三后端一致安全 */
     int nparams = (ft->max_args > ft->count) ? ft->max_args : ft->count;
+    /* Only a declaration that actually names parameters has a `names` array;
+     * a zero-arity one leaves it NULL. The signature pass raises max_args from
+     * whatever call sites pass, so `func f() { ... }` invoked as `f(1)` used to
+     * walk this loop with names == NULL — a NULL load in ck_ctor_shadow, i.e. a
+     * checker crash instead of the arity diagnostic the call site already
+     * reports. Nothing to bind or shadow in that shape. */
+    if (!names)
+        nparams = 0;
     for (int i = 0; i < nparams; i++) {
         ck_ctor_shadow(c, names[i], body ? body->line : 0);
         /* Check a default expression *before* declaring this param, so it can
@@ -403,9 +412,31 @@ void ck_stmt(Checker *c, Node *n) {
             const char *fname = n->as.func.cname ? n->as.func.cname
                                                  : n->as.func.name;
             Type *ft = scope_get(c->scope, fname);
-            if (ft && ft->kind == TY_FUNC)
-                ck_fn(c, n->as.func.names, ft, n->as.func.body,
-                      n->as.func.defaults);
+            /* Only the type registration built for *this* declaration may
+             * type its body. The name can be rebound in between (`let f =
+             * (x) => x;` ahead of `func f() {}` shadows the entry, since a
+             * user `let` may override a declaration), and checking the body
+             * against the closure's signature walked the parameter loop with
+             * the declaration's NULL names array and crashed the checker.
+             * Rebuild the declaration's own signature in that case; its
+             * annotated param types were resolved and written back by the
+             * registration pass, so nothing has to be resolved again. */
+            if (ft && (ft->kind != TY_FUNC || ft->func != n))
+                ft = NULL;
+            if (!ft) {
+                Type **params = arena_alloc(((size_t)n->as.func.arity + 1)
+                                            * sizeof(Type *));
+                for (int j = 0; j < n->as.func.arity; j++)
+                    params[j] = n->as.func.param_types[j]
+                                    ? n->as.func.param_types[j]
+                                    : any_type();
+                ft = type_func_arity(n->as.func.required, 0, n->as.func.arity,
+                                     params,
+                                     n->as.func.ret ? n->as.func.ret
+                                                    : any_type());
+            }
+            ck_fn(c, n->as.func.names, ft, n->as.func.body,
+                  n->as.func.defaults);
             return;
         }
         case N_TYPE_DECL:
