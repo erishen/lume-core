@@ -101,6 +101,14 @@ endif
 # (native-bench used to) makes that target fail on the other platform.
 STAT_SIZE := $(if $(filter Darwin,$(UNAME_S)),stat -f %z,stat -c %s)
 CFLAGS  += $(CFLAGS_EXTRA)
+# pthread: matmul's row parallelism (src/rt_05_stats_tests.inc and
+# builtins_math_quant_linalg.inc both spawn workers). Generated executables
+# get the same flag on their link line -- see backend.c / backend_llvm.c.
+# Windows is excluded: that lane has no pthread and stays serial.
+ifneq ($(IS_WINDOWS),1)
+    LDFLAGS_EXTRA += -pthread
+endif
+
 LDFLAGS += $(LDFLAGS_EXTRA)
 
 LLVM_CONFIG ?= $(shell command -v llvm-config 2>/dev/null)

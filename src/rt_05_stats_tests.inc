@@ -183,6 +183,112 @@ double lume_bi_mean(const LumeList *l)
     return s / (double)n;
 }
 
+/* ---- parallel row loop for matmul (2026-12-13) --------------------------
+ * matmul() hands whole OUTPUT ROWS to worker threads, never a partial row.
+ * That is what keeps the three-backend parity gate meaningful: a row's sum
+ * still walks k ascending with an explicit mul-then-add (FP_CONTRACT off), so
+ * its bits cannot depend on the thread count or on which thread computed it.
+ * Only the scheduling changes -- `tests/blas_backends.sh` compares bit
+ * patterns, and it keeps doing that.
+ *
+ * POSIX only: the Windows lane is a compatibility gate whose link line carries
+ * no pthread, and its runtime throughput is not a target.
+ */
+#if !defined(_WIN32) && (defined(__APPLE__) || defined(__linux__) || defined(__unix__))
+    #define LUME_ROWS_PTHREAD 1
+    #include <pthread.h>
+    #include <unistd.h>
+#endif
+
+/* Below this many FMAs (rows * p * n) the threads cost more than they save.
+ * 64^3 = 262144 is the measured crossover; 128^3 = 2.1M is well above it.
+ * -DLUME_ROWS_MT_MIN_WORK=... overrides it, which is how the serial path is
+ * benchmarked without touching the source. */
+#ifndef LUME_ROWS_MT_MIN_WORK
+#define LUME_ROWS_MT_MIN_WORK 262144
+#endif
+#define LUME_ROWS_MT_MAX 8   /* chunks past this are too small to pay off */
+
+typedef struct {
+    void (*fn)(int64_t row, void *ctx);
+    void *ctx;
+    int64_t lo, hi;
+} LumeRowChunk;
+
+static void lume_rows_chunk_run(const LumeRowChunk *c)
+{
+    for (int64_t i = c->lo; i < c->hi; i++) c->fn(i, c->ctx);
+}
+
+#ifdef LUME_ROWS_PTHREAD
+static void *lume_rows_worker(void *arg)
+{
+    lume_rows_chunk_run((const LumeRowChunk *)arg);
+    return NULL;
+}
+#endif
+
+/* Run fn(row, ctx) for every row in [0, rows). Stays serial when the work is
+ * small, when pthread is unavailable, and when a thread cannot be created --
+ * that chunk then runs inline, so a failed create never drops a row. */
+static void lume_rows_run(int64_t rows, int64_t work_per_row,
+                          void (*fn)(int64_t row, void *ctx), void *ctx)
+{
+    if (rows <= 0) return;
+#ifdef LUME_ROWS_PTHREAD
+    /* LUME_MATMUL_MT=0 forces the serial path. Not a performance knob -- it is
+     * how the suite proves the threaded and serial routes produce the same
+     * bits from one binary (tests/blas_backends.sh). Read once: matmul is
+     * called from the interpreter thread only, before any worker exists. */
+    static int mt_on = -1;
+    if (mt_on < 0) {
+        const char *env = getenv("LUME_MATMUL_MT");
+        mt_on = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+    }
+    long ncpu = mt_on ? sysconf(_SC_NPROCESSORS_ONLN) : 1;
+    if (rows > 1 && ncpu > 1 && rows * work_per_row >= LUME_ROWS_MT_MIN_WORK) {
+        int64_t nchunk = ncpu > LUME_ROWS_MT_MAX ? LUME_ROWS_MT_MAX : (int64_t)ncpu;
+        if (nchunk > rows) nchunk = rows;
+        LumeRowChunk ch[LUME_ROWS_MT_MAX];
+        pthread_t tid[LUME_ROWS_MT_MAX];
+        int ncreated = 0;
+        int64_t base = rows / nchunk, rem = rows % nchunk, lo = 0;
+        for (int64_t t = 0; t < nchunk; t++) {
+            int64_t hi = lo + base + (t < rem ? 1 : 0);
+            ch[t].fn = fn; ch[t].ctx = ctx; ch[t].lo = lo; ch[t].hi = hi;
+            if (pthread_create(&tid[ncreated], NULL, lume_rows_worker, &ch[t]) == 0)
+                ncreated++;
+            else
+                lume_rows_chunk_run(&ch[t]);
+            lo = hi;
+        }
+        for (int i = 0; i < ncreated; i++) pthread_join(tid[i], NULL);
+        return;
+    }
+#endif
+    for (int64_t i = 0; i < rows; i++) fn(i, ctx);
+}
+
+typedef struct {
+    const double *a;    /* m*p, row-major: a[i*p+k] = A[i][k] */
+    const double *bt;   /* n*p:          bt[j*p+k] = B[k][j] */
+    double *out;        /* m*n, row-major */
+    int64_t p, n;
+} LumeMatmulCtx;
+
+static void lume_matmul_row(int64_t i, void *vctx)
+{
+    const LumeMatmulCtx *c = (const LumeMatmulCtx *)vctx;
+    for (int64_t j = 0; j < c->n; j++) {
+        double s = 0.0;
+        for (int64_t k = 0; k < c->p; k++) {
+            double t = c->a[i * c->p + k] * c->bt[j * c->p + k];
+            s += t;
+        }
+        c->out[i * c->n + j] = s;
+    }
+}
+
 /* matmul (2026-11-11, wall 3 — C-kernel backed dense linear algebra):
  * A(m×p)·B(p×n) -> float[][], laid out row-major like linalg.mat_mul.
  * Bit-identical to the pure-lume triple loop: the inner sum still walks k
@@ -192,6 +298,8 @@ double lume_bi_mean(const LumeList *l)
  * as linalg.mat_mul). Layout never changes accumulation order: B is copied
  * column-major (bt[j*p+k] = B[k][j]) so the inner k loop reads contiguous
  * doubles; results are the same values in the same order.
+ * Since 2026-12-13 the rows are computed in parallel (see lume_rows_run
+ * above): the per-element order is untouched, only whole rows travel.
  * Invalid input (null/empty/ragged) answers an empty list; the interpreter
  * native reports a proper error, mirroring the quant-builtin convention. */
 LumeList *lume_bi_matmul(const LumeList *A, const LumeList *B)
@@ -212,29 +320,30 @@ LumeList *lume_bi_matmul(const LumeList *A, const LumeList *B)
     int64_t n = b0 ? lume_list_len(b0) : 0;
     if (n == 0) return result;
     double *bt = (double *)malloc((size_t)(p * n) * sizeof(double));
-    double *ar = (double *)malloc((size_t)(p ? p : 1) * sizeof(double));
-    if (!bt || !ar) { free(bt); free(ar); return result; }
+    double *af = (double *)malloc((size_t)(m * p) * sizeof(double));
+    double *out = (double *)malloc((size_t)(m * n) * sizeof(double));
+    if (!bt || !af || !out) { free(bt); free(af); free(out); return result; }
+    /* Validate both operands before any thread starts: a ragged row has to
+     * answer the same empty list it always did, and a half-computed output
+     * must never reach the caller. */
     for (int64_t k = 0; k < p; k++) {
         const LumeList *row = lume_list_at_obj(B, k);
-        if (!row || lume_list_len(row) != n) { free(bt); free(ar); return result; }
+        if (!row || lume_list_len(row) != n) { free(bt); free(af); free(out); return result; }
         for (int64_t j = 0; j < n; j++) bt[j * p + k] = lume_list_at_f(row, j);
     }
     for (int64_t i = 0; i < m; i++) {
-        const LumeList *arow = lume_list_at_obj(A, i);
-        if (!arow || lume_list_len(arow) != p) { free(bt); free(ar); return result; }
-        for (int64_t k = 0; k < p; k++) ar[k] = lume_list_at_f(arow, k);
+        const LumeList *row = lume_list_at_obj(A, i);
+        if (!row || lume_list_len(row) != p) { free(bt); free(af); free(out); return result; }
+        for (int64_t k = 0; k < p; k++) af[i * p + k] = lume_list_at_f(row, k);
+    }
+    LumeMatmulCtx ctx = { af, bt, out, p, n };
+    lume_rows_run(m, p * n, lume_matmul_row, &ctx);
+    for (int64_t i = 0; i < m; i++) {
         LumeList *outrow = lume_list_new();
-        for (int64_t j = 0; j < n; j++) {
-            double s = 0.0;
-            for (int64_t k = 0; k < p; k++) {
-                double t = ar[k] * bt[j * p + k];
-                s += t;
-            }
-            lume_list_push_f(outrow, s);
-        }
+        for (int64_t j = 0; j < n; j++) lume_list_push_f(outrow, out[i * n + j]);
         lume_list_push_obj(result, outrow);
     }
-    free(bt); free(ar);
+    free(bt); free(af); free(out);
     return result;
 }
 

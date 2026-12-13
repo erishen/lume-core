@@ -66,3 +66,43 @@ if (vd == 0.0) {
 } else {
   print("FAIL blas v0.1.0: mat_vec drift");
 }
+
+// 大矩阵段（2026-12-13）：96³ = 884736 次乘加，超过 matmul 行并行的
+// 阈值（262144），于是这一段真正走 pthread 工作线程。互证口径与上面相同：
+// C kernel（可能是多线程）与纯 lume 三重循环（恒串行）逐元素差必须恰好为 0——
+// bd 精确打印为 0 或非 0，不存在"打印位数掩盖差异"的余地。
+// 脚本另跑一遍 LUME_MATMUL_MT=0（强制串行）对比两种调度下的输出。
+let N96: int = 96;
+let A96: float[][] = [];
+for (let r96 = 0; r96 < N96; r96 = r96 + 1) {
+  let row96: float[] = [];
+  for (let c96 = 0; c96 < N96; c96 = c96 + 1) {
+    row96 = push(row96, (r96 * 31 + c96 * 17) * 0.0001 - 1.0);
+  }
+  A96 = push(A96, row96);
+}
+let B96: float[][] = [];
+for (let r97 = 0; r97 < N96; r97 = r97 + 1) {
+  let row97: float[] = [];
+  for (let c97 = 0; c97 < N96; c97 = c97 + 1) {
+    row97 = push(row97, (r97 * 13 + c97 * 7) * 0.0002 - 0.5);
+  }
+  B96 = push(B96, row97);
+}
+let C96: float[][] = blas.mat_mul(A96, B96);
+let bd96: float = 0.0;
+for (let i96 = 0; i96 < N96; i96 = i96 + 1) {
+  for (let j96 = 0; j96 < N96; j96 = j96 + 1) {
+    let s96: float = 0.0;
+    for (let k96 = 0; k96 < N96; k96 = k96 + 1) { s96 = s96 + A96[i96][k96] * B96[k96][j96]; }
+    let d96: float = C96[i96][j96] - s96;
+    if (d96 < 0.0) { d96 = 0.0 - d96; }
+    if (d96 > bd96) { bd96 = d96; }
+  }
+}
+print(bd96);
+if (bd96 == 0.0) {
+  print("PASS blas: 96x96 row-parallel mat_mul bit-exact vs serial reference");
+} else {
+  print("FAIL blas: 96x96 drift");
+}

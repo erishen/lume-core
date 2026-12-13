@@ -6,6 +6,35 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`matmul` 按「整行」多线程，逐位结果不变。** 稠密乘法此前是纯串行嵌套循环
+  （`src/rt_05_stats_tests.inc` 的 `lume_bi_matmul` 与
+  `src/builtins_math_quant_linalg.inc` 的 `native_matmul`，三后端共享同一份 C
+  kernel）。现在按**整行**切给 pthread 工作线程：每元素仍 k 升序累加、乘加显式
+  走临时量、`FP_CONTRACT` 关闭，所以一个值的位模式与线程数、线程归属都无关——
+  `tests/blas_backends.sh` 的逐位门禁照旧成立。只有调度变了。
+  - 阈值 262144 次乘加（=64³）以下保持串行，块数上限 8（再细的块不值当）；
+    `pthread_create` 失败的那块就地内联执行，绝不丢行。
+  - POSIX only（`__APPLE__` / `__linux__` / `__unix__`）：Windows lane 的链接行
+    本来就没有 pthread，那条线保持串行；两处生成可执行文件的链接行
+    （`backend.c`、`backend_llvm.c`）与 `Makefile` 的非 Windows 分支补 `-pthread`。
+  - 助手函数各自留在片段内（`rt.c` 与 `builtins_math.c` 两个 TU 各一份 static），
+    不新增头文件：`rt_parts.h` 的 `RT_PART_LIST` 是 `build/rt.o` 陈旧判定的唯一
+    依据，新增头文件不会被 stat，会留下旧对象。
+  - 实测（Apple M·8 核·256³×100）：wall 1.83s → 0.73s（中位，约 2.5×；
+    最好一轮 0.48s），user time 1.04s → 1.09s——总工作量不变，省的是墙钟。
+  - `LUME_MATMUL_MT=0` 强制串行（不是性能旋钮，是让同一份二进制自证两种调度
+    输出一致）。
+
+### Changed
+
+- **`blas-consistency.lume` 增加 96×96 段。** 3×3 的用例远在并行阈值之下，
+  加了也测不到线程；96³ = 884736 次乘加超过阈值，于是 `blas_backends.sh`
+  现在真的跑多线程，并额外用 `LUME_MATMUL_MT=0` 再跑一遍，逐字节对比两种调度的
+  输出（串行/C 内核互证仍是 `bd == 0` 的精确判据，不受打印位数影响）。
+
+
 ### Changed
 
 - **TODO 勾选归一化，并新增 `make todo`。** 三条未勾选项都不是本仓的待办：`spawn()`
