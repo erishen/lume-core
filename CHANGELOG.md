@@ -29,6 +29,16 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **route handler 里的 `while` 不再按错位的作用域标记截断 locals 表。**
+  `cg_route_handler` 会把 handler 当独立函数重建一张 locals 表再扫一遍，但没有像
+  `cg_def` 那样把 `wh_idx`（`while` 作用域标记的读写游标）回退到本次扫描的起点，
+  于是 handler 里的 `cg_while` 读到的是**顶层预扫**留在那个位置上的计数——那是按驱动
+  的 locals 表量的，用来截断 handler 自己的表会越过它的 `cap`，`asg_find` 随后遍历
+  未初始化的 `Asg` 条目，在 `strcmp` 上拿到野指针。两个后端都补上了基线重置，并在
+  `cg_while` 里加了「标记只能隐藏本表确实拥有的绑定」的钳位。GCC 无 ASan 的
+  `fuzz-driver` 种子回放在 `tests/sse-stream.lume` 上稳定复现（SIGSEGV，`g->locals`
+  的 `n=10` / `cap=8`），修完全部 171 个种子返回 0。
+
 - **codegen 每次拒绝都把自己已经造出来的 IR 名字放掉。** 这些是编译失败路径：
   真跑 `lume build` 时进程随即退出，泄漏看不出来，但在 fuzz 里是实打实的漏。
   一并修掉的九处（都是 fuzzer 先报出来的）：

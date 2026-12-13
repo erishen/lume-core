@@ -24,8 +24,13 @@ static void cg_while(CG *g, Node *n)
      * condition time. Hide them for the condition, restore for the body. */
     {
         int full_n = g->locals.n;
-        if (g->wh_idx < g->wh_cap)
-            g->locals.n = g->wh_saved[g->wh_idx];
+        /* Defensive: a mark may only *hide* bindings this table actually
+         * has. A mark from another table would otherwise truncate past cap
+         * and make asg_find read uninitialised entries. */
+        if (g->wh_idx < g->wh_cap) {
+            int hid = g->wh_saved[g->wh_idx];
+            if (hid >= 0 && hid <= full_n) g->locals.n = hid;
+        }
         g->wh_idx++;
         LLVMValueRef cond = cg_expr(g, n->as.whiles.cond).v;
         g->locals.n = full_n;

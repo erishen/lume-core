@@ -35,7 +35,16 @@ static void cg_route_handler(CG *g, Node *fn, int rid)
      * the route handler compiled to an undefined @lv_who_2). */
     int saved_scan_top = g->scanning_top;
     g->scanning_top = 0;
+    /* While-statement scope marks pair up per function, exactly as in cg_def:
+     * the emit-time counter has to restart at the mark this scan pushes, or
+     * the handler's cg_while reads the entry the *top-level* pre-scan left in
+     * that slot (a count taken against the driver's locals table) and
+     * truncates the handler's own table to a foreign size — past its
+     * capacity, so asg_find walked uninitialised entries and segfaulted in
+     * strcmp. Fuzzer-found via tests/sse-stream.lume. */
+    int wh_base = g->wh_idx;
     scan_block(g, fn->as.funclit.body);
+    g->wh_idx = wh_base;
     g->scanning_top = saved_scan_top;
 
     /* Emit into the handlers buffer: a `define` is only legal at module
