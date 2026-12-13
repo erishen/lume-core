@@ -135,6 +135,8 @@ make backend-parity   # 只跑两个原生后端的 AST 覆盖一致性
 make native           # 跑原生编译产物（默认 LLVM 路）
 make native-text      # 强制文本 IR 路跑一遍
 make native-bench     # 文本路 vs libLLVM 路跑分（含 --no-pass 对照）
+#   ⚠️ 手工计时也一样：新链接出来的可执行文件在 macOS 上首跑要多 0.5–1s
+#   （代码签名校验，user 时间接近 0）。先空跑一遍再取数，否则读数全是校验延迟。
 make native-consistency  # 三腿输出一致性
 make clean            # 清理 build/ 和 bin/
 ```

@@ -4,10 +4,12 @@
 //   bin/lume-core --compile-text -o /tmp/bm.exe examples/bench_matmul.lume && /tmp/bm.exe
 // 实测（2026-11-11·Apple M 系列·30 次 128³·user time·两侧校验和一致）：
 //   C kernel 0.05s vs 纯 lume 0.60s ≈ **12×**·逐位一致（max|diff| = 0）。
-// 2026-12-13 起 matmul 按「整行」多线程（POSIX·8 核·>262144 次乘加才开线程）：
-//   256³×100 建一次矩阵后循环·wall 1.83s → 0.73s（中位·约 2.5×）·user 1.04s→1.09s
-//   （总工作量不变·省的是 wall）。逐位不变：每元素仍 k 升序 + 显式 mul-then-add。
+// 2026-12-13 起 matmul 按「整行」多线程（POSIX·8 核·>262144 次乘加才开线程），
+// 内层再按 4 列展开（4 条独立累加链·每元素仍 k 升序 + 显式 mul-then-add·逐位不变）：
+//   256³×100 建一次矩阵后循环·wall 0.85s → 0.17s（约 5×·8 核）·
+//   512³×25 wall 2.25s → 0.57s（约 4×）·user 时间基本不变（省的是 wall）。
 //   `LUME_MATMUL_MT=0 /tmp/bm.exe` 强制串行，用来复核两种调度同一份输出。
+// ⚠️ 计时前先跑一遍：macOS 对刚链接出来的可执行文件做签名校验，首跑会多 0.5-1s。
 // C 参照：无——墙 2 的 Kernel C 已给出 lume vs C 的绝对差距（~16×）。
 import "../lib/blas.lume" as blas;
 
