@@ -103,7 +103,14 @@ static Val cg_binary(CG *g, Node *n)
         b = coerce(g, type_prim(TY_FLOAT), b, n->line);
     }
 
-    if (!a.v || !b.v) ERRV(g, "line %zu: bad operands", n->line);
+    /* Both operand names are already malloc'd IR text: a failure in either
+     * leaves the other one owned by this frame, so drop it before bailing out
+     * (the fuzzer's 6-byte `false` constant on a refused get() came from
+     * here). */
+    if (!a.v || !b.v) {
+        free(a.v); free(b.v);
+        ERRV(g, "line %zu: bad operands", n->line);
+    }
 
     /* string concatenation is a runtime call: IR has no aggregate
      * instruction to concatenate with. An untyped operand (a json()/
@@ -179,9 +186,11 @@ static Val cg_binary(CG *g, Node *n)
     bool bstr    = b.ty && b.ty->kind == TY_STRING;
     bool numeric = (a.ty && (a.ty->kind == TY_INT || a.ty->kind == TY_FLOAT)) ||
                    (b.ty && (b.ty->kind == TY_INT || b.ty->kind == TY_FLOAT));
-    if ((astr || bstr) && numeric)
+    if ((astr || bstr) && numeric) {
+        free(a.v); free(b.v);
         ERRV(g, "line %zu: mixing a string with a number is not supported by the "
                 "native backend yet", n->line);
+    }
 
     bool is_float = a.ty && a.ty->kind == TY_FLOAT;
 
@@ -200,8 +209,12 @@ static Val cg_binary(CG *g, Node *n)
         case OP_SUB: r = emit_instrf(g, rty, "fsub double %s, %s", a.v, b.v); break;
         case OP_MUL: r = emit_instrf(g, rty, "fmul double %s, %s", a.v, b.v); break;
         case OP_DIV: r = emit_instrf(g, rty, "fdiv double %s, %s", a.v, b.v); break;
-        case OP_MOD: ERRV(g, "line %zu: '%%' does not apply to floats", n->line);
-        default:     ERRV(g, "line %zu: bad operator", n->line);
+        case OP_MOD:
+            free(a.v); free(b.v);
+            ERRV(g, "line %zu: '%%' does not apply to floats", n->line);
+        default:
+            free(a.v); free(b.v);
+            ERRV(g, "line %zu: bad operator", n->line);
         }
     } else {
         switch (n->as.binary.op) {
@@ -211,7 +224,10 @@ static Val cg_binary(CG *g, Node *n)
         case OP_DIV: {
             char *fa = emit_instrf(g, rty, "sitofp i64 %s to double", a.v);
             char *fb = emit_instrf(g, rty, "sitofp i64 %s to double", b.v);
-            if (!fa || !fb) { free(fa); free(fb); ERRV(g, "line %zu: bad division operands", n->line); }
+            if (!fa || !fb) {
+                free(fa); free(fb); free(a.v); free(b.v);
+                ERRV(g, "line %zu: bad division operands", n->line);
+            }
             r = emit_instrf(g, rty, "fdiv double %s, %s", fa, fb);
             free(fa); free(fb);
             break;
@@ -220,14 +236,20 @@ static Val cg_binary(CG *g, Node *n)
         case OP_SHL: {
             /* 移位数掩 0..63（与解释器/builtin 语义一致；LLVM 对 >=64 是 poison） */
             char *m = emit_instrf(g, rty, "and %s %s, 63", i64, b.v);
-            if (!m) { ERRV(g, "line %zu: bad shift operands", n->line); }
+            if (!m) {
+                free(a.v); free(b.v);
+                ERRV(g, "line %zu: bad shift operands", n->line);
+            }
             r = emit_instrf(g, rty, "shl %s %s, %s", i64, a.v, m);
             free(m);
             break;
         }
         case OP_SHR: {
             char *m = emit_instrf(g, rty, "and %s %s, 63", i64, b.v);
-            if (!m) { ERRV(g, "line %zu: bad shift operands", n->line); }
+            if (!m) {
+                free(a.v); free(b.v);
+                ERRV(g, "line %zu: bad shift operands", n->line);
+            }
             r = emit_instrf(g, rty, "lshr %s %s, %s", i64, a.v, m);
             free(m);
             break;
@@ -235,7 +257,9 @@ static Val cg_binary(CG *g, Node *n)
         case OP_BITAND: r = emit_instrf(g, rty, "and %s %s, %s", i64, a.v, b.v); break;
         case OP_BITOR:  r = emit_instrf(g, rty, "or %s %s, %s", i64, a.v, b.v); break;
         case OP_BITXOR: r = emit_instrf(g, rty, "xor %s %s, %s", i64, a.v, b.v); break;
-        default:     ERRV(g, "line %zu: bad operator", n->line);
+        default:
+            free(a.v); free(b.v);
+            ERRV(g, "line %zu: bad operator", n->line);
         }
     }
     free(a.v); free(b.v);

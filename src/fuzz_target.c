@@ -1,9 +1,12 @@
 /* src/fuzz_target.c — parser fuzzing entry point.
  *
  * Feeds arbitrary bytes through the lexer → parse_program (including its
- * fail-path handling) → the type checker. No backend emission: the target
- * stays small and fast, and the corpus seeded from the hand-written
- * fixtures covers the parser/checker surface the negative fixtures probe.
+ * fail-path handling) → the type checker → the text IR emitter. The emitter
+ * only runs when the checker came back clean, because that is the only way a
+ * program reaches codegen in real use; IR is written to /dev/null so no
+ * compiler or link step is involved. The corpus seeded from the hand-written
+ * fixtures covers the parser/checker/codegen surface the negative fixtures
+ * probe.
  *
  * Two build shapes, one translation unit:
  *
@@ -30,6 +33,7 @@
 
 #include "lume.h"
 #include "arena.h"
+#include "backend.h"
 
 /* Shared core: one input → one parse+check cycle. Returns 1 when the input
  * parsed (regardless of whether the checker accepted it), 0 on a parse
@@ -44,7 +48,16 @@ static int lume_fuzz_one(const uint8_t *data, size_t size) {
     char err[512] = {0};
     Node *prog = parse_program(src, err, sizeof(err));
     if (prog) {
-        type_check_program(prog, err, sizeof(err));
+        bool clean = type_check_program(prog, err, sizeof(err));
+        /* Feed the checked-but-unsound shapes to the IR emitters too. They are
+         * only ever reached for programs the checker accepted, so emitting any
+         * other shape would produce crashes nobody can hit; gating on `clean`
+         * keeps the signal actionable. IR goes to /dev/null: --compile's
+         * toolchain step (rt.o, link) is out of scope here, and writing a file
+         * per unit would dominate the runtime. */
+        if (clean)
+            backend_emit_ir("fuzz.lume", prog, NULL, NULL, NULL, 0,
+                            "/dev/null", err, sizeof(err));
         arena_reset();     /* the parse/check cycle's only tree */
     }
     type_release_all();    /* Type graph from this cycle (idempotent) */

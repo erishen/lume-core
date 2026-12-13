@@ -203,8 +203,11 @@ static Val cg_bi_io(CG *g, Node *n)
         const char *fn  = isf ? bi->fn_f  : bi->fn_i;
         const char *pty = isf ? bi->pty_f : bi->pty_i;
         const char *rty = isf ? bi->rty_f : bi->rty_i;
-        if (!fn || !pty || !rty)
+        if (!fn || !pty || !rty) {
+            for (int i = 0; i < argc; i++) free(av[i].v);
+            free(av);
             ERRV(g, "line %zu: '%s' does not apply to this operand type", n->line, bname);
+        }
 
         /* The helper's parameter type is not always the operand's: `min` has an
          * int and a float flavour and the operand decides which one is used. */
@@ -212,7 +215,11 @@ static Val cg_bi_io(CG *g, Node *n)
         for (int i = 0; i < argc; i++)
             if (av[i].ty && av[i].ty->kind != want->kind)
                 av[i] = coerce(g, want, av[i], n->line);
-        if (g->err[0]) return (Val){ NULL, NULL, 0 };
+        if (g->err[0]) {
+            for (int i = 0; i < argc; i++) free(av[i].v);
+            free(av);
+            return (Val){ NULL, NULL, 0 };
+        }
 
         char tmp[48];
         snprintf(tmp, sizeof tmp, "%%c%d", g->tid++);

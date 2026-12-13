@@ -70,7 +70,11 @@ Val cg_assign_expr(CG *g, Node *n)
                               n->line, n->as.assign.name); }
 
     v = coerce(g, a->ty, v, n->line);
-    if (g->err[0]) return (Val){ NULL, NULL, 0 };
+    /* coerce only frees what it replaces when it actually converts; with the
+     * type already matching it hands the name straight back, so a sticky error
+     * from an earlier statement would drop it here (the fuzzer's 4-byte add
+     * temp inside a refused handler body). */
+    if (g->err[0]) { free(v.v); return (Val){ NULL, NULL, 0 }; }
     const char *lt = llvm_type_of(a->ty);
     if (!lt) { free(v.v); ERRV(g, "line %zu: variable '%s' has no codegen type",
                                n->line, n->as.assign.name); }

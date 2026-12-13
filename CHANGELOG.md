@@ -8,6 +8,12 @@ All notable changes to Lume are documented here. The format follows
 
 ### Changed
 
+- **fuzz 目标把文本 IR 发射也纳进来了。** 原来只喂「解析 → 类型检查」，现在
+  checker 干净时还会调 `backend_emit_ir(...)` 把文本后端跑一遍（IR 写
+  `/dev/null`，不涉及 clang 与链接）——gated 在 checker 通过之后，因为真实路径
+  只有被接受的程序才进 codegen，放别的形状进来只会产出一堆没人能踩到的崩溃。
+  覆盖边数从 5,086 涨到约 14,700，种子回放一轮就抓出 9 处泄漏（见下）。
+
 - **libFuzzer 战役现在能在 macOS 本地跑。** `src/fuzz_target.c` 的
   `LLVMFuzzerTestOneInput` 原来只在 `__linux__` 下编进去，配合 Makefile 里那句
   「macOS 没有 fuzzer 运行时」的老结论，等于把本地 fuzz 关在门外——实际上
@@ -20,6 +26,29 @@ All notable changes to Lume are documented here. The format follows
   - libFuzzer 的 RSS 看门狗是个从不 join 的线程，Darwin 上 LSan 会把它那 56 字节
     报成泄漏、让种子回放阶段假红。macOS 上改用它自己的 malloc 上限
     （`-rss_limit_mb=0 -malloc_limit_mb=2048`），泄漏检测照旧开着。
+
+### Fixed
+
+- **codegen 每次拒绝都把自己已经造出来的 IR 名字放掉。** 这些是编译失败路径：
+  真跑 `lume build` 时进程随即退出，泄漏看不出来，但在 fuzz 里是实打实的漏。
+  一并修掉的九处（都是 fuzzer 先报出来的）：
+  - `codegen_emit_ir` / `codegen_emit_ir_multi` 的失败分支没有 `irbuf_free(&ir)`
+    （7 处），以及 `top_fn` 在 `cg.err[0]` 分支前就被丢掉（2 处，两文件各一）。
+  - `emit_get_call` 的各个拒绝分支：`m`/`k`/`d` 三个操作数名都是 malloc 出来的，
+    早退时一个都没放；现在统一走 `drop_vals`，并且每个槽位取走即置空，走过的
+    分支再调用也不会二次释放。
+  - `cg_binary`：操作数求值失败、字符串与数字混算、浮点 `%`、未知运算符、除法
+    与移位造不出来这几条路都漏两个操作数名。
+  - `cg_assign_expr`：`coerce` 在类型本来就匹配时会把名字原样交回，于是前一条
+    语句留下的 sticky error 会让这个临时名在这里被丢掉。
+  - `cg_call`：实参循环里两处拒绝（非类型化 map 实参、参数类型拼不出来）漏掉
+    已经求值的那几个实参名与两个数组。
+  - `cg_bi_text` / `cg_bi_collections`：双操作数内建的类型不符拒绝点（`contains`
+    / `split` / `join` / `replace` / `substr` / `fmt_cents` / `str_match` /
+    `multipart`），以及 `str()` 收到枚举值、`int()`/`float()` 收到不可转换类型、
+    `exp`/`log` 收到非数值、`bool()` 收到不可转换类型。
+  - 顺带修了 `LUME_HAS_SQLITE` 下内建实参 coerce 失败与 `lume_bi_*` 参数分发
+    两处同样的漏放。
 
 ## [0.16.2] - 2026-12-13
 
