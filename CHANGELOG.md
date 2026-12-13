@@ -4,6 +4,18 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **libLLVM 后端也有 fuzz 腿了（`make fuzz-llvm`，并进 `make fuzz-ci` 的阶段 3/4）。**
+  `src/fuzz_target.c` 加了一个编译期开关：`-DLUME_FUZZ_LLVM=1` 时同一个语料走
+  `backend_llvm_emit_ir`（AST → C API 建 IR）而不是文本后端。此前这个后端只有
+  `make asan` 里那一组手写夹具的覆盖，夹具之外的形状等于没被 sanitizer 跑过 ——
+  它上线当天就在语料回放里抓到三处拒绝路径泄漏（见下面 Fixed）。CI 侧抄文本腿的
+  口径：先全种子回放（阶段 3），再跑 `FUZZ_CI_LLVM_RUNS=4000`（阶段 4，同 seed）；
+  没有 libLLVM 的树两段都打印 skipped 而不是假装绿。
+
 ## [0.16.5] - 2026-12-13
 
 ### Added

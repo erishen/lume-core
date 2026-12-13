@@ -1,7 +1,8 @@
 /* src/fuzz_target.c — parser fuzzing entry point.
  *
  * Feeds arbitrary bytes through the lexer → parse_program (including its
- * fail-path handling) → the type checker → the text IR emitter. The emitter
+ * fail-path handling) → the type checker → an IR emitter (the text backend by
+ * default, the libLLVM backend when built with -DLUME_FUZZ_LLVM=1). The emitter
  * only runs when the checker came back clean, because that is the only way a
  * program reaches codegen in real use; IR is written to /dev/null so no
  * compiler or link step is involved. The corpus seeded from the hand-written
@@ -35,6 +36,19 @@
 #include "arena.h"
 #include "backend.h"
 
+/* Two shapes over the same corpus: the default target drives the text backend
+ * (AST -> IR text -> clang), and -DLUME_FUZZ_LLVM=1 drives the libLLVM backend
+ * (AST -> module through the C API). The second one is the only automated
+ * memory-safety coverage that backend has: `make asan` runs it on a fixed set of
+ * fixtures, so anything outside that set was unfuzzed until this target existed.
+ * Both write to /dev/null: the toolchain step stays out of scope. */
+#if defined(LUME_FUZZ_LLVM) && LUME_FUZZ_LLVM
+#include "backend_llvm.h"
+#define FUZZ_EMIT_IR backend_llvm_emit_ir
+#else
+#define FUZZ_EMIT_IR backend_emit_ir
+#endif
+
 /* Shared core: one input → one parse+check cycle. Returns 1 when the input
  * parsed (regardless of whether the checker accepted it), 0 on a parse
  * failure. A crash/hang/leak here is the fuzz finding. */
@@ -56,8 +70,8 @@ static int lume_fuzz_one(const uint8_t *data, size_t size) {
          * toolchain step (rt.o, link) is out of scope here, and writing a file
          * per unit would dominate the runtime. */
         if (clean)
-            backend_emit_ir("fuzz.lume", prog, NULL, NULL, NULL, 0,
-                            "/dev/null", err, sizeof(err));
+            FUZZ_EMIT_IR("fuzz.lume", prog, NULL, NULL, NULL, 0,
+                         "/dev/null", err, sizeof(err));
         arena_reset();     /* the parse/check cycle's only tree */
     }
     type_release_all();    /* Type graph from this cycle (idempotent) */

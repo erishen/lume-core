@@ -614,6 +614,7 @@ else ifneq ($(wildcard /usr/local/opt/llvm/bin/clang),)
 endif
 FUZZ_CC     ?= $(FUZZ_CC_DEFAULT)
 FUZZ_TARGET := out/fuzz_lume
+FUZZ_LLVM_TARGET := out/fuzz_lume_llvm
 FUZZ_CORPUS := out/fuzz-corpus
 FUZZ_SRCS   := src/fuzz_target.c
 
@@ -682,6 +683,32 @@ $(FUZZ_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) | out
 	$(FUZZ_CC) $(CFLAGS) -fsanitize=fuzzer,address,undefined \
 	    -o $@ $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) $(LDFLAGS) -lm
 
+# Same corpus, same sanitizers, other backend: -DLUME_FUZZ_LLVM=1 makes
+# src/fuzz_target.c call backend_llvm_emit_ir instead of backend_emit_ir, so the
+# libLLVM emitter (llvm_*.inc, ~8k lines of C-API refcounting) gets fuzzed too.
+# Before this target the only automated memory-safety coverage it had was the
+# hand-written set `make asan` compiles, which is why a shape outside that set
+# could sit in the tree unnoticed. Skipped when the tree has no libLLVM: the
+# backend is not linked in at all, so the symbol would not resolve.
+ifeq ($(HAVE_LLVM),1)
+$(FUZZ_LLVM_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) | out
+	$(FUZZ_CC) $(CFLAGS) -DLUME_FUZZ_LLVM=1 -fsanitize=fuzzer,address,undefined \
+	    -o $@ $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) $(LDFLAGS) -lm
+
+# Slower per input than the text target (a context and a module per unit), so
+# the exploratory budget is wall-clock and shorter. Findings land in the same
+# artifact prefix, which makes `make fuzz` and `make fuzz-llvm` crashes
+# indistinguishable by path — the stack says which backend produced it.
+fuzz-llvm: $(FUZZ_LLVM_TARGET)
+	@mkdir -p $(FUZZ_CORPUS) out/fuzz-artifacts
+	@cp tests/*.lume $(FUZZ_CORPUS)/ 2>/dev/null || true
+	@if ls tests/*-bad/*.lume >/dev/null 2>&1; then \
+	    cp tests/*-bad/*.lume $(FUZZ_CORPUS)/; fi
+	@./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS) -max_total_time=60 $(FUZZ_MEM_FLAGS) \
+	    -timeout=10 -artifact_prefix=out/fuzz-artifacts/ \
+	    -print_final_stats=1
+endif
+
 # Seed the corpus from the hand-written fixtures (positive + -bad/ negatives),
 # then fuzz for a bounded run. 30s was the pre-instrumentation placeholder;
 # with real coverage feedback (2026-10-18) 300s is the meaningful local
@@ -692,6 +719,9 @@ $(FUZZ_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) | out
 # can be reproduced locally with the same two numbers.
 FUZZ_CI_RUNS ?= 20000
 FUZZ_CI_SEED ?= 20261213
+# The libLLVM leg builds a context + module per unit, so its budget is a fifth of
+# the text one and still covers the corpus replay above it.
+FUZZ_CI_LLVM_RUNS ?= 4000
 fuzz: $(FUZZ_TARGET)
 	@mkdir -p $(FUZZ_CORPUS)
 	@cp tests/*.lume $(FUZZ_CORPUS)/ 2>/dev/null || true
@@ -719,7 +749,7 @@ fuzz: $(FUZZ_TARGET)
 # -artifact_prefix lands crashers in out/fuzz-artifacts/ for the CI step to
 # upload. Ubuntu clang only, same constraint as `make fuzz` (gcc's
 # libFuzzer is absent; macOS Homebrew clang ships no fuzzer runtime).
-fuzz-ci: $(FUZZ_TARGET)
+fuzz-ci: $(FUZZ_TARGET) $(if $(filter 1,$(HAVE_LLVM)),$(FUZZ_LLVM_TARGET))
 	@rm -rf $(FUZZ_CORPUS) out/fuzz-artifacts
 	@mkdir -p $(FUZZ_CORPUS) out/fuzz-artifacts
 	@for f in $$(find tests -name '*.lume'); do \
@@ -733,6 +763,18 @@ fuzz-ci: $(FUZZ_TARGET)
 	    -hang_threshold=10 \
 	    $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
 	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
+	@if [ "$(HAVE_LLVM)" = "1" ]; then \
+	    echo "fuzz-ci: phase 3 = seed replay through the libLLVM backend"; \
+	    ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS) -runs=1 \
+	        -timeout=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1 || exit 1; \
+	    echo "fuzz-ci: phase 4 = libLLVM backend, $(FUZZ_CI_LLVM_RUNS) runs, seed $(FUZZ_CI_SEED)"; \
+	    ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS) \
+	        -runs=$(FUZZ_CI_LLVM_RUNS) -seed=$(FUZZ_CI_SEED) -timeout=10 \
+	        -hang_threshold=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
+	        -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1 || exit 1; \
+	  else \
+	    echo "fuzz-ci: libLLVM backend legs skipped (no libLLVM in this tree)"; \
+	  fi
 
 # --- P1 Windows leg: standalone driver replay (make fuzz-driver) ----------
 # libFuzzer (-fsanitize=fuzzer) rejects the Windows GNU targets, so the
@@ -1466,7 +1508,7 @@ todo:
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
          check-file-size check-errv-frees special-fn-parity \
-         letexpr-top-test letpat-test fuzz fuzz-ci fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
+         letexpr-top-test letpat-test fuzz fuzz-ci fuzz-llvm fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
          arity-test asan-compile build-fuzz builtins-test multipart-test case-parity docroot-test enum-test eq2-test \
