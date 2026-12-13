@@ -77,7 +77,12 @@ static void cg_route_handler(CG *g, Node *fn, int rid)
      * codegen_stmt.c's cg_route_handler). */
     int saved_scan_top = g->scanning_top;
     g->scanning_top = 0;
+    /* Same pairing as cg_def (and as the text backend's cg_route_handler):
+     * emit must start reading the while marks this scan pushes, not the
+     * foreign entry the top-level pre-scan left in that slot. */
+    int wh_base = g->wh_idx;
     scan_block(g, fn->as.funclit.body);
+    g->wh_idx = wh_base;
     g->scanning_top = saved_scan_top;
 
     LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(g->ctx, g->fn,
