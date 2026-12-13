@@ -34,6 +34,15 @@ Usage:
                                            # audit, excusing ONLY the recorded
                                            # historical blobs (make privacy-audit)
 
+Three copies, one implementation
+-------------------------------
+`lume`, `lume-core` and `agent-httpd` each carry this file, and they must stay
+byte-identical: a rule that exists in one repo and not another is a gate that
+silently got weaker, and nobody reads the diff of a guard they did not change.
+agent-httpd's copy did drift exactly that way -- it was missing the baseline
+machinery and one self-test rule for a year -- so it was resynced on
+2026-12-13. When you touch PATTERNS here, copy the file to the other two.
+
 Why a baseline
 --------------
 An audit that is red forever is an audit nobody reads. This repository's public
