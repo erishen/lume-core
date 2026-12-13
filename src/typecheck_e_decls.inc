@@ -11,12 +11,22 @@ void scope_decl(Checker *c, CScope *s, const char *name, Type *t, size_t line) {
     scope_put(s, name, t);
 }
 
-Type *scope_get(CScope *s, const char *name) {
+CSym *scope_sym(CScope *s, const char *name) {
     for (CScope *sc = s; sc; sc = sc->parent) {
         for (CSym *it = sc->syms; it; it = it->next)
-            if (strcmp(it->name, name) == 0) return it->type;
+            if (strcmp(it->name, name) == 0) return it;
     }
     return NULL;
+}
+
+Type *scope_get(CScope *s, const char *name) {
+    CSym *sym = scope_sym(s, name);
+    return sym ? sym->type : NULL;
+}
+
+void scope_mark_empty_list(CScope *s, const char *name, int on) {
+    CSym *sym = scope_sym(s, name);
+    if (sym) sym->empty_list_init = on ? 1 : 0;
 }
 
 void scope_put_ns(CScope *s, const char *name, Module *m) {

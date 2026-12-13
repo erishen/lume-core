@@ -104,6 +104,13 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
          * backstop for signatures that are still unresolved here). */
         case N_ASSIGN: {
             Type *vt = scope_get(c->scope, n->as.assign.name);
+            /* Any assignment that is not another bare [] pins the elements as
+             * far as this checker can tell, so the empty-literal mark stops
+             * applying. Keeping it would reject `let a = []; a = [1.0];
+             * f(a);`, which is well typed. */
+            if (!(n->as.assign.value && n->as.assign.value->type == N_LIST_LIT &&
+                  n->as.assign.value->as.list.count == 0))
+                scope_mark_empty_list(c->scope, n->as.assign.name, 0);
             if (!vt) {
                 ck_fail(c, n->line, "assignment to undefined variable '%s'",
                         n->as.assign.name);
@@ -849,12 +856,25 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
                                            want->elem && want->elem->kind != TY_ANY;
                     bool empty_lit = argexpr->type == N_LIST_LIT &&
                                      argexpr->as.list.count == 0;
+                    CSym *arg_sym = argexpr->type == N_VAR
+                                        ? scope_sym(c->scope, argexpr->as.var.name)
+                                        : NULL;
+                    bool empty_binding = arg_sym && arg_sym->empty_list_init;
                     if (want_typed_list && empty_lit) {
                         ck_fail(c, n->line,
                                 "argument %d: empty [] has no element type "
                                 "where %s is expected (bind it first: "
                                 "let v: %s = [])",
                                 i + 1, ty_str(want), ty_str(want));
+                        continue;
+                    }
+                    if (want_typed_list && empty_binding) {
+                        ck_fail(c, n->line,
+                                "argument %d: '%s' is still bound to an empty "
+                                "[] and has no element type, where %s is "
+                                "expected (declare it as: let %s: %s = [])",
+                                i + 1, argexpr->as.var.name, ty_str(want),
+                                argexpr->as.var.name, ty_str(want));
                         continue;
                     }
                     expect_compat(c, got, want, n->line, "argument");
