@@ -8,6 +8,8 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.7] - 2026-12-13
+
 ### Fixed
 
 - **`cg_unary` 在一元负号拒绝时漏掉已求值操作数的名字（fuzz 战役抓到的 5 字节泄漏）。**
