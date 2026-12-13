@@ -1,0 +1,17 @@
+// tests/letexpr-top-sparse.lume — 顶层表为空时 let 表达式的归属
+// 运行: make letexpr-top-test (并入 make test)
+//
+// 顶层没有任何 let 时, pass 1.7 只产出一张空表(v == NULL)。发射期第一个
+// let 表达式在 preset 浅拷贝上 asg_push, 分配出来的块只有函数侧看得见; 驱动侧
+// 收尾时若只把拷贝置零, 这整块(测试值 8 个 Asg 槽位)就直接泄漏。修法是把增长后
+// 的活指针发布回驱动侧, 由驱动侧统一释放 —— 空表和非空表因此走同一条收尾路径。
+//
+// 不变量: 不许泄漏, 输出必须正确。
+
+func check(name: string, cond: bool) {
+  if (cond) { print("PASS " + name); }
+  else { print("FAIL " + name); }
+}
+
+check("top-let-expr-empty-table", (let t = 1 in t + 41) == 42);
+check("top-let-expr-nested", (let t = 2 in let u = t * 3 in u + 36) == 42);

@@ -19,7 +19,25 @@ All notable changes to Lume are documented here. The format follows
   精确点名了当时修掉的 21 处；`llvm_*.inc` 整体跳过——那里的 `Val.v` 是
   `LLVMValueRef`，`free()` 反而是 bug。
 
+- **顶层 let 表达式的表归属回归（`make letexpr-top-test`，并入 `make test`）。**
+  `tests/letexpr-top-capacity.lume` 用 8 个顶层绑定把 pass 1.7 预扫表填到首档容量，
+  再补一条顶层 let 表达式逼出一次增长；`tests/letexpr-top-sparse.lume` 则从空表起步。
+  两个夹具都断言值，防止「不崩了但槽位错位」。同两个文件也进了 `make asan` 的发射腿
+  （两个后端各一遍）与 `make fuzz-ci` 阶段 1 的种子回放。
+
 ### Fixed
+
+- **顶层 let 表达式会让 L_top 的预扫表被释放两次（自由 fuzz 战役抓到的 double
+  free）。** pass 1.7 把顶层语句预扫成一张 locals 表，发射 L_top 时 `cg_def` 以 preset
+  模式**浅拷贝**它——驱动侧和函数侧共用同一个 `v`（`codegen_emit_ir` 收尾
+  `asgs_free(&top_locals)`）。顶层 let 表达式（以及 match 臂）只在发射期 `asg_push`
+  新增绑定，一旦把表推过容量，`xrealloc` 会搬走整块内存：驱动侧仍握着旧指针，收尾时
+  二次释放（1536 字节块，ASan 报 `attempting double-free`，free 栈落在
+  `asgs_free`）。顶层表为空时症状相反——发射期新分配的整块没人释放（384 字节泄漏）。
+  修法：`cg_def` 的 preset 分支在丢弃浅拷贝前把增长后的活指针发布回
+  `g->preset_locals`，由驱动侧统一释放，两个后端（`codegen_stmt_f_fn.inc` /
+  `llvm_cg_stmt_d_def.inc`）同一改法。旧代码上两个新夹具分别稳定复现 double-free 与
+  384 字节泄漏，当前树为 0。
 
 - **`tests/spawn-smoke.lume` 的 env 断言不再和子进程抢时序。** `spawn(["env"],
   {env: ...})` 之后紧接一次 `proc_read(handle, "stdout", 2000)`，忙的 runner 上

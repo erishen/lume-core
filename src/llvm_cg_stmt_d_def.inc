@@ -215,8 +215,13 @@ static void cg_def(CG *g, const char *sym, char **names, Type **params,
     }
 
     if (preset) {
-        /* The pre-scanned table stays owned by the driver; only the shallow
-         * copy here goes away. */
+        /* The pre-scanned table stays owned by the driver and the copy here is
+         * shallow, so the driver's `v` is the same block. Emit-time binds push
+         * onto this table, and asg_push's xrealloc can then MOVE it: the driver
+         * would keep the old block and free it at the end (a double free — the
+         * text backend hit exactly that on a fuzzed top-level let expression).
+         * Publish the live vector back before dropping the copy. */
+        *g->preset_locals = g->locals;
         memset(&g->locals, 0, sizeof g->locals);
     } else {
         asgs_free(&g->locals);
