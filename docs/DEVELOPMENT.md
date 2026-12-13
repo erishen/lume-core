@@ -123,7 +123,9 @@ brew 升级 llvm 后重跑一次即可，别手改 JSON。生成后若红色报�
 
 ```bash
 make                  # 构建 bin/lume-core（探测 llvm-config，有就多编 libLLVM 路）
-make check            # 类型检查全部语言示例（make 依赖）
+make check            # 快腿：lint + 八条结构守卫 + 原生 gate + 全部示例 --check
+make lint             # 只跑 lint（-Wshadow -Wstrict-prototypes -Werror，-fsyntax-only）
+make todo             # 列出 TODO.md 里未勾选项（本仓当前为空）
 make dump             # 打印 hello 示例的 AST
 make vscode-cpp       # 生成 .vscode/c_cpp_properties.json（libLLVM 的 includePath）
 make asan             # sanitized 构建 + smoke（ASan/UBSan）

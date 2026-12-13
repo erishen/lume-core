@@ -14,6 +14,11 @@ All notable changes to Lume are documented here. The format follows
   2026-12-07 关闭（无通用 hook、外部 cron + 一次性 CLI），现把该结论直接写进条目。
   三条一并标 `[x]`、推理保留，本仓未勾选项归零；`make todo` 打印的就是这份队列。
 
+- **`docs/DEVELOPMENT.md` 的「常规操作」补齐 lint / todo，并改对 `make check` 的
+  说明。** 清单里 `make check` 还写着"类型检查全部语言示例（make 依赖）"，但那条
+  目标现在以 lint 打头、后面跟着八条结构守卫和三个原生 gate。清单与 Makefile 对齐
+  后，读文档就知道 `check` 已经能挡住什么。
+
 ## [0.16.0] - 2026-12-12
 
 ### Added
