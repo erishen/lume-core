@@ -589,10 +589,31 @@ native-text: all
 # (x86_64-w64-windows-gnu), so the fuzzer binary is a Linux/asan-job build;
 # the standalone driver shape (LUME_FUZZ_DRIVER in src/fuzz_target.c) covers
 # any compiler for corpus smoke runs, Windows included.
-FUZZ_CC     ?= clang
+# macOS: Apple's CommandLineTools clang ships no libclang_rt.fuzzer_osx, so a
+# plain `make fuzz` there used to die at the link probe after building every
+# object. Homebrew's LLVM does ship it, so prefer that binary when the caller
+# did not name a compiler (`FUZZ_CC=...` still wins).
+FUZZ_CC_DEFAULT := clang
+ifneq ($(wildcard /opt/homebrew/opt/llvm/bin/clang),)
+    FUZZ_CC_DEFAULT := /opt/homebrew/opt/llvm/bin/clang
+else ifneq ($(wildcard /usr/local/opt/llvm/bin/clang),)
+    FUZZ_CC_DEFAULT := /usr/local/opt/llvm/bin/clang
+endif
+FUZZ_CC     ?= $(FUZZ_CC_DEFAULT)
 FUZZ_TARGET := out/fuzz_lume
 FUZZ_CORPUS := out/fuzz-corpus
 FUZZ_SRCS   := src/fuzz_target.c
+
+# libFuzzer's RSS watchdog is a detached thread that is never joined, so on
+# Darwin LSan reports its 56 bytes at exit and the seed-replay phase "fails"
+# on a leak that belongs to the fuzzer, not to this tree (Apple's runtime,
+# observed 2026-12-13). Keep leak detection, drop the watchdog there and hold
+# the process to a malloc cap instead.
+ifeq ($(shell uname -s),Darwin)
+    FUZZ_MEM_FLAGS := -rss_limit_mb=0 -malloc_limit_mb=2048
+else
+    FUZZ_MEM_FLAGS := -rss_limit_mb=2048
+endif
 
 out:
 	mkdir -p out
@@ -609,7 +630,17 @@ FUZZ_OBJS := $(SRCS:src/%.c=build-fuzz/%.o)
 build-fuzz:
 	@mkdir -p build-fuzz
 
-build-fuzz/%.o: src/%.c src/lume.h $(INT_HDRS) Makefile | build-fuzz
+# Switching FUZZ_CC must not reuse objects built by the other compiler. Apple
+# clang and Homebrew's llvm each ship their own ASan runtime, and the mismatch
+# surfaces only at link time as "___asan_version_mismatch_check_apple_clang_*"
+# -- which reads like a source regression. The stamp holds the compiler string
+# the objects were built with; changing it recompiles them.
+FUZZ_CC_STAMP := build-fuzz/.cc
+$(FUZZ_CC_STAMP): Makefile | build-fuzz
+	@printf '%s\n' '$(FUZZ_CC)' > $@.tmp; \
+	 if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+
+build-fuzz/%.o: src/%.c src/lume.h $(INT_HDRS) Makefile $(FUZZ_CC_STAMP) | build-fuzz
 	@mkdir -p $(dir $@)
 	$(FUZZ_CC) $(CFLAGS) -fsanitize=fuzzer-no-link,address,undefined \
 	    -c $< -o $@
@@ -625,11 +656,12 @@ $(FUZZ_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) | out
 	      Linux) \
 	        echo "      Install a clang whose runtime includes libclang_rt.fuzzer," ; \
 	        echo "      or pass FUZZ_CC=/path/to/that/clang." ;; \
+	      Darwin) \
+	        echo "      Not every macOS clang ships libclang_rt.fuzzer_osx (older" ; \
+	        echo "      CommandLineTools ones do not). Homebrew's LLVM always does:" ; \
+	        echo "      make fuzz FUZZ_CC=/opt/homebrew/opt/llvm/bin/clang" ; \
+	        echo "      (this tree already prefers that binary when it exists)" ;; \
 	      *) \
-	        echo "      libFuzzer builds are Linux-only in this tree:" ; \
-	        echo "      src/fuzz_target.c compiles LLVMFuzzerTestOneInput only" ; \
-	        echo "      under __linux__ (see its header), so no compiler can link" ; \
-	        echo "      this target here." ; \
 	        echo "      Replay the corpus with the driver shape instead:" ; \
 	        echo "          make fuzz-driver" ;; \
 	    esac; \
@@ -648,7 +680,7 @@ fuzz: $(FUZZ_TARGET)
 	@cp tests/*.lume $(FUZZ_CORPUS)/ 2>/dev/null || true
 	@if ls tests/*-bad/*.lume >/dev/null 2>&1; then \
 	    cp tests/*-bad/*.lume $(FUZZ_CORPUS)/; fi
-	@./$(FUZZ_TARGET) $(FUZZ_CORPUS) -max_total_time=30 \
+	@./$(FUZZ_TARGET) $(FUZZ_CORPUS) -max_total_time=30 $(FUZZ_MEM_FLAGS) \
 	    -print_final_stats=1
 
 # --- CI fuzz leg (make fuzz-ci) -------------------------------------------
@@ -666,11 +698,11 @@ fuzz-ci: $(FUZZ_TARGET)
 	    cp "$$f" "$(FUZZ_CORPUS)/$$(echo $$f | tr / _)"; done
 	@echo "fuzz-ci: corpus=$$(ls $(FUZZ_CORPUS) | wc -l) seeds, phase 1 = seed replay"
 	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_TARGET) $(FUZZ_CORPUS) -runs=1 \
-	    -timeout=10 -error_exitcode=1
+	    -timeout=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1
 	@echo "fuzz-ci: phase 2 = $${FUZZ_CI_BUDGET}s random campaign"
 	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_TARGET) $(FUZZ_CORPUS) \
 	    -max_total_time=$(FUZZ_CI_BUDGET) -timeout=10 -hang_threshold=10 \
-	    -error_exitcode=1 \
+	    $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
 	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
 
 # --- P1 Windows leg: standalone driver replay (make fuzz-driver) ----------

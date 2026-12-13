@@ -7,10 +7,14 @@
  *
  * Two build shapes, one translation unit:
  *
- *   - libFuzzer (Linux clang): `LLVMFuzzerTestOneInput` is compiled in when
- *     __linux__ is defined. `-fsanitize=fuzzer` rejects the Windows GNU
- *     targets (x86_64-w64-windows-gnu), so the fuzzer binary is built by
- *     `make fuzz` on Linux only; CI runs this via the `fuzz` job in ci.yml.
+ *   - libFuzzer (Linux or macOS clang): `LLVMFuzzerTestOneInput` is compiled
+ *     in on Linux and Apple targets. `-fsanitize=fuzzer` rejects the Windows
+ *     GNU targets (x86_64-w64-windows-gnu), so the fuzzer binary is never
+ *     built there; CI runs the Linux side via the `fuzz` job in ci.yml, and a
+ *     developer on macOS can run the same campaign locally as long as the
+ *     clang in use ships libclang_rt.fuzzer_osx: Homebrew's llvm always does,
+ *     older CommandLineTools ones do not (the Makefile prefers Homebrew's and
+ *     its probe explains the failure when neither can link).
  *
  *   - standalone driver: `-DLUME_FUZZ_DRIVER` compiles a main() that reads
  *     the files named on the command line and pushes each through the same
@@ -48,7 +52,7 @@ static int lume_fuzz_one(const uint8_t *data, size_t size) {
     return prog != NULL;
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     (void)lume_fuzz_one(data, size);
     return 0;
