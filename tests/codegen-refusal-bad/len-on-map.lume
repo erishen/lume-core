@@ -1,0 +1,4 @@
+// codegen refusal: len() takes a list, a string or an any value — not a map.
+// The argument is already a %tN name when the gate rejects it.
+let m = {a: 1};
+print(len(m));

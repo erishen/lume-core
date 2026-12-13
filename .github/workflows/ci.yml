@@ -138,9 +138,11 @@ jobs:
   # -fsanitize=fuzzer needs the clang runtime (gcc has none, Homebrew clang
   # ships none either). Two phases inside `make fuzz-ci` — a deterministic
   # -runs=1 seed replay over every tests/*.lume (regression tripwire,
-  # seconds) and a 60s random campaign seeded from them. Crashers land in
-  # out/fuzz-artifacts/ and are uploaded before the job fails, so a red
-  # run arrives with its own minimizing input.
+  # seconds) and a mutation campaign with a pinned -seed and -runs, so the
+  # verdict does not depend on how many mutations the runner got through
+  # before a timer fired. Crashers land in out/fuzz-artifacts/ and are
+  # uploaded before the job fails, so a red run arrives with its own
+  # minimizing input, and the same (runs, seed) pair reproduces it locally.
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -151,7 +153,8 @@ jobs:
         env:
           FUZZ_CC: clang
           CC: clang
-          FUZZ_CI_BUDGET: 60
+          FUZZ_CI_RUNS: 20000
+          FUZZ_CI_SEED: 20261213
       - name: Upload crashers
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5

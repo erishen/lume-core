@@ -6,6 +6,15 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`make fuzz-ci` 的战役阶段从「跑满 N 秒」改成「跑满 N 次 + 固定随机种子」。**
+  按墙钟计时的门禁是台机器相关的：同一个 commit 在 tag 分支绿、在 main 红，因为两个
+  runner 在计时器响之前走到的变异不同（2026-12-13，`cg_map_lit` 那处 4 字节泄漏就是
+  这么漏网的）。现在 `FUZZ_CI_RUNS=20000` / `FUZZ_CI_SEED=20261213` 固定住变异次数与
+  起始 RNG，红的那次可以用同两个数字在本地复现。真正要「撞见新东西」仍是
+  `make fuzz`（30 秒、不固定），两种模式的意图分开写进了 Makefile 注释。
+
 ### Fixed
 
 - **内建调用「求值完再因类型拒绝」时不再漏掉实参名。** fuzz 战役在 `make
@@ -15,6 +24,13 @@ All notable changes to Lume are documented here. The format follows
   门（15 处）、`upper/lower/capitalize/trim`、`shuffle`、`len`、`push`、`put`、
   `m.field` 赋值，以及 accessor（与 `get()` 共用 `drop_vals`，一并释放可选的
   第三个默认值）。
+- **新增 `tests/codegen-refusal-bad/`：六条 codegen 拒绝路径的回归夹具。** fuzz 战役
+  是概率性的，上面两条修完不代表下次还能被撞到；这六个小程序（`len()` 收 map、map
+  字面量值类型无 helper、`push`/`shuffle`/`upper`/`mean` 的类型门）走的是「实参已求值
+  → 类型不符 → 早退」的同一条形状，在 `b658a6d` 之前的树上逐个报 4 字节泄漏、在当前
+  树上为 0。它们混在 `tests/*.lume` 里被 `fuzz-ci` 阶段 1 的种子回放和
+  `make fuzz-driver` 的 Windows 回放一起覆盖，不再依赖运气。
+
 - **map 字面量的值类型不被接受时，已经建好的 map 名也一并放掉。** 同一次战役的
   另一处：`map_put_fn` 返回 NULL 早退时只释放了 key 和 value，`lume_map_new`
   那一步造出的 map 名（4 字节）留在堆上。

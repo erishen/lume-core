@@ -1,0 +1,7 @@
+// codegen refusal: the stats builtins (mean/stddev/macd/...) need a list. One
+// fixture stands for the whole gate family — they share one shape.
+func f(): int {
+    mean("abc");
+    return 0;
+}
+print(f());

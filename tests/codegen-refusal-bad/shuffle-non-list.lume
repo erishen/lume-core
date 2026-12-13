@@ -1,0 +1,7 @@
+// codegen refusal: shuffle() needs a list.
+func f(): int {
+    let n = 1;
+    shuffle(n);
+    return 0;
+}
+print(f());
