@@ -4,6 +4,21 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **新门禁 `check-errv-frees`（进 `make check`）：类型门拒绝一个已求值的值时必须先
+  释放它。** 0.16.4 那两条泄漏都是一条形状——`Val a = cg_expr(...)` 拿到一个 `%tN`
+  名字（`val_make` / `emit_instrf` 都是 xstrdup），随后 `if (!a.v || !a.ty || 类型不
+  对) ERRV` 早退，名字就没人放了。这类漏真跑 `lume build` 看不见（进程随即退出），
+  只有 LSan 抓得到，而 fuzz 是概率性的：三轮战役一共手工翻出 20 多个同型点。现在
+  `tests/check-errv-frees.py` 扫 `src/*.{c,inc}`，只认 `if (!x.v || ...)` 这一种形状
+  （`!x.v` 单独出现属于「求值就失败、没东西可放」，`if (!fn)` 那类按目标类型判断的也
+  不在射程内），带 `--self-test` 自证两种判定都还活着。拿 `b658a6d` 的源码回放，它
+  精确点名了当时修掉的 21 处；`llvm_*.inc` 整体跳过——那里的 `Val.v` 是
+  `LLVMValueRef`，`free()` 反而是 bug。
+
 ## [0.16.4] - 2026-12-13
 
 ### Changed
