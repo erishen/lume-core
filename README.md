@@ -153,7 +153,8 @@ make dump        # print the IR text backend produces for examples/hello.lume
 make native      # native-bench through the default (libLLVM) backend
 make native-text # native-bench through the hand-written IR text backend
 make native-bench # compare the two backends on the same script
-make fuzz        # libFuzzer (Linux clang): seed from tests/ fixtures, 30s run
+make fuzz        # libFuzzer: seed from tests/ fixtures, 30s run (Linux, or macOS
+                 # with a clang that ships libclang_rt.fuzzer_osx)
 make clean
 ```
 

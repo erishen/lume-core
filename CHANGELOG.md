@@ -4,6 +4,23 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **libFuzzer 战役现在能在 macOS 本地跑。** `src/fuzz_target.c` 的
+  `LLVMFuzzerTestOneInput` 原来只在 `__linux__` 下编进去，配合 Makefile 里那句
+  「macOS 没有 fuzzer 运行时」的老结论，等于把本地 fuzz 关在门外——实际上
+  Homebrew 的 LLVM 一直带着 `libclang_rt.fuzzer_osx`。现在 Linux 与 Apple 目标
+  都编这个入口，`FUZZ_CC` 未指定时优先用 `/opt/homebrew/opt/llvm/bin/clang`。
+  本机首轮战役 100,967 次执行 / 301 秒、新增 2,557 个语料单元，无崩溃无泄漏。
+  - 顺带补两个坑：切编译器后旧对象会被复用，Apple clang 与 Homebrew LLVM 的
+    ASan 运行时不兼容，只在链接期报 `___asan_version_mismatch_check_apple_clang_*`
+    ——现在 `build-fuzz/.cc` 记录编译器串，变了就重编。
+  - libFuzzer 的 RSS 看门狗是个从不 join 的线程，Darwin 上 LSan 会把它那 56 字节
+    报成泄漏、让种子回放阶段假红。macOS 上改用它自己的 malloc 上限
+    （`-rss_limit_mb=0 -malloc_limit_mb=2048`），泄漏检测照旧开着。
+
 ## [0.16.2] - 2026-12-13
 
 ### Fixed
