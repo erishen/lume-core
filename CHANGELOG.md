@@ -19,6 +19,14 @@ All notable changes to Lume are documented here. The format follows
   精确点名了当时修掉的 21 处；`llvm_*.inc` 整体跳过——那里的 `Val.v` 是
   `LLVMValueRef`，`free()` 反而是 bug。
 
+### Fixed
+
+- **`tests/spawn-smoke.lume` 的 env 断言不再和子进程抢时序。** `spawn(["env"],
+  {env: ...})` 之后紧接一次 `proc_read(handle, "stdout", 2000)`，忙的 runner 上
+  `env` 还没写出字节就读回空串，断言红、子进程却正常 exit 0（ubuntu CI
+  2026-12-13 抖动，本机 8 连跑不复现）。改成有界切片抽干（20 × 200ms），与同一
+  文件里 stream 那段的写法一致——这条用例验的是 env 契约，不是读的时序。
+
 ## [0.16.4] - 2026-12-13
 
 ### Changed

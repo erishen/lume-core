@@ -139,9 +139,18 @@ if (mode == "locked") {
   let se = spawn(["env"], {env: {P14_STEP2: "yes"}});
   check("rooted: env spawn ok", get(se, "ok", false) == true);
   let he = get(se, "handle", 0);
-  let re = proc_read(he, "stdout", 2000);
-  check("rooted: env value reaches child", contains(get(re, "data", ""), "P14_STEP2=yes"));
-  check("rooted: env filters parent environment", contains(get(re, "data", ""), "P14_SECRET=") == false);
+  // 一次 proc_read 会和子进程抢时序：忙的 runner 上 `env` 还没写出任何字节，
+  // 读回空串，断言就红了——紧接着的子进程却正常 exit 0（ubuntu，2026-12-13
+  // 的 CI 抖动，本机 8 连跑不复现）。这里按有界切片抽干，形状与下面 stream 那
+  // 段一致：这条用例验的是 env 契约，不是读的时序。
+  let environ = "";
+  let eiters = 0;
+  while (eiters < 20 && contains(environ, "P14_STEP2=yes") == false) {
+    eiters = eiters + 1;
+    environ = environ + get(proc_read(he, "stdout", 200), "data", "");
+  }
+  check("rooted: env value reaches child", contains(environ, "P14_STEP2=yes"));
+  check("rooted: env filters parent environment", contains(environ, "P14_SECRET=") == false);
   let we = proc_wait(he, 2000);
   check("rooted: env child exit 0", get(we, "exit", -1) == 0);
 
