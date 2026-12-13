@@ -4,6 +4,20 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [0.16.2] - 2026-12-13
+
+### Fixed
+
+- **空表检查补齐第二种形状：`let a = []; f(a);`。** 0.16.1 那条规则只认字面量
+  `[]`，而绑定的空表同样没有元素类型，编译端一样拒（一个函数名只有一个签名，
+  看到 `?[]` 就报错），检查器却放过。类型上区分不了——空字面量和「元素没推出来的
+  表」都是 `list`(any)，早先按类型判断的版本正是这样误伤了
+  `tests/optim-consistency.lume`——所以改由符号表记形状：`CSym` 多一个
+  `empty_list_init`，只在**无标注、初值是空字面量**时点亮，第一次非空赋值就熄灭
+  （`let a = []; a = [1.0]; f(a);` 是合法写法，不能被误伤）。
+  - 门禁补两例：绑定形状必须被拒（报错点名是哪个变量、怎么声明），后来被赋值定型
+    的绑定必须通过。
+
 ## [0.16.1] - 2026-12-13
 
 ### Added
@@ -70,13 +84,11 @@ All notable changes to Lume are documented here. The format follows
     立刻在 `lib-backends` 的 `optim: text backend` 挂掉：`tests/optim-consistency.lume`
     里的 `ey` 在检查器中同样退化为 `list`(any)，而编译端的扫描器能从元素推出
     `float[]`，那个程序本来就能构建。
-  - 第二种形状也覆盖了：`let a = []; f(a);`。它的类型同样是 `list`(any)，光看类型
-    和「元素没推出来的表」分不开，所以符号表 `CSym` 多了一个 `empty_list_init`
-    标记——只在**无标注、初值是空字面量**时点亮，第一次非空赋值就熄灭（
-    `let a = []; a = [1.0]; f(a);` 是合法写法，不能被误伤）。
-  - 新门禁 `tests/typecheck-empty-list-arg-gate.sh` 接入 `make check`：两种形状都被
-    拒（含「报第几个实参」的位置校验），显式标注、任意形参、嵌套用法、以及「后来
-    被赋值定型」的绑定仍照旧通过。
+  - 残留形状：`let a = []; f(a);` 仍只在编译期被拒。检查器中这两种形状都是 `any`，
+    符号表又只存 `name/type`、不保留初始化节点，无从区分——所以门禁不对它断言，
+    只在脚本里留注释说明为什么。
+  - 新门禁 `tests/typecheck-empty-list-arg-gate.sh` 接入 `make check`：字面量被拒
+    （含「报第几个实参」的位置校验），显式标注、任意形参、嵌套用法仍照旧通过。
 
 ### Changed
 
