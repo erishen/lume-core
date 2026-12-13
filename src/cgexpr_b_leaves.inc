@@ -178,8 +178,14 @@ static Val cg_unary(CG *g, Node *n)
         return val_take(type_prim(TY_BOOL), r);
     }
 
-    if (!o.ty || (o.ty->kind != TY_INT && o.ty->kind != TY_FLOAT))
+    if (!o.ty || (o.ty->kind != TY_INT && o.ty->kind != TY_FLOAT)) {
+        /* The operand is evaluated by now, so its name is ours to release:
+         * `-f()` with a void f hands back the literal `null` (cg_call's
+         * no-return-type arm) and this refusal used to drop it -- 5 bytes,
+         * found by the CI fuzz target. */
+        free(o.v);
         ERRV(g, "line %zu: unary '-' needs a numeric operand", n->line);
+    }
 
     char *r;
     if (o.ty->kind == TY_FLOAT)
