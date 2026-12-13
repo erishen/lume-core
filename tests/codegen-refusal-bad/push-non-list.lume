@@ -1,0 +1,8 @@
+// codegen refusal: push() needs a list receiver. Both operands are already
+// evaluated into %tN names when the gate rejects them.
+func f(): int {
+    let n = 1;
+    push(n, 2);
+    return 0;
+}
+print(f());

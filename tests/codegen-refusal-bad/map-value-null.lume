@@ -1,0 +1,9 @@
+// codegen refusal: a map literal whose value type has no lume_map_put_* helper.
+// The text backend builds the map first and only then refuses the value, so
+// the map's %tN name belongs to the refusal path (fuzz: 4-byte leak, found by
+// the 2026-12-13 campaign as cg_map_lit -> rt_call -> emit_instrf).
+func f(): int {
+    let m = {"a": null};
+    return len(m);
+}
+print(f());

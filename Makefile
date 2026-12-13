@@ -674,7 +674,11 @@ $(FUZZ_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) | out
 # with real coverage feedback (2026-10-18) 300s is the meaningful local
 # budget — one campaign at this depth historically surfaced a latent
 # finding, so a local run should be long enough to expect one.
-FUZZ_CI_BUDGET ?= 60
+# Pinned campaign shape; see the fuzz-ci comment. Bump the run count (not a
+# wall-clock budget) to widen coverage, and keep the seed fixed so a red run
+# can be reproduced locally with the same two numbers.
+FUZZ_CI_RUNS ?= 20000
+FUZZ_CI_SEED ?= 20261213
 fuzz: $(FUZZ_TARGET)
 	@mkdir -p $(FUZZ_CORPUS)
 	@cp tests/*.lume $(FUZZ_CORPUS)/ 2>/dev/null || true
@@ -684,10 +688,21 @@ fuzz: $(FUZZ_TARGET)
 	    -print_final_stats=1
 
 # --- CI fuzz leg (make fuzz-ci) -------------------------------------------
-# Two phases, deliberately ordered: (1) -runs=1 replays every staged seed —
-# free regression coverage for the whole tests/ corpus against ASan/UBSan/
-# LSan, deterministic verdict, fails loudly on any fixture that ever
-# regresses; (2) a time-boxed random campaign seeded FROM those fixtures.
+# Two phases, both deterministic on purpose:
+#   (1) -runs=1 replays every staged seed — free regression coverage for the
+#       whole tests/ corpus (including the tests/*-bad/ negatives) against
+#       ASan/UBSan/LSan, and fails on any fixture that ever regresses;
+#   (2) a mutation campaign over those seeds with a PINNED seed and a PINNED
+#       run count instead of -max_total_time. A wall-clock budget makes the
+#       verdict machine-dependent: the same commit passed on the tag ref and
+#       failed on main because the two runners got through different
+#       mutations before the timer fired (2026-12-13, leak in cg_map_lit).
+#       A pinned -seed plus a pinned -runs gives every runner the same
+#       number of mutations from the same starting RNG state; what is left
+#       is corpus readdir order, which is why this is a steadier gate and
+#       not a bit-exact replay. Exploratory fuzzing beyond that is
+#       `make fuzz`, which stays time-boxed and unpinned -- that is the
+#       mode meant to surprise.
 # -artifact_prefix lands crashers in out/fuzz-artifacts/ for the CI step to
 # upload. Ubuntu clang only, same constraint as `make fuzz` (gcc's
 # libFuzzer is absent; macOS Homebrew clang ships no fuzzer runtime).
@@ -699,9 +714,10 @@ fuzz-ci: $(FUZZ_TARGET)
 	@echo "fuzz-ci: corpus=$$(ls $(FUZZ_CORPUS) | wc -l) seeds, phase 1 = seed replay"
 	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_TARGET) $(FUZZ_CORPUS) -runs=1 \
 	    -timeout=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1
-	@echo "fuzz-ci: phase 2 = $${FUZZ_CI_BUDGET}s random campaign"
+	@echo "fuzz-ci: phase 2 = $(FUZZ_CI_RUNS) runs, seed $(FUZZ_CI_SEED)"
 	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_TARGET) $(FUZZ_CORPUS) \
-	    -max_total_time=$(FUZZ_CI_BUDGET) -timeout=10 -hang_threshold=10 \
+	    -runs=$(FUZZ_CI_RUNS) -seed=$(FUZZ_CI_SEED) -timeout=10 \
+	    -hang_threshold=10 \
 	    $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
 	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
 

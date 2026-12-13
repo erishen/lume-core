@@ -1,0 +1,8 @@
+// codegen refusal: upper() needs a string; the argument is already a %tN load
+// by the time the gate sees it.
+func f(): int {
+    let n = 1;
+    upper(n);
+    return 0;
+}
+print(f());
