@@ -6,6 +6,8 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.6] - 2026-12-13
+
 ### Added
 
 - **libLLVM 后端也有 fuzz 腿了（`make fuzz-llvm`，并进 `make fuzz-ci` 的阶段 3/4）。**
