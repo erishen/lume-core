@@ -59,7 +59,14 @@ jobs:
       # (P6) are real legs on Linux rather than a skip.
       - name: Linux deps (libcrypt for -lcrypt, libLLVM for the second emitter)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev libsqlite3-dev
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses it,
+          # so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev libsqlite3-dev
 
       # `make lint` (-Wall -Wextra -Wshadow -Wstrict-prototypes -Werror) runs
       # before the build so a shadowed variable fails in seconds instead of
@@ -123,7 +130,15 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
-      - run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev
+      - name: Linux deps
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses
+          # it, so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev
       - run: make -j4 asan
       # The for-in inline-temp iterable GC-root regression (tests/for-in-gc.lume)
       # must replay clean under ASan: before the fix the iterable lost its GC
@@ -138,23 +153,34 @@ jobs:
   # -fsanitize=fuzzer needs the clang runtime (gcc has none, Homebrew clang
   # ships none either). Two phases inside `make fuzz-ci` — a deterministic
   # -runs=1 seed replay over every tests/*.lume (regression tripwire,
-  # seconds) and a mutation campaign with a pinned -seed and -runs, so the
-  # verdict does not depend on how many mutations the runner got through
-  # before a timer fired. Crashers land in out/fuzz-artifacts/ and are
-  # uploaded before the job fails, so a red run arrives with its own
-  # minimizing input, and the same (runs, seed) pair reproduces it locally.
+  # seconds) and a mutation campaign with a pinned -runs, so the verdict does
+  # not depend on how many mutations the runner got through before a timer
+  # fired. The seed is not pinned here: the Makefile derives it from HEAD, so
+  # one commit always gets one stream (a red run reproduces: check the commit
+  # out and re-run, or pass the `FUZZ_CI_SEED=` value the log prints) while a
+  # new commit explores a new one -- pinning it in this file is what kept the
+  # campaign re-walking the same shapes after its first day. Crashers land in
+  # out/fuzz-artifacts/ and are uploaded before the job fails, so a red run
+  # arrives with its own minimizing input.
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
-      - run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev clang
+      - name: Linux deps
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses
+          # it, so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev clang
       - run: make fuzz-ci
         env:
           FUZZ_CC: clang
           CC: clang
           FUZZ_CI_RUNS: 20000
-          FUZZ_CI_SEED: 20261213
       - name: Upload crashers
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
@@ -171,7 +197,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
-      - run: sudo apt-get update && sudo apt-get install -y libcrypt-dev
+      - name: Linux build deps
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses it,
+          # so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev
       - run: make pack
       # `pack` already runs the same script inline; the standalone target is
       # run again so it is exercised too - it is what would fail if the
@@ -193,7 +227,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
-      - run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev clang libsqlite3-dev
+      - name: Linux deps
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses
+          # it, so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev clang libsqlite3-dev
       - run: make fuzz-driver
       - run: make ai-verify
       - run: make ai-verify AI_VERIFY_FILE="examples/ai-generated/norm-stats.lume"
@@ -229,6 +271,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
       - name: Install Linux build deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses it,
+          # so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev
       - run: make
       - run: make check

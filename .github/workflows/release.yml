@@ -44,7 +44,14 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
       - name: Install Linux build deps
-        run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev libsqlite3-dev
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses it,
+          # so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev libsqlite3-dev
       - name: Parser / typechecker over every example
         run: make check
       - name: Full regression suite (both emitters, crypto, backend parity)
@@ -96,7 +103,14 @@ jobs:
 
       - name: Install Linux build deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libcrypt-dev llvm-dev
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses it,
+          # so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev
 
       - name: Build lume-core
         run: make
