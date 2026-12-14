@@ -73,6 +73,8 @@ make native      # 默认（libLLVM）后端跑 native-bench
 make native-text # 手写 IR 文本后端跑同一份靶子
 make native-bench # 两条后端同脚本对比
 make fuzz        # libFuzzer（Linux clang）：以 tests/ fixtures 作种子跑 30 秒
+make fuzz-ci     # 门禁：语料回放 + 文本后端 2 万次、libLLVM 后端 8 千次变异，seed 由 HEAD 派生
+make fuzz-ci-text / make fuzz-ci-llvm   # 两条腿单独跑
 make clean
 ```
 

@@ -155,6 +155,9 @@ make native-text # native-bench through the hand-written IR text backend
 make native-bench # compare the two backends on the same script
 make fuzz        # libFuzzer: seed from tests/ fixtures, 30s run (Linux, or macOS
                  # with a clang that ships libclang_rt.fuzzer_osx)
+make fuzz-ci     # the gate: replay the corpus + 20k mutations (text backend)
+                 # then 8k (libLLVM backend); seed derived from HEAD
+make fuzz-ci-text / make fuzz-ci-llvm   # the two legs on their own
 make clean
 ```
 
