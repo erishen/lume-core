@@ -1,0 +1,10 @@
+// tests/codegen-refusal-bad/bs-bool-t.lume — 把布尔表达式当作 bs_call 的 T 传进去
+//
+// 这不是崩溃用例, 是「拒绝一个调用」的正常路径: bs_call 要求五个数值, 第五个是
+// `1 > 0` (TY_BOOL), 于是 libLLVM 后端在 lvcg_bi_metrics 的五数门里拒绝它。
+// 拒绝分支曾对已经求值出来的五个 LLVMValueRef 逐个 free() —— 那是模块自己的
+// 指针, 两个参数摘下同一个常量时 ASan 就报 double free (fuzz 阶段 4 在语料
+// 变异里抓到, 2026-12-14)。现在那里只 ERRV, 由 `check-errv-frees` 的反向规则
+// (llvm_* 里禁止 free(<val>.v)) 守着。
+// 由 `make fuzz-ci` 阶段 1/3 的种子回放以 ASan 覆盖。
+print(bs_call(100.0, 100.0, 0.05, 0.2, 1 > 0));

@@ -105,7 +105,10 @@ static Val lvcg_bi_metrics(CG *g, Node *n)
             !a2.v || !a2.ty || (a2.ty->kind != TY_INT && a2.ty->kind != TY_FLOAT) ||
             !a3.v || !a3.ty || (a3.ty->kind != TY_INT && a3.ty->kind != TY_FLOAT) ||
             !a4.v || !a4.ty || (a4.ty->kind != TY_INT && a4.ty->kind != TY_FLOAT)) {
-            free(a0.v); free(a1.v); free(a2.v); free(a3.v); free(a4.v);
+            /* No free() here: in this backend Val.v is an LLVMValueRef owned
+             * by the module, not a heap name. Freeing it was an invalid free
+             * that ASan saw as a double free whenever two arguments interned
+             * to one constant (fuzz, 2026-12-14 -- bs_call(..., 1 > 0)). */
             ERRV(g, "line %zu: %s() needs five numbers", n->line, bname);
         }
         Val vv[5] = { a0, a1, a2, a3, a4 };
@@ -454,7 +457,6 @@ static Val lvcg_bi_metrics(CG *g, Node *n)
         Val s = cg_expr(g, n->as.call.args[2]);
         if (!m.v || !m.ty || (m.ty->kind != TY_INT && m.ty->kind != TY_FLOAT) ||
             !s.v || !s.ty || (s.ty->kind != TY_INT && s.ty->kind != TY_FLOAT)) {
-            free(a.v); free(m.v); free(s.v);
             ERRV(g, "line %zu: z_test() needs numbers for mu and sigma", n->line);
         }
         if (m.ty->kind == TY_INT) {
@@ -487,7 +489,6 @@ static Val lvcg_bi_metrics(CG *g, Node *n)
             ERRV(g, "line %zu: tstat() needs a list", n->line);
         Val m = cg_expr(g, n->as.call.args[1]);
         if (!m.v || !m.ty || (m.ty->kind != TY_INT && m.ty->kind != TY_FLOAT)) {
-            free(a.v); free(m.v);
             ERRV(g, "line %zu: tstat() needs a number for mu", n->line);
         }
         if (m.ty->kind == TY_INT) {
@@ -531,7 +532,6 @@ static Val lvcg_bi_metrics(CG *g, Node *n)
             ERRV(g, "line %zu: chisq_stat() needs a list", n->line);
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!b.v || !b.ty || b.ty->kind != TY_LIST) {
-            free(a.v); free(b.v);
             ERRV(g, "line %zu: chisq_stat() needs a list", n->line);
         }
         LLVMTypeRef p2[2] = { g->i8ptr, g->i8ptr };
@@ -565,12 +565,10 @@ static Val lvcg_bi_metrics(CG *g, Node *n)
             ERRV(g, "line %zu: matmul() takes (A, B)", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
         if (!a.v || !a.ty || a.ty->kind != TY_LIST) {
-            free(a.v);
             ERRV(g, "line %zu: matmul() needs a list", n->line);
         }
         Val b = cg_expr(g, n->as.call.args[1]);
         if (!b.v || !b.ty || b.ty->kind != TY_LIST) {
-            free(a.v); free(b.v);
             ERRV(g, "line %zu: matmul() needs a list", n->line);
         }
         LLVMTypeRef pp[2] = { g->i8ptr, g->i8ptr };
