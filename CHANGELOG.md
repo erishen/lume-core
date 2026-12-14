@@ -8,6 +8,19 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Changed
+
+- **`make fuzz-ci` 的 seed 改成从 HEAD 派生（同一个 commit 同一段变异流，换 commit 换新流）。**
+  原先 `FUZZ_CI_SEED` 是一个固定常量：每次 push 都从同一段 RNG 状态出发，头一天之后
+  基本只在重跑已经走过的组合——这次那个 23 字节的 checker 崩溃就是本地随机战役抓到的，
+  门禁没抓到。现在 `FUZZ_CI_SEED` 由 `git rev-parse --short=8 HEAD | cksum` 派生
+  （POSIX cksum，不依赖 runner 的 awk/sed；无 git 的发布 tarball 回落到 20261213）：
+  同一个 commit 在任何 ref 上都是同一个 seed，红了照旧能复现（日志打印 seed，也能
+  `make fuzz-ci FUZZ_CI_SEED=<值>` 传回去），换 commit 则是一段新的搜索。四阶段全部
+  在 `495dc33` 上以 seed 4168616657 跑通（205 / 20000 / 1046 / 4000 runs）。
+
 ## [0.16.7] - 2026-12-13
 
 ### Fixed

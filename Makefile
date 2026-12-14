@@ -715,10 +715,24 @@ endif
 # budget — one campaign at this depth historically surfaced a latent
 # finding, so a local run should be long enough to expect one.
 # Pinned campaign shape; see the fuzz-ci comment. Bump the run count (not a
-# wall-clock budget) to widen coverage, and keep the seed fixed so a red run
-# can be reproduced locally with the same two numbers.
+# wall-clock budget) to widen coverage.
 FUZZ_CI_RUNS ?= 20000
-FUZZ_CI_SEED ?= 20261213
+# The seed has to be *reproducible* but must not be one constant for ever: a
+# pinned 20261213 meant every push mutated from the same RNG state, so after
+# the first day the campaign stopped exploring new shapes and only re-ran the
+# combinations it already knew (the 23-byte checker crash of 2026-12-13 was
+# found by a local campaign, not by this gate). Deriving it from HEAD keeps
+# both halves: the same commit always gets the same stream (a red run is
+# reproducible: check out the commit, re-run, or pass the printed
+# `FUZZ_CI_SEED=` back in), a new commit gets a new one, and a tag run and a
+# main run of the same commit still agree. `cksum` is POSIX, so the value does
+# not depend on which awk/sed the runner happens to have; a tree without git
+# (a release tarball) falls back to the old constant.
+ifndef FUZZ_CI_SEED
+FUZZ_CI_SEED := $(shell h=$$(git rev-parse --short=8 HEAD 2>/dev/null); \
+    if [ -n "$$h" ]; then s=$$(printf %s "$$h" | cksum | cut -d' ' -f1); \
+        [ "$$s" = 0 ] && s=1; echo $$s; else echo 20261213; fi)
+endif
 # The libLLVM leg builds a context + module per unit, so its budget is a fifth of
 # the text one and still covers the corpus replay above it.
 FUZZ_CI_LLVM_RUNS ?= 4000
@@ -731,7 +745,8 @@ fuzz: $(FUZZ_TARGET)
 	    -print_final_stats=1
 
 # --- CI fuzz leg (make fuzz-ci) -------------------------------------------
-# Two phases, both deterministic on purpose:
+# Two phases, deterministic per commit on purpose (the seed is derived from
+# HEAD, so "same commit -> same verdict" still holds):
 #   (1) -runs=1 replays every staged seed — free regression coverage for the
 #       whole tests/ corpus (including the tests/*-bad/ negatives) against
 #       ASan/UBSan/LSan, and fails on any fixture that ever regresses;
@@ -740,10 +755,10 @@ fuzz: $(FUZZ_TARGET)
 #       verdict machine-dependent: the same commit passed on the tag ref and
 #       failed on main because the two runners got through different
 #       mutations before the timer fired (2026-12-13, leak in cg_map_lit).
-#       A pinned -seed plus a pinned -runs gives every runner the same
-#       number of mutations from the same starting RNG state; what is left
-#       is corpus readdir order, which is why this is a steadier gate and
-#       not a bit-exact replay. Exploratory fuzzing beyond that is
+#       A pinned -runs gives every runner the same number of mutations, and
+#       the seed derived from HEAD gives them the same starting RNG state;
+#       what is left is corpus readdir order, which is why this is a steadier
+#       gate and not a bit-exact replay. Exploratory fuzzing beyond that is
 #       `make fuzz`, which stays time-boxed and unpinned -- that is the
 #       mode meant to surprise.
 # -artifact_prefix lands crashers in out/fuzz-artifacts/ for the CI step to
