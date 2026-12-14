@@ -213,6 +213,10 @@ jobs:
         env:
           FUZZ_CC: clang
           CC: clang
+          # Deeper than the local default (8000): the runner does 8000 units in
+          # 66 s where the Mac needs 328 s, so the CI leg buys exploration the
+          # local gate cannot afford. Both run off the same HEAD-derived seed.
+          FUZZ_CI_LLVM_RUNS: 20000
       - name: Upload crashers
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5

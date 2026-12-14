@@ -16,7 +16,9 @@ All notable changes to Lume are documented here. The format follows
   跑全。CI 里对应两个并行 job（`fuzz` 20 分钟、`fuzz-llvm` 40 分钟）：之前两条腿串在
   一个 job 里，文本腿把语料养到 600 多个单元、单项 67 KB 之后，libLLVM 那条掉到 12
   单元/秒，整条链的墙钟时间随前一段的运气浮动；分开之后各自从 183 个种子起步，
-  互不拖累。
+  互不拖累。CI 的 libLLVM job 上预算再放大到两万次（runner 上 8000 次只要 66 秒，
+  Mac 本地要 328 秒——那边便宜得多，本地默认仍留 8000 让门禁跑得完）；`make fuzz-llvm`
+  这个 60 秒的探索目标也改用 `out/fuzz-corpus-llvm`，不再往文本腿的语料里写。
 
 ## [0.16.8] - 2026-12-14
 
