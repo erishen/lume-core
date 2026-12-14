@@ -151,14 +151,20 @@ jobs:
 
   # Parser fuzzing in CI (promoted leg). ubuntu+clang only:
   # -fsanitize=fuzzer needs the clang runtime (gcc has none, Homebrew clang
-  # ships none either). Two phases inside `make fuzz-ci` — a deterministic
-  # -runs=1 seed replay over every tests/*.lume (regression tripwire,
-  # seconds) and a mutation campaign with a pinned -runs, so the verdict does
-  # not depend on how many mutations the runner got through before a timer
-  # fired. The seed is not pinned here: the Makefile derives it from HEAD, so
-  # one commit always gets one stream (a red run reproduces: check the commit
-  # out and re-run, or pass the `FUZZ_CI_SEED=` value the log prints) while a
-  # new commit explores a new one -- pinning it in this file is what kept the
+  # ships none either). Two legs, each its own job so they run in parallel and
+  # neither one's wall clock depends on the other's corpus:
+  #   * `fuzz`      -- text backend: a deterministic -runs=1 seed replay over
+  #                    every tests/*.lume (regression tripwire, seconds) then a
+  #                    mutation campaign with a pinned -runs.
+  #   * `fuzz-llvm` -- libLLVM backend: same seed, same replay, then its own
+  #                    campaign. Was 4000 units inside the text job until
+  #                    2026-12-14, when the metric-branch double free turned up
+  #                    at unit 3538 of 4000 -- a budget a bug can walk to the
+  #                    end is not a gate, so it is 8000 in its own job now.
+  # The seed is not pinned here: the Makefile derives it from HEAD, so one
+  # commit always gets one stream (a red run reproduces: check the commit out
+  # and re-run, or pass the `FUZZ_CI_SEED=` value the log prints) while a new
+  # commit explores a new one -- pinning it in this file is what kept the
   # campaign re-walking the same shapes after its first day. Crashers land in
   # out/fuzz-artifacts/ and are uploaded before the job fails, so a red run
   # arrives with its own minimizing input.
@@ -175,17 +181,43 @@ jobs:
           # it, so drop it first (the rm is a no-op when it is absent).
           sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
           sudo apt-get update
-          sudo apt-get install -y libcrypt-dev llvm-dev clang
-      - run: make fuzz-ci
+          sudo apt-get install -y libcrypt-dev clang
+      - run: make fuzz-ci-text
         env:
           FUZZ_CC: clang
           CC: clang
-          FUZZ_CI_RUNS: 20000
       - name: Upload crashers
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
         with:
           name: fuzz-artifacts
+          path: out/fuzz-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  fuzz-llvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+      - name: Linux deps
+        run: |
+          # The hosted Ubuntu image carries a packages.microsoft.com apt
+          # source that started answering 403 on 2026-12-14: `apt-get update`
+          # then exits 100 before any of our steps run. Nothing here uses
+          # it, so drop it first (the rm is a no-op when it is absent).
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev clang
+      - run: make fuzz-ci-llvm
+        env:
+          FUZZ_CC: clang
+          CC: clang
+      - name: Upload crashers
+        if: failure()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
+        with:
+          name: fuzz-artifacts-llvm
           path: out/fuzz-artifacts/
           if-no-files-found: ignore
           retention-days: 7
