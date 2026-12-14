@@ -701,11 +701,11 @@ $(FUZZ_LLVM_TARGET): $(filter-out build-fuzz/main.o,$(FUZZ_OBJS)) $(FUZZ_SRCS) |
 # artifact prefix, which makes `make fuzz` and `make fuzz-llvm` crashes
 # indistinguishable by path — the stack says which backend produced it.
 fuzz-llvm: $(FUZZ_LLVM_TARGET)
-	@mkdir -p $(FUZZ_CORPUS) out/fuzz-artifacts
-	@cp tests/*.lume $(FUZZ_CORPUS)/ 2>/dev/null || true
+	@mkdir -p $(FUZZ_CORPUS_LLVM) out/fuzz-artifacts
+	@cp tests/*.lume $(FUZZ_CORPUS_LLVM)/ 2>/dev/null || true
 	@if ls tests/*-bad/*.lume >/dev/null 2>&1; then \
-	    cp tests/*-bad/*.lume $(FUZZ_CORPUS)/; fi
-	@./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS) -max_total_time=60 $(FUZZ_MEM_FLAGS) \
+	    cp tests/*-bad/*.lume $(FUZZ_CORPUS_LLVM)/; fi
+	@./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS_LLVM) -max_total_time=60 $(FUZZ_MEM_FLAGS) \
 	    -timeout=10 -artifact_prefix=out/fuzz-artifacts/ \
 	    -print_final_stats=1
 endif
