@@ -785,7 +785,6 @@ fuzz-ci-text: $(FUZZ_TARGET)
 	@echo "fuzz-ci: phase 2 = $(FUZZ_CI_RUNS) runs, seed $(FUZZ_CI_SEED)"
 	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_TARGET) $(FUZZ_CORPUS) \
 	    -runs=$(FUZZ_CI_RUNS) -seed=$(FUZZ_CI_SEED) -timeout=10 \
-	    -hang_threshold=10 \
 	    $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
 	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
 
@@ -807,7 +806,7 @@ fuzz-ci-llvm: $(if $(filter 1,$(HAVE_LLVM)),$(FUZZ_LLVM_TARGET))
 	@echo "fuzz-ci: phase 4 = libLLVM backend, $(FUZZ_CI_LLVM_RUNS) runs, seed $(FUZZ_CI_SEED)"
 	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS_LLVM) \
 	    -runs=$(FUZZ_CI_LLVM_RUNS) -seed=$(FUZZ_CI_SEED) -timeout=10 \
-	    -hang_threshold=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
+	    $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
 	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
 
 # --- P1 Windows leg: standalone driver replay (make fuzz-driver) ----------
