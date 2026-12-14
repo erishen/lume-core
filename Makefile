@@ -616,6 +616,7 @@ FUZZ_CC     ?= $(FUZZ_CC_DEFAULT)
 FUZZ_TARGET := out/fuzz_lume
 FUZZ_LLVM_TARGET := out/fuzz_lume_llvm
 FUZZ_CORPUS := out/fuzz-corpus
+FUZZ_CORPUS_LLVM := out/fuzz-corpus-llvm
 FUZZ_SRCS   := src/fuzz_target.c
 
 # libFuzzer's RSS watchdog is a detached thread that is never joined, so on
@@ -733,9 +734,12 @@ FUZZ_CI_SEED := $(shell h=$$(git rev-parse --short=8 HEAD 2>/dev/null); \
     if [ -n "$$h" ]; then s=$$(printf %s "$$h" | cksum | cut -d' ' -f1); \
         [ "$$s" = 0 ] && s=1; echo $$s; else echo 20261213; fi)
 endif
-# The libLLVM leg builds a context + module per unit, so its budget is a fifth of
-# the text one and still covers the corpus replay above it.
-FUZZ_CI_LLVM_RUNS ?= 4000
+# The libLLVM leg builds a context + module per unit, so it is slower per unit
+# than the text one -- but it is also the thinner-trodden half: 4000 runs was
+# where the metric-branch double free turned up, at unit 3538 of 4000
+# (2026-12-14, the first HEAD-derived seed). A budget that a bug can exhaust is
+# not a gate, so it is 8000 now, in its own CI job (timeout 40 min).
+FUZZ_CI_LLVM_RUNS ?= 8000
 fuzz: $(FUZZ_TARGET)
 	@mkdir -p $(FUZZ_CORPUS)
 	@cp tests/*.lume $(FUZZ_CORPUS)/ 2>/dev/null || true
@@ -764,7 +768,13 @@ fuzz: $(FUZZ_TARGET)
 # -artifact_prefix lands crashers in out/fuzz-artifacts/ for the CI step to
 # upload. Ubuntu clang only, same constraint as `make fuzz` (gcc's
 # libFuzzer is absent; macOS Homebrew clang ships no fuzzer runtime).
-fuzz-ci: $(FUZZ_TARGET) $(if $(filter 1,$(HAVE_LLVM)),$(FUZZ_LLVM_TARGET))
+fuzz-ci: fuzz-ci-text fuzz-ci-llvm
+
+# Phase 1+2: the text backend. Its own corpus dir, because the two legs must
+# not feed each other: mutations grown by one backend are rarely useful to the
+# other and the libLLVM leg pays for every oversized unit (a corpus the text
+# leg had grown to ~600 units / 67 KB max cut the libLLVM leg to 12 units/s).
+fuzz-ci-text: $(FUZZ_TARGET)
 	@rm -rf $(FUZZ_CORPUS) out/fuzz-artifacts
 	@mkdir -p $(FUZZ_CORPUS) out/fuzz-artifacts
 	@for f in $$(find tests -name '*.lume'); do \
@@ -778,18 +788,27 @@ fuzz-ci: $(FUZZ_TARGET) $(if $(filter 1,$(HAVE_LLVM)),$(FUZZ_LLVM_TARGET))
 	    -hang_threshold=10 \
 	    $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
 	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
-	@if [ "$(HAVE_LLVM)" = "1" ]; then \
-	    echo "fuzz-ci: phase 3 = seed replay through the libLLVM backend"; \
-	    ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS) -runs=1 \
-	        -timeout=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1 || exit 1; \
-	    echo "fuzz-ci: phase 4 = libLLVM backend, $(FUZZ_CI_LLVM_RUNS) runs, seed $(FUZZ_CI_SEED)"; \
-	    ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS) \
-	        -runs=$(FUZZ_CI_LLVM_RUNS) -seed=$(FUZZ_CI_SEED) -timeout=10 \
-	        -hang_threshold=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
-	        -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1 || exit 1; \
-	  else \
+
+# Phase 3+4: the libLLVM backend, same seed, its own corpus. Split out so CI
+# can run it as a parallel job: 8000 units is ~10 min here and the text leg's
+# 20k is ~4, and sharing one job made the pair's wall clock unpredictable.
+fuzz-ci-llvm: $(if $(filter 1,$(HAVE_LLVM)),$(FUZZ_LLVM_TARGET))
+	@if [ "$(HAVE_LLVM)" != "1" ]; then \
 	    echo "fuzz-ci: libLLVM backend legs skipped (no libLLVM in this tree)"; \
-	  fi
+	    exit 0; fi
+	@mkdir -p out/fuzz-artifacts
+	@rm -rf $(FUZZ_CORPUS_LLVM)
+	@mkdir -p $(FUZZ_CORPUS_LLVM)
+	@for f in $$(find tests -name '*.lume'); do \
+	    cp "$$f" "$(FUZZ_CORPUS_LLVM)/$$(echo $$f | tr / _)"; done
+	@echo "fuzz-ci: corpus=$$(ls $(FUZZ_CORPUS_LLVM) | wc -l) seeds, phase 3 = seed replay through the libLLVM backend"
+	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS_LLVM) -runs=1 \
+	    -timeout=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1
+	@echo "fuzz-ci: phase 4 = libLLVM backend, $(FUZZ_CI_LLVM_RUNS) runs, seed $(FUZZ_CI_SEED)"
+	@ASAN_OPTIONS=detect_leaks=1 ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS_LLVM) \
+	    -runs=$(FUZZ_CI_LLVM_RUNS) -seed=$(FUZZ_CI_SEED) -timeout=10 \
+	    -hang_threshold=10 $(FUZZ_MEM_FLAGS) -error_exitcode=1 \
+	    -artifact_prefix=out/fuzz-artifacts/ -print_final_stats=1
 
 # --- P1 Windows leg: standalone driver replay (make fuzz-driver) ----------
 # libFuzzer (-fsanitize=fuzzer) rejects the Windows GNU targets, so the

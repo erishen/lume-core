@@ -4,6 +4,20 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **`make fuzz-ci` 拆成两条独立的腿，libLLVM 那条的预算是 8000 而不是 4000。**
+  0.16.8 修的那个 double free 出现在第 3538/4000 个单元——预算刚好被一个 bug 走到底，
+  这种门禁只是抽奖。现在 `fuzz-ci-text`（文本后端，阶段 1 种子回放 + 阶段 2 两万次）
+  和 `fuzz-ci-llvm`（libLLVM 后端，阶段 3 回放 + 阶段 4 八千次）各自持有语料目录
+  `out/fuzz-corpus` / `out/fuzz-corpus-llvm`，`fuzz-ci` 仍是两者的组合、本地一条命令
+  跑全。CI 里对应两个并行 job（`fuzz` 20 分钟、`fuzz-llvm` 40 分钟）：之前两条腿串在
+  一个 job 里，文本腿把语料养到 600 多个单元、单项 67 KB 之后，libLLVM 那条掉到 12
+  单元/秒，整条链的墙钟时间随前一段的运气浮动；分开之后各自从 183 个种子起步，
+  互不拖累。
+
 ## [0.16.8] - 2026-12-14
 
 ### Fixed
