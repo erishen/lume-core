@@ -6,9 +6,19 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
-## [Unreleased]
+### Fixed
 
-## [Unreleased]
+- **libLLVM 后端在指标函数的拒绝分支里对 `LLVMValueRef` 调 `free()`（fuzz 阶段 4 抓到的
+  double free）。** `bs_call` 要求五个数值，`bs_call(100.0, 100.0, 0.05, 0.2, 1 > 0)`
+  的第五个是 `TY_BOOL`，于是 `lvcg_bi_metrics` 的五数门拒绝它——而拒绝分支里照着文本
+  后端的写法 `free(a0.v) ... free(a4.v)`，可这里的 `Val.v` 是模块自己的
+  `LLVMValueRef`，两个参数摘下同一个常量时就是一次 double free（ASan 栈顶
+  `cg_stmt` ← `cg_block` ← `cg_def`）。这类 `free(<val>.v)` 在 `llvm_*` 里共六处
+  （五数门、`z_test`、`tstat`、`chisq_stat`、`matmul` 两处），全部删除：这些指针由
+  `LLVMContextDispose` 释放，本层一个都不该碰。夹具
+  `tests/codegen-refusal-bad/bs-bool-t.lume`；`check-errv-frees` 新增反向规则——
+  `llvm_*` 里出现 `free(<val>.v)` 直接判红（带自测）。这也正是 seed 改成 HEAD 派生
+  后第一次 push 就抓到的东西：同一个 commit 换 seed，语料终于走到新的组合。
 
 ### Changed
 

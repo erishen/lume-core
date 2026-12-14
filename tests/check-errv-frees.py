@@ -14,6 +14,12 @@ type gate that fires on an *already evaluated* value has to free it. The
 fine anyway, which is why this gate only reports the `!x.v || ...` shape --
 the one where a real value can exist at the rejection point.
 
+The mirror image is also a bug: in the libLLVM emitter `Val.v` is an
+LLVMValueRef, so `free(a.v)` there is an *invalid* free -- ASan reports it as a
+double free as soon as two arguments intern to one constant (`bs_call(...,
+1 > 0)` in a fuzz run, 2026-12-14). Those files are skipped by the leak rule
+above and checked by the opposite one: no `free(<val>.v)` at all.
+
 Three fuzz rounds found this class by hand (cg_binary's six refusal points,
 cg_map_lit's map name, then ~20 builtin gates across cgcall_d_*, 2026-12-13).
 Rewriting it as a gate is the point: the next builtin gate should fail
@@ -45,6 +51,8 @@ SOURCES = ('src/*.inc', 'src/*.c')
 # freed by LLVMContextDispose), not malloc memory: `free(v.v)` there would be
 # a bug, and the leak shape cannot occur.
 SKIP_PREFIX = 'llvm_'
+# The inverse rule, applied to exactly those skipped files.
+BAD_LLVM_FREE = re.compile(r'\bfree\s*\(\s*(\w+)\.v\s*\)')
 
 
 def scan_file(path):
@@ -80,6 +88,25 @@ def scan(root):
                 continue
             for line, var, snippet in scan_file(path):
                 findings.append((os.path.relpath(path, root), line, var, snippet))
+    return findings
+
+
+def scan_llvm(root):
+    """Yield (path, line, var, snippet) for free(<val>.v) in the LLVM emitter."""
+    import glob
+    findings = []
+    for pattern in SOURCES:
+        for path in sorted(glob.glob(os.path.join(root, pattern))):
+            if not os.path.basename(path).startswith(SKIP_PREFIX):
+                continue
+            try:
+                lines = open(path, encoding='utf-8', errors='replace').read().split('\n')
+            except OSError:
+                continue
+            for i, line in enumerate(lines):
+                for m in BAD_LLVM_FREE.finditer(line):
+                    findings.append((os.path.relpath(path, root), i + 1,
+                                     m.group(1), line.strip()))
     return findings
 
 
@@ -132,13 +159,20 @@ def self_test():
             fh.write(SELF_TEST_VIOLATION)
         with open(os.path.join(d, 'src', 'good.inc'), 'w', encoding='utf-8') as fh:
             fh.write(SELF_TEST_CLEAN)
+        with open(os.path.join(d, 'src', 'llvm_bad.inc'), 'w', encoding='utf-8') as fh:
+            fh.write('static Val f(CG *g) { Val a = cg_expr(g, n);\n'
+                     '    free(a.v); return a; }\n')
         bad = scan(d)
         names = [f[0] for f in bad]
         if names != [os.path.join('src', 'bad.inc')]:
             print(f'FAIL self-test: expected the violating snippet only, got {names}')
             return 1
-        print('ok   self-test: refuses the unfreed gate, accepts free/drop_vals/'
-              'evaluation-failure shapes')
+        llvm = scan_llvm(d)
+        if [f[0] for f in llvm] != [os.path.join('src', 'llvm_bad.inc')]:
+            print(f'FAIL self-test: expected the llvm free(Val.v) only, got {llvm}')
+            return 1
+        print('ok   self-test: refuses the unfreed gate and free(Val.v) in llvm_*, '
+              'accepts free/drop_vals/evaluation-failure shapes')
     return 0
 
 
@@ -153,9 +187,17 @@ def main():
         return self_test()
 
     findings = scan(args.root)
+    bad_llvm = scan_llvm(args.root)
+    if bad_llvm:
+        print(f'==> {len(bad_llvm)} invalid free(s) in the libLLVM emitter '
+              f'(Val.v is an LLVMValueRef there):')
+        for path, line, var, snippet in bad_llvm:
+            print(f'    {path}:{line}: free({var}.v) -- drop it, the module owns it')
+            print(f'        {snippet}')
+        findings = findings + bad_llvm
     if not findings:
         print('ok     errv-frees: every type gate frees the value it already '
-              'evaluated')
+              'evaluated, and no LLVM-emitter value is freed by hand')
         return 0
     print(f'==> {len(findings)} type gate(s) refuse an already-evaluated value '
           f'without freeing it:')
