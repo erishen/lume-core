@@ -24,6 +24,8 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`unlink(path)` / `rename(old, new)` 文件内建（与宿主 lume 同步）。** 此前 DSL 无法删除/重命名文件：`write_file` 虽用 rename 原子写但不暴露给脚本层，`lume-lan` / `lume-crm` 只能把待删清单交宿主 worker 代劳。`unlink` 删单个普通文件（不存在/目录 → `false`，有意不提供 rmdir）；`rename` 移动普通文件，**目标已存在即拒绝覆盖**（`false`）；两端都过写侧护栏 `--no-fs` / `LUME_FS_RO=1` / `LUME_FS_ROOT`（不能把文件移出根目录）。注册链齐全：`src/builtins_fs.c` 实现 + `builtins_internal.h`/`builtins_g_wrap.inc`/`builtins.h` 包装 + `interp_g_seed.inc` + `typecheck_d_scope.inc`；`test-fs-root.lume` +32 断言（正常 + 只读两轮，覆盖删除/移动/拒绝覆盖/逃逸/RO），`make fsroot-test` 与 `make check` 全绿。`docs/LUME.md` 与 `--no-fs` 帮助文本同步。
+
 - **`make fuzz-campaign`：把「跑一轮更长的探索」变成一条可复现的命令。**
   README 里一直写着「本地战役抓到过 X」，但入口只有 `make fuzz`（30 秒）和
   `make fuzz-llvm`（60 秒）——真抓到东西的那几轮是手敲 `./out/fuzz_lume_... 
