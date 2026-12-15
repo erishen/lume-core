@@ -89,6 +89,8 @@ Value b_read_file(VM *vm, int argc, Value *args);
 Value b_read_stdin(VM *vm, int argc, Value *args);
 Value b_write_file(VM *vm, int argc, Value *args);
 Value b_mkdir(VM *vm, int argc, Value *args);
+Value b_unlink(VM *vm, int argc, Value *args);
+Value b_rename(VM *vm, int argc, Value *args);
 Value b_lock_file(VM *vm, int argc, Value *args);
 Value b_unlock_file(VM *vm, int argc, Value *args);
 Value b_strftime(VM *vm, int argc, Value *args);

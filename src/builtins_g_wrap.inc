@@ -44,6 +44,8 @@ Value b_read_file(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, a
 Value b_read_stdin(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_read_stdin); }
 Value b_write_file(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_write_file); }
 Value b_mkdir(VM *vm, int argc, Value *args)      { return vm_native(vm, argc, args, native_mkdir); }
+Value b_unlink(VM *vm, int argc, Value *args)     { return vm_native(vm, argc, args, native_unlink); }
+Value b_rename(VM *vm, int argc, Value *args)     { return vm_native(vm, argc, args, native_rename); }
 Value b_lock_file(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, args, native_lock_file); }
 Value b_unlock_file(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_unlock_file); }
 Value b_strftime(VM *vm, int argc, Value *args)   { return vm_native(vm, argc, args, native_strftime); }

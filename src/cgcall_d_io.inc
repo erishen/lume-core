@@ -20,39 +20,54 @@ static Val cg_bi_io(CG *g, Node *n)
     if (strcmp(bname, "read_file") == 0) {
         if (argc != 1)
             ERRV(g, "line %zu: read_file() takes exactly one argument", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v) return (Val){ NULL, NULL, 0 };
+        /* The runtime signature is const char*, so a non-string argument must
+         * become lume_error_set() -- emitting it as-is handed an i64 to an i8*
+         * parameter, and the first hint a user got was a clang type error.
+         * The interpreter raises "read_file() needs a path" at run time, and
+         * this keeps that shape (try() can still catch it). */
+        char *p = cg_crypt_arg(g, n->as.call.args[0], "read_file() needs a path");
         Val r = val_take(type_prim(TY_STRING),
                          emit_instrf(g, type_prim(TY_STRING),
-                                     "call i8* @lume_bi_read_file(i8* %s)",
-                                     a.v));
-        free(a.v);
+                                     "call i8* @lume_bi_read_file(i8* %s)", p));
+        free(p);
         return r;
     }
     if (strcmp(bname, "write_file") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: write_file() takes exactly two arguments", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
-        Val b = cg_expr(g, n->as.call.args[1]);
-        if (!a.v || !b.v) { free(a.v); free(b.v); return (Val){ NULL, NULL, 0 }; }
+        char *p = cg_crypt_arg(g, n->as.call.args[0], "write_file() needs a path");
+        char *c = cg_crypt_arg(g, n->as.call.args[1],
+                               "write_file() needs the content as a string");
         Val r = val_take(type_prim(TY_INT),
                          emit_instrf(g, type_prim(TY_INT),
                                      "call i64 @lume_bi_write_file(i8* %s, i8* %s)",
-                                     a.v, b.v));
-        free(a.v); free(b.v);
+                                     p, c));
+        free(p); free(c);
         return r;
     }
     if (strcmp(bname, "lock_file") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: lock_file() takes a path and a wait (ms)", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
+        char *p = cg_crypt_arg(g, n->as.call.args[0], "lock_file() needs a path");
+        /* The wait is an i64 in the signature but a number in the interpreter
+         * (IS_NUM, floats included), so truncate a float instead of passing a
+         * double into an i64 slot. */
         Val m = cg_expr(g, n->as.call.args[1]);
-        if (!a.v || !m.v) { free(a.v); free(m.v); return (Val){ NULL, NULL, 0 }; }
+        char *wit = NULL;
+        const char *ms = NULL;
+        if (m.v && m.ty && m.ty->kind == TY_INT) ms = m.v;
+        else if (m.v && m.ty && m.ty->kind == TY_FLOAT) {
+            wit = emit_instrf(g, type_prim(TY_INT), "fptosi double %s to i64", m.v);
+            ms = wit;
+        } else {
+            free(p); free(m.v);
+            ERRV(g, "line %zu: lock_file() needs a number of milliseconds", n->line);
+        }
         Val r = val_take(type_prim(TY_INT),
                          emit_instrf(g, type_prim(TY_INT),
                                      "call i64 @lume_bi_lock_file(i8* %s, i64 %s)",
-                                     a.v, m.v));
-        free(a.v); free(m.v);
+                                     p, ms));
+        free(p); free(m.v); free(wit);
         return r;
     }
     if (strcmp(bname, "unlock_file") == 0) {

@@ -285,7 +285,12 @@ static Val lvcg_bi_collections(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: keys() takes exactly one argument", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind == TY_LIST)
+        /* Same gate as the text backend's: a map is an anonymous struct, and
+         * `kind == TY_LIST` refused the wrong half -- keys(1) slipped through
+         * and called lume_map_keys(i64), which LLVMVerifyModule rejected. */
+        if (!a.v || !a.ty ||
+            !((a.ty->kind == TY_STRUCT && !a.ty->name) ||
+              a.ty->kind == TY_ANY))
             ERRV(g, "line %zu: keys() needs a map", n->line);
         LLVMTypeRef p[1] = { g->i8ptr };
         LLVMValueRef v[1] = { a.v };

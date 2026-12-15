@@ -6,6 +6,22 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **文件类内建函数遇到类型不对的参数不再发出非法 IR，`keys()` 的门也不再只拒绝列表。**
+  审计 io/collections 两族拒绝路径时发现两类问题。其一, `read_file` / `write_file` /
+  `lock_file` 在文本后端和 libLLVM 后端都**没有参数类型门**: `read_file(1)` 直接把
+  一个 i64 塞进 `i8*` 参数, 用户看到的是 clang 的 `Call parameter type does not match`
+  或者 libLLVM 的 verify 抱怨, 而不是解释器那句 `read_file() needs a path`。现在三处
+  字符串参数都走 `cg_crypt_arg`（http_get 早就是这样）: 类型不对时发
+  `lume_error_set("...")`, 编译产物在运行时抛出、`try(() => ...)` 抓得住, IR 始终是
+  良构的。`lock_file` 的等待毫秒数顺带按解释器的口径接受浮点（`fptosi` 截断），
+  不再把 double 塞进 i64 槽。其二, `keys()` 的门条件写成了 `kind == TY_LIST`——恰好
+  只拒绝了列表: `keys([1])` 被拒而 `keys(1)` 放行, 于是发出 `lume_map_keys(i64)`。
+  现在按「map = 匿名 struct（`map` 与 map 字面量都是它）+ `any` 留给运行时」判定,
+  两个后端同口径, 报 `keys() needs a map`。夹具
+  `tests/codegen-refusal-bad/keys-on-int.lume`。
+
 ### Added
 
 - **`make fuzz-campaign`：把「跑一轮更长的探索」变成一条可复现的命令。**

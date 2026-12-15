@@ -183,6 +183,8 @@ void bridge_seed_builtins(VM *vm) {
         {"read_stdin", b_read_stdin},
         {"write_file", b_write_file},
         {"mkdir", b_mkdir},
+        {"unlink", b_unlink}, /* 删除单个普通文件 (2026-12-15) */
+        {"rename", b_rename}, /* 重命名/移动，目标存在即拒绝 (2026-12-15) */
         {"lock_file", b_lock_file},
         {"unlock_file", b_unlock_file},
         {"strftime", b_strftime},

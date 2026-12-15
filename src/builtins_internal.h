@@ -31,6 +31,8 @@ void native_read_file(VM *vm, int argc, Value *args, Value *out);
 void native_read_stdin(VM *vm, int argc, Value *args, Value *out);
 void native_write_file(VM *vm, int argc, Value *args, Value *out);
 void native_mkdir(VM *vm, int argc, Value *args, Value *out);
+void native_unlink(VM *vm, int argc, Value *args, Value *out);
+void native_rename(VM *vm, int argc, Value *args, Value *out);
 void native_lock_file(VM *vm, int argc, Value *args, Value *out);
 void native_unlock_file(VM *vm, int argc, Value *args, Value *out);
 void native_strftime(VM *vm, int argc, Value *args, Value *out);
