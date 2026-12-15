@@ -2304,3 +2304,5 @@ special-fn-parity:
 # 手写的版本号, 每次 push/PR 都对齐一次, 免得发版时才发现问题。
 check-version:
 	@python3 scripts/check-release-version.py
+	@python3 scripts/release-notes.py "v$(LUME_CORE_VERSION)" | grep -q . || \
+	  { echo "release-notes.py printed nothing for v$(LUME_CORE_VERSION) - has the CHANGELOG heading drifted?"; exit 1; }
