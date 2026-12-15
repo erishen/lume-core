@@ -8,6 +8,20 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **文件操作家族在两条原生后端上补全并对齐了解释器：`mkdir`/`unlink`/`rename`
+  以前是 `call to unknown function`，而 `write_file`/`lock_file`/`unlock_file`
+  把运行时的 i64 直接当返回值，`print` 打 `1` 而不是 `true`，`if (write_file(...))`
+  更是把 i64 喂给 `br i1` —— clang 当场拒绝编译。** 解释器里这几个函数一直返回
+  `val_bool`，原生侧少了收窄这一步。现在六个文件内建（`mkdir`/`write_file`/
+  `unlink`/`rename`/`lock_file`/`unlock_file`）在两个发射器里都是
+  `TY_BOOL` + i1（`icmp ne i64 %raw, 0`），`mkdir`/`unlink`/`rename` 补上
+  `lume_bi_mkdir`/`lume_bi_unlink`/`lume_bi_rename` 三个运行时桥
+  （`unlink` 只删普通文件、`rename` 拒绝覆盖已存在目标，与解释器同口径）。
+  `lume_bi_unlock_file` 原本返回 `void` 却被声明成 i64，编译产物读到的返回值
+  是寄存器里的垃圾（实测打 `false`）—— 改成返回 1，与 `native_unlock_file`
+  的「解锁永远成功」一致。门禁：`tests/fs-fileops.lume` +
+  `tests/fs_fileops_backends.sh`（`make fs-fileops-parity`，挂在 `make test` 下，
+  三后端逐字节比对）。
 - **文件类内建函数遇到类型不对的参数不再发出非法 IR，`keys()` 的门也不再只拒绝列表。**
   审计 io/collections 两族拒绝路径时发现两类问题。其一, `read_file` / `write_file` /
   `lock_file` 在文本后端和 libLLVM 后端都**没有参数类型门**: `read_file(1)` 直接把

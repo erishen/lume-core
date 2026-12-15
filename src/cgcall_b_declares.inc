@@ -300,6 +300,9 @@ void emit_builtin_declares(CG *g)
      * outside the numeric builtin table. */
     EMIT(g, "declare i8* @lume_bi_read_file(i8*)\n");
     EMIT(g, "declare i64 @lume_bi_write_file(i8*, i8*)\n");
+    EMIT(g, "declare i64 @lume_bi_mkdir(i8*)\n");
+    EMIT(g, "declare i64 @lume_bi_unlink(i8*)\n");
+    EMIT(g, "declare i64 @lume_bi_rename(i8*, i8*)\n");
     EMIT(g, "declare i64 @lume_bi_lock_file(i8*, i64)\n");
     EMIT(g, "declare i64 @lume_bi_unlock_file()\n");
     EMIT(g, "%%struct.SrvReq = type { i8*, i8*, i8*, i8*, i64, i8* }\n");

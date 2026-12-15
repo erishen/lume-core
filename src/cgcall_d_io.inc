@@ -38,11 +38,53 @@ static Val cg_bi_io(CG *g, Node *n)
         char *p = cg_crypt_arg(g, n->as.call.args[0], "write_file() needs a path");
         char *c = cg_crypt_arg(g, n->as.call.args[1],
                                "write_file() needs the content as a string");
-        Val r = val_take(type_prim(TY_INT),
-                         emit_instrf(g, type_prim(TY_INT),
-                                     "call i64 @lume_bi_write_file(i8* %s, i8* %s)",
-                                     p, c));
-        free(p); free(c);
+        /* bool in the interpreter (val_bool), i64 across the runtime ABI: the
+         * emitted Val must be a TY_BOOL carrying an i1, or print() renders
+         * "1" instead of "true" and `if (write_file(...))` feeds an i64 to a
+         * br i1 -- which clang rejects outright. */
+        char *raw = emit_instrf(g, type_prim(TY_INT),
+                                "call i64 @lume_bi_write_file(i8* %s, i8* %s)", p, c);
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", raw);
+        Val r = val_take(type_prim(TY_BOOL), b);
+        free(p); free(c); free(raw);
+        return r;
+    }
+    if (strcmp(bname, "mkdir") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: mkdir() takes exactly one argument", n->line);
+        char *p = cg_crypt_arg(g, n->as.call.args[0], "mkdir() needs a path");
+        char *raw = emit_instrf(g, type_prim(TY_INT),
+                                "call i64 @lume_bi_mkdir(i8* %s)", p);
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", raw);
+        Val r = val_take(type_prim(TY_BOOL), b);
+        free(p); free(raw);
+        return r;
+    }
+    if (strcmp(bname, "unlink") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: unlink() takes exactly one argument", n->line);
+        char *p = cg_crypt_arg(g, n->as.call.args[0], "unlink() needs a path");
+        /* The C bridge answers i64 (0/1) because that is what is cheap to
+         * return across the ABI; the language's unlink() is a bool (the
+         * interpreter returns val_bool), so narrow it here rather than leak an
+         * i64 into `if (unlink(p))`. */
+        char *raw = emit_instrf(g, type_prim(TY_INT),
+                                "call i64 @lume_bi_unlink(i8* %s)", p);
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", raw);
+        Val r = val_take(type_prim(TY_BOOL), b);
+        free(p); free(raw);
+        return r;
+    }
+    if (strcmp(bname, "rename") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: rename() takes an old and a new path", n->line);
+        char *o = cg_crypt_arg(g, n->as.call.args[0], "rename() needs an old path");
+        char *d = cg_crypt_arg(g, n->as.call.args[1], "rename() needs a new path");
+        char *raw = emit_instrf(g, type_prim(TY_INT),
+                                "call i64 @lume_bi_rename(i8* %s, i8* %s)", o, d);
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", raw);
+        Val r = val_take(type_prim(TY_BOOL), b);
+        free(o); free(d); free(raw);
         return r;
     }
     if (strcmp(bname, "lock_file") == 0) {
@@ -63,19 +105,22 @@ static Val cg_bi_io(CG *g, Node *n)
             free(p); free(m.v);
             ERRV(g, "line %zu: lock_file() needs a number of milliseconds", n->line);
         }
-        Val r = val_take(type_prim(TY_INT),
-                         emit_instrf(g, type_prim(TY_INT),
-                                     "call i64 @lume_bi_lock_file(i8* %s, i64 %s)",
-                                     p, ms));
-        free(p); free(m.v); free(wit);
+        char *raw = emit_instrf(g, type_prim(TY_INT),
+                                "call i64 @lume_bi_lock_file(i8* %s, i64 %s)", p, ms);
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", raw);
+        Val r = val_take(type_prim(TY_BOOL), b);
+        free(p); free(m.v); free(wit); free(raw);
         return r;
     }
     if (strcmp(bname, "unlock_file") == 0) {
         if (argc != 0)
             ERRV(g, "line %zu: unlock_file() takes no arguments", n->line);
-        return val_take(type_prim(TY_INT),
-                        emit_instrf(g, type_prim(TY_INT),
-                                    "call i64 @lume_bi_unlock_file()"));
+        char *raw = emit_instrf(g, type_prim(TY_INT),
+                                "call i64 @lume_bi_unlock_file()");
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", raw);
+        Val r = val_take(type_prim(TY_BOOL), b);
+        free(raw);
+        return r;
     }
 
 #if LUME_HAS_SQLITE

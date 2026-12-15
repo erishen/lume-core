@@ -58,6 +58,40 @@ long long lume_bi_write_file(const char *path, const char *data)
  * with the process (no stale lock files). */
 static int g_lock_fd = -1;
 
+/* mkdir(path): true when the directory exists afterwards (created now, or
+ * already there), false on any other failure. Mirror of native_mkdir. */
+long long lume_bi_mkdir(const char *path)
+{
+    if (!path) return 0;
+    if (mkdir(path, 0777) == 0) return 1;
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* unlink(path): true when a regular file was removed, false when it is
+ * missing or a directory (rmdir stays off the surface on purpose).
+ * Mirror of native_unlink, minus the VM-level fs guard that only the
+ * interpreter has. */
+long long lume_bi_unlink(const char *path)
+{
+    if (!path) return 0;
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    return remove(path) == 0;
+}
+
+/* rename(from, to): true when a regular file moved. An existing destination
+ * is refused instead of clobbered (dataset rename must not eat a file that is
+ * already there). Mirror of native_rename. */
+long long lume_bi_rename(const char *from, const char *to)
+{
+    if (!from || !to) return 0;
+    struct stat st;
+    if (stat(from, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (stat(to, &st) == 0) return 0;
+    return rename(from, to) == 0;
+}
+
 long long lume_bi_lock_file(const char *path, long long wait_ms)
 {
     if (!path) return 0;
@@ -88,13 +122,18 @@ long long lume_bi_lock_file(const char *path, long long wait_ms)
     return 1;
 }
 
-void lume_bi_unlock_file(void)
+/* Always true, like native_unlock_file: releasing a lock nobody holds is a
+ * no-op, not a failure. i64 because that is the return slot the emitters
+ * declare -- this used to return void, so a compiled unlock_file() read
+ * whatever happened to be in the register and printed "false". */
+long long lume_bi_unlock_file(void)
 {
     if (g_lock_fd >= 0) {
         lume_flock(g_lock_fd, LOCK_UN);
         close(g_lock_fd);
         g_lock_fd = -1;
     }
+    return 1;
 }
 
 /* Look a key up in a raw query string ("a=1&b=x"). Single-threaded: the

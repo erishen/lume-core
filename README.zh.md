@@ -86,6 +86,7 @@ make clean
 | 主张 | 怎么查 | 边界 |
 |---|---|---|
 | `make test` | 一条命令跑全量:解释器单测 + crypt + 两条原生发射器 + 跨后端一致性 | 跨后端那条腿是**固定一致性测试集**,不是等价性证明 |
+| 文件操作等价 | `make fs-fileops-parity`:`tests/fs-fileops.lume` 经解释器 + 两条发射器跑一遍再互相 diff;钉住 mkdir/write_file/unlink/rename/lock_file/unlock_file 的 bool-vs-i64 返回槽 | 需要可写的 `out/`;脚本在每一腿之前清 `out/fs-fileops-tmp` |
 | 跨后端一致性 | `make test` 里跑 `tests/native_backends.sh`:`tests/native-consistency.lume` 经解释器 + 两条发射器,各自 diff 到 `native-consistency.expected` **以及**互相 diff | 固定测试集;新增特性必须补进。缺工具链的后端**跳过**而非失败 |
 | 两条 IR 发射器不分叉 | `make backend-parity` → `scripts/check-backend-parity.sh` | 静态闸:diff 两条发射器处理的 AST node case 标签,新 node 类型必须在同一次改动里**两边都实现**——它抓漂移,不是行为证明 |
 | parser 健壮性 | `make fuzz`(本地 30 s,不固定 seed)/ `make fuzz-ci`(种子回放, 文本后端 2 万次、libLLVM 后端 8 千次变异, seed 由 HEAD 派生:同一 commit 同一段流;崩溃件进 `out/fuzz-artifacts/`) | 巡逻级:ASan/UBSan 下对 `tests/` 语料跑 libFuzzer。能挖潜在 bug,不断言等价 |

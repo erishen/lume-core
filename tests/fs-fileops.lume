@@ -1,0 +1,52 @@
+// fs-fileops.lume — 文件操作家族的三后端等价夹具。
+//
+// 与 native-consistency.lume 同一纪律(解释器 / 文本 IR / libLLVM 输出逐字节
+// 一致), 但这里必须碰磁盘, 所以路径固定成 out/fs-fileops-tmp —— tests/
+// fs_fileops_backends.sh 在每一腿之前清掉它, 三腿看到的是同一个初始状态。
+//
+// 覆盖的是「返回值口径」而不只是副作用: mkdir/write_file/unlink/rename/
+// lock_file/unlock_file 在解释器里都是 bool, 原生后端曾把运行时那个 i64 直接
+// 当成 int 返回, 于是 print() 打 "1" 而解释器打 "true", 而且
+// `if (write_file(...))` 会把 i64 塞进 br i1 —— clang 直接报错。这个夹具就是
+// 把那条口径钉住。
+let d = "out/fs-fileops-tmp";
+let a = d + "/a.txt";
+let b = d + "/b.txt";
+let c = d + "/c.txt";
+let lock = d + "/a.lock";
+
+// 1. mkdir: 新建 true, 已存在仍 true
+print(mkdir(d));
+print(mkdir(d));
+
+// 2. write_file / read_file
+print(write_file(a, "one\n"));
+print(read_file(a) == "one\n");
+
+// 3. unlink: 删掉 true, 再删 false, 删目录 false
+print(unlink(a));
+print(unlink(a));
+print(read_file(a));
+
+// 4. rename: 目标已存在时拒绝且不覆盖
+print(write_file(a, "two\n"));
+print(write_file(b, "keep\n"));
+print(rename(a, b));
+print(read_file(b) == "keep\n");
+
+// 5. rename 成功, 源消失, 源不存在时 false
+print(rename(a, c));
+print(read_file(c) == "two\n");
+print(rename(a, c));
+print(unlink(d));
+
+// 6. 锁: 毫秒数给整数和浮点都能吃(解释器 IS_NUM)
+print(lock_file(lock, 0));
+print(unlock_file());
+print(lock_file(lock, 10.0));
+print(unlock_file());
+print(unlink(lock));
+
+// 7. 布尔值能进 if(而不是把 i64 当条件)
+if (write_file(a, "x")) { print("wrote"); } else { print("failed"); }
+if (unlink(a)) { print("removed"); } else { print("kept"); }

@@ -98,7 +98,7 @@ main.c: parse_program ──> type_check_program ──┬──> interp 解释�
 | `--compile-text` | 强制文本 IR 后端：手写 IR 文本 + `clang -O2`（显式指定可绕过 libLLVM 存在与否的默认值） |
 | `--compile-llvm` | 强制 libLLVM 后端；构建时没链 libLLVM 则**直接报错退出**（不静默改走文本） |
 | `--no-pass` | 跳过 libLLVM 优化管线（`LLVMRunPasses("default<O2>")`），按生成的 IR 原样 lowering；无 libLLVM 的构建里是 no-op（等价 `LUME_NO_PASS=1`） |
-| `--no-fs` | 运行时文件系统总闸：`read_file`/`write_file`/`files`/`mkdir`/`lock_file` 立刻 `vm_set_error`；等价 `LUME_NO_FS`（除 `0`/`off`/`false`/空值外任意取值都开）。默认关闭 |
+| `--no-fs` | 运行时文件系统总闸：`read_file`/`write_file`/`files`/`mkdir`/`unlink`/`rename`/`lock_file` 立刻 `vm_set_error`；等价 `LUME_NO_FS`（除 `0`/`off`/`false`/空值外任意取值都开）。默认关闭 |
 | `-o <path>` | 原生产物输出路径（默认落 `out/<stem>`） |
 | `--help` / `-h` | 打印用法后退出 |
 
@@ -190,7 +190,7 @@ else
 | 文件 | 内建族 |
 |---|---|
 | `builtins.c` | 种子与核心：`print/str/int/float/bool/string/len/keys/get/json/stringify/now/env/put/strftime` |
-| `builtins_fs.c` | 发现/IO：`files/read_file/write_file/mkdir/lock_file/unlock_file` |
+| `builtins_fs.c` | 发现/IO：`files/read_file/write_file/mkdir/unlink/rename/lock_file/unlock_file` |
 | `builtins_catalog.c` | 发现类：`tools()/skills()/catalog()/mcps()`，加 fork-local 注册表 |
 | `builtins_str.c` / `builtins_math.c` / `builtins_crypt.c` | 字符串 / 数学 / 加密内建 |
 | `builtins_hof.c` | 高阶函数 |
@@ -270,7 +270,7 @@ macOS 只需要 clang，Linux 再加 `-lm` / `-lcrypt`。
 
 | 变量 | 用途 |
 |---|---|
-| `LUME_NO_FS` | `read_file`/`write_file`/`files`/`mkdir`/`lock_file` 的运行时总闸（也可 `--no-fs`） |
+| `LUME_NO_FS` | `read_file`/`write_file`/`files`/`mkdir`/`unlink`/`rename`/`lock_file` 的运行时总闸（也可 `--no-fs`） |
 | `LUME_NO_PASS` | 跳过 libLLVM 优化管线（`--no-pass` 的等价形式） |
 | `SQLITE_DB` / `HARNESS_*` / `IQUEST_*` / `PORT` | **本树不认**：那些是宿主树/agent-httpd 侧的约定 |
 
@@ -297,7 +297,7 @@ demo/invest/hub/sqlite-write/query-demo/react-ssr/abac/modules-server 示例**�
 | 层 | 措施 |
 |---|---|
 | 文件系统 | `write_file` **原子写**（先写 `.tmp.<pid>` 再 `rename`，崩溃不留半截文件）+ `fchmod 0600`；`native_mkdir` 0700；`lock_file`/`unlock_file` 是 flock 排他锁（进程死自动释放） |
-| `--no-fs` | 关掉时 `read_file`/`write_file`/`files`/`mkdir`/`lock_file` **运行时立刻失败**（`env()` 屏蔽掉的那些凭据正好就在这几个门后） |
+| `--no-fs` | 关掉时 `read_file`/`write_file`/`files`/`mkdir`/`unlink`/`rename`/`lock_file` **运行时立刻失败**（`env()` 屏蔽掉的那些凭据正好就在这几个门后） |
 | 原生编译 | 两条后端都只做本进程内的代码生成；`--compile` 产物是普通可执行文件，不包装沙箱 |
 | 无监听 | 本树不监听端口，不存在跨源/DNS-rebinding/绑定地址的攻击面（那是宿主树的事） |
 

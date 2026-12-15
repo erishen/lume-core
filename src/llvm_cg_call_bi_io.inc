@@ -43,7 +43,57 @@ static Val lvcg_bi_io(CG *g, Node *n)
                                         LLVMFunctionType(g->i64, pp, 2, 0),
                                         rt_decl(g, "lume_bi_write_file", g->i64, pp, 2),
                                         (LLVMValueRef[]){ pv0, pv1 }, 2, "wf");
-        return val_make(type_prim(TY_INT), r);
+        /* bool in the interpreter, i64 across the ABI: narrow so print() says
+         * "true" and `if (write_file(...))` gets an i1. */
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, r,
+                                      LLVMConstInt(g->i64, 0, 0), "wfb"));
+    }
+    if (strcmp(bname, "mkdir") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: mkdir() takes exactly one argument", n->line);
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "mkdir() needs a path");
+        LLVMTypeRef pp[1] = { g->i8ptr };
+        LLVMValueRef raw = LLVMBuildCall2(g->ab,
+                                          LLVMFunctionType(g->i64, pp, 1, 0),
+                                          rt_decl(g, "lume_bi_mkdir", g->i64, pp, 1),
+                                          (LLVMValueRef[]){ pv0 }, 1, "mk");
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, raw,
+                                      LLVMConstInt(g->i64, 0, 0), "mkb"));
+    }
+    if (strcmp(bname, "unlink") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: unlink() takes exactly one argument", n->line);
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "unlink() needs a path");
+        LLVMTypeRef pp[1] = { g->i8ptr };
+        LLVMValueRef raw = LLVMBuildCall2(g->ab,
+                                          LLVMFunctionType(g->i64, pp, 1, 0),
+                                          rt_decl(g, "lume_bi_unlink", g->i64, pp, 1),
+                                          (LLVMValueRef[]){ pv0 }, 1, "ul");
+        /* bool in the language (the interpreter returns val_bool), i64 across
+         * the ABI: narrow so `if (unlink(p))` gets an i1. */
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, raw,
+                                      LLVMConstInt(g->i64, 0, 0), "ulb"));
+    }
+    if (strcmp(bname, "rename") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: rename() takes an old and a new path", n->line);
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "rename() needs an old path");
+        LLVMValueRef pv1 = cg_crypt_arg(g, n->as.call.args[1],
+                                        "rename() needs a new path");
+        LLVMTypeRef pp[2] = { g->i8ptr, g->i8ptr };
+        LLVMValueRef raw = LLVMBuildCall2(g->ab,
+                                          LLVMFunctionType(g->i64, pp, 2, 0),
+                                          rt_decl(g, "lume_bi_rename", g->i64, pp, 2),
+                                          (LLVMValueRef[]){ pv0, pv1 }, 2, "rn");
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, raw,
+                                      LLVMConstInt(g->i64, 0, 0), "rnb"));
     }
     if (strcmp(bname, "lock_file") == 0) {
         if (argc != 2)
@@ -65,7 +115,9 @@ static Val lvcg_bi_io(CG *g, Node *n)
                                         LLVMFunctionType(g->i64, pp, 2, 0),
                                         rt_decl(g, "lume_bi_lock_file", g->i64, pp, 2),
                                         (LLVMValueRef[]){ pv0, msv }, 2, "lf");
-        return val_make(type_prim(TY_INT), r);
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, r,
+                                      LLVMConstInt(g->i64, 0, 0), "lfb"));
     }
     if (strcmp(bname, "unlock_file") == 0) {
         if (argc != 0)
@@ -74,7 +126,9 @@ static Val lvcg_bi_io(CG *g, Node *n)
                                         LLVMFunctionType(g->i64, NULL, 0, 0),
                                         rt_decl(g, "lume_bi_unlock_file", g->i64, NULL, 0),
                                         NULL, 0, "ulf");
-        return val_make(type_prim(TY_INT), r);
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, r,
+                                      LLVMConstInt(g->i64, 0, 0), "ulfb"));
     }
 
 #if LUME_HAS_SQLITE
