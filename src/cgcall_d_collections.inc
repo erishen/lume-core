@@ -530,8 +530,17 @@ static Val cg_bi_collections(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: keys() takes exactly one argument", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || a.ty->kind == TY_LIST)
+        /* A map is an anonymous struct here (`map` parses to one, and a map
+         * literal builds one). The condition used to be `kind == TY_LIST`,
+         * which refused exactly the wrong half: keys([1]) was rejected while
+         * keys(1) passed and emitted `lume_map_keys(i64)`, invalid IR that
+         * only clang caught. An `any` value stays a runtime question. */
+        if (!a.v || !a.ty ||
+            !((a.ty->kind == TY_STRUCT && !a.ty->name) ||
+              a.ty->kind == TY_ANY)) {
+            free(a.v);
             ERRV(g, "line %zu: keys() needs a map", n->line);
+        }
         Val r = rt_call(g, list_type(), "lume_map_keys", "i8* %s", a.v);
         free(a.v);
         if (!r.v) ERRV(g, "line %zu: keys() failed", n->line);

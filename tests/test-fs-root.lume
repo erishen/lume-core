@@ -68,3 +68,34 @@ if (ro) {
 // 9. ro 模式读仍允许（与 1 相同断言，非 ro 模式同样 PASS）
 let r2 = try(() => read_file(inside));
 check("fsroot ro 读仍允许", get(r2, "ok", "") == "secret\n");
+
+// 10. unlink: 删单个普通文件 → true；再读为 null；删不存在 → false
+let src = root + "/unlink-me.txt";
+let wsrc = try(() => write_file(src, "bye\n"));
+if (ro) {
+  check("fsroot ro unlink 拒绝", get(try(() => unlink(inside)), "err", null) != null);
+} else {
+  check("fsroot unlink 准备", get(wsrc, "ok", false) == true);
+  check("fsroot unlink 删除", get(try(() => unlink(src)), "ok", false) == true);
+  check("fsroot unlink 后读取为 null", read_file(src) == null);
+  check("fsroot unlink 不存在 → false", unlink(src) == false);
+  check("fsroot unlink 目录 → false", unlink(root + "/sub") == false);
+}
+
+// 11. rename: 移动文件、目标已存在拒绝（不覆盖）、源消失、越界拒绝
+let rsrc = root + "/rename-src.txt";
+let rdst = root + "/rename-dst.txt";
+let rdst2 = root + "/rename-dst2.txt";
+if (ro) {
+  check("fsroot ro rename 拒绝", get(try(() => rename(inside, root + "/x")), "err", null) != null);
+} else {
+  check("fsroot rename 准备", get(try(() => write_file(rsrc, "moved\n")), "ok", false) == true);
+  check("fsroot rename 准备目标", get(try(() => write_file(rdst, "keep\n")), "ok", false) == true);
+  check("fsroot rename 目标已存在 → false", rename(rsrc, rdst) == false);
+  check("fsroot rename 目标未被覆盖", read_file(rdst) == "keep\n");
+  check("fsroot rename 成功", rename(rsrc, rdst2) == true);
+  check("fsroot rename 源消失", read_file(rsrc) == null);
+  check("fsroot rename 目标可读", read_file(rdst2) == "moved\n");
+  let eren = try(() => rename(root + "/inside.txt", root + "/../escape-renamed.txt"));
+  check("fsroot rename 逃逸拒绝", get(eren, "err", null) != null);
+}

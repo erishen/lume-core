@@ -18,39 +18,53 @@ static Val lvcg_bi_io(CG *g, Node *n)
     if (strcmp(bname, "read_file") == 0) {
         if (argc != 1)
             ERRV(g, "line %zu: read_file() takes exactly one argument", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v) return (Val){ NULL, NULL };
+        /* const char* in the runtime: a non-string argument becomes
+         * lume_error_set() instead of an i64 handed to an i8* parameter (what
+         * used to happen -- the user saw LLVMVerifyModule's complaint, not the
+         * interpreter's "needs a path"). */
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "read_file() needs a path");
         LLVMTypeRef pp[1] = { g->i8ptr };
         LLVMValueRef r = LLVMBuildCall2(g->ab,
                                         LLVMFunctionType(g->i8ptr, pp, 1, 0),
                                         rt_decl(g, "lume_bi_read_file", g->i8ptr, pp, 1),
-                                        (LLVMValueRef[]){ a.v }, 1, "rf");
+                                        (LLVMValueRef[]){ pv0 }, 1, "rf");
         return val_make(type_prim(TY_STRING), r);
     }
     if (strcmp(bname, "write_file") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: write_file() takes exactly two arguments", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
-        Val b = cg_expr(g, n->as.call.args[1]);
-        if (!a.v || !b.v) return (Val){ NULL, NULL };
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "write_file() needs a path");
+        LLVMValueRef pv1 = cg_crypt_arg(g, n->as.call.args[1],
+                                        "write_file() needs the content as a string");
         LLVMTypeRef pp[2] = { g->i8ptr, g->i8ptr };
         LLVMValueRef r = LLVMBuildCall2(g->ab,
                                         LLVMFunctionType(g->i64, pp, 2, 0),
                                         rt_decl(g, "lume_bi_write_file", g->i64, pp, 2),
-                                        (LLVMValueRef[]){ a.v, b.v }, 2, "wf");
+                                        (LLVMValueRef[]){ pv0, pv1 }, 2, "wf");
         return val_make(type_prim(TY_INT), r);
     }
     if (strcmp(bname, "lock_file") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: lock_file() takes a path and a wait (ms)", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "lock_file() needs a path");
+        /* The wait is i64 in the signature and a number in the interpreter
+         * (IS_NUM, floats included): truncate instead of handing a double to
+         * an i64 slot. */
         Val m = cg_expr(g, n->as.call.args[1]);
-        if (!a.v || !m.v) return (Val){ NULL, NULL };
+        LLVMValueRef msv = NULL;
+        if (m.v && m.ty && m.ty->kind == TY_INT) msv = m.v;
+        else if (m.v && m.ty && m.ty->kind == TY_FLOAT)
+            msv = LLVMBuildFPToSI(g->ab, m.v, g->i64, "msi");
+        else
+            ERRV(g, "line %zu: lock_file() needs a number of milliseconds", n->line);
         LLVMTypeRef pp[2] = { g->i8ptr, g->i64 };
         LLVMValueRef r = LLVMBuildCall2(g->ab,
                                         LLVMFunctionType(g->i64, pp, 2, 0),
                                         rt_decl(g, "lume_bi_lock_file", g->i64, pp, 2),
-                                        (LLVMValueRef[]){ a.v, m.v }, 2, "lf");
+                                        (LLVMValueRef[]){ pv0, msv }, 2, "lf");
         return val_make(type_prim(TY_INT), r);
     }
     if (strcmp(bname, "unlock_file") == 0) {

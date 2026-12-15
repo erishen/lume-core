@@ -30,7 +30,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     "json", "stringify", "typeof", "error", "num_str", "now", "el", "render", "html",
     "float", "bool", "string", "type", "Result", /* type words usable as idents */
     "write", "read", /* built-in verb groups (see seed_verb_groups) */
-    "env", "argv", "files", "read_file", "read_stdin", "write_file", "mkdir", "strftime", "put",
+    "env", "argv", "files", "read_file", "read_stdin", "write_file", "mkdir", "unlink", "rename", "strftime", "put",
     "range", "map", "filter", "reduce", /* collection tools */
     /* sql_query / sql_write: host build only. */
     "lock_file", "unlock_file", /* flock advisory lock (invest ledger) */
@@ -216,7 +216,7 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"str",1,-1}, {"int",1,-1}, {"float",1,-1}, {"string",1,-1}, {"bool",1,-1},
     {"get",2,-1}, {"range",1,-1}, {"now",0,-1}, {"argv",0,-1},
     {"files",1,-1}, {"read_file",1,-1}, {"read_stdin",0,-1}, {"write_file",2,-1},
-    {"mkdir",1,-1}, {"lock_file",1,-1}, {"unlock_file",0,-1}, {"env",1,-1},
+    {"mkdir",1,-1}, {"unlink",1,-1}, {"rename",2,-1}, {"lock_file",1,-1}, {"unlock_file",0,-1}, {"env",1,-1},
     {"el",2,-1}, {"html",1,-1}, {"min",1,-1}, {"max",1,-1},
     {"tools",0,-1}, {"skills",0,-1}, {"mcps",0,-1},
     {"discovery_endpoints",0,-1}, {"catalog",0,-1},

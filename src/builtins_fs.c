@@ -441,6 +441,36 @@ void native_mkdir(VM *vm, int argc, Value *args, Value *out) {
     *out = val_bool(stat(tmp, &st) == 0 && S_ISDIR(st.st_mode));
 }
 
+/* Delete one regular file: true when removed, false when missing or a
+ * directory (rmdir is deliberately not exposed). The write-side guard makes
+ * --no-fs / LUME_FS_ROOT / LUME_FS_RO apply here just like write_file(). */
+void native_unlink(VM *vm, int argc, Value *args, Value *out) {
+    if (argc < 1) { vm_set_error(vm, "unlink() needs a path"); return; }
+    const char *p = NULL;
+    if (!arg_string(vm, args[0], &p)) return;
+    if (!fs_write_ok(vm, "unlink", p)) return;
+    struct stat st;
+    if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) { *out = val_bool(false); return; }
+    *out = val_bool(remove(p) == 0);
+}
+
+/* Rename/move one regular file. Both endpoints pass the write-side guard, so
+ * a rename cannot smuggle a file out of LUME_FS_ROOT. Existing destinations
+ * are refused (false) rather than clobbered — dataset rename must not eat a
+ * file that is already there. */
+void native_rename(VM *vm, int argc, Value *args, Value *out) {
+    if (argc < 2) { vm_set_error(vm, "rename() needs old and new paths"); return; }
+    const char *from = NULL, *to = NULL;
+    if (!arg_string(vm, args[0], &from)) return;
+    if (!arg_string(vm, args[1], &to)) return;
+    if (!fs_write_ok(vm, "rename", from)) return;
+    if (!fs_write_ok(vm, "rename", to)) return;
+    struct stat st;
+    if (stat(from, &st) != 0 || !S_ISREG(st.st_mode)) { *out = val_bool(false); return; }
+    if (stat(to, &st) == 0) { *out = val_bool(false); return; } /* no clobber */
+    *out = val_bool(rename(from, to) == 0);
+}
+
 /* ---- advisory file lock (single lock per VM process) ---- */
 
 /* flock(2)-based mutual exclusion for product data files: invest.lume wraps

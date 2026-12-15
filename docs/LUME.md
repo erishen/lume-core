@@ -81,8 +81,8 @@ make asan             # 用 ASan/UBSan 重编并跑单测
 
 ### 文件系统
 
-`files`(列目录)、`read_file`、`write_file`、`mkdir`、`lock_file` /
-`unlock_file`(跨进程文件锁)。
+`files`(列目录)、`read_file`、`write_file`、`mkdir`、`unlink`(删单个普通文件)、
+`rename`(重命名/移动,目标已存在则拒绝)、`lock_file` / `unlock_file`(跨进程文件锁)。
 
 ### 环境
 
