@@ -6,6 +6,17 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`make fuzz-campaign`：把「跑一轮更长的探索」变成一条可复现的命令。**
+  README 里一直写着「本地战役抓到过 X」，但入口只有 `make fuzz`（30 秒）和
+  `make fuzz-llvm`（60 秒）——真抓到东西的那几轮是手敲 `./out/fuzz_lume_... 
+  -max_total_time=300`，参数还各自不一样（漏了 `-rss_limit_mb=0` 就会看到 Darwin
+  上那 8+48 字节的假泄漏，漏了 `LSAN_OPTIONS` 就会看到 `LLVMVerifyModule` 的 1 字节
+  假泄漏）。现在两条后端各跑一段 `FUZZ_CAMPAIGN_SECONDS`（默认 600 秒），语料从
+  `tests/` 重新铺、artifacts 留在 `out/fuzz-artifacts/`，Darwin 上该带的 suppression
+  已经带好。它**不是**判定门禁：干净的一轮不说明下一轮也干净。
+
 ### Changed
 
 - **`make fuzz-ci` 拆成两条独立的腿，libLLVM 那条的预算是 8000 而不是 4000。**

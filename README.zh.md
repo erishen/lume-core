@@ -75,6 +75,7 @@ make native-bench # 两条后端同脚本对比
 make fuzz        # libFuzzer（Linux clang）：以 tests/ fixtures 作种子跑 30 秒
 make fuzz-ci     # 门禁：语料回放 + 文本后端 2 万次、libLLVM 后端 8 千次变异，seed 由 HEAD 派生
 make fuzz-ci-text / make fuzz-ci-llvm   # 两条腿单独跑
+make fuzz-campaign   # 更长的无种子探索战役（两条后端默认各 600 秒，FUZZ_CAMPAIGN_SECONDS= 可调）
 make clean
 ```
 

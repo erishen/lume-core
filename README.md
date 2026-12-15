@@ -158,6 +158,8 @@ make fuzz        # libFuzzer: seed from tests/ fixtures, 30s run (Linux, or macO
 make fuzz-ci     # the gate: replay the corpus + 20k mutations (text backend)
                  # then 8k (libLLVM backend); seed derived from HEAD
 make fuzz-ci-text / make fuzz-ci-llvm   # the two legs on their own
+make fuzz-campaign             # longer unseeded hunt, both backends (default
+                               # 600s each; FUZZ_CAMPAIGN_SECONDS=... to widen)
 make clean
 ```
 
