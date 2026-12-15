@@ -6,7 +6,16 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
-(暂无)
+### Changed
+
+- **GitHub Release 页面的正文改成 `CHANGELOG.md` 里对应那一节，不再是自动生成的
+  一行 `Full Changelog`。** `gh release create --generate-notes` 只列 commit，而本
+  仓的更新说明全写在 CHANGELOG.md 里，于是 v0.16.6 起的三个 Release 页面都只有
+  83 字符。新增 `scripts/release-notes.py`：按 tag 抽出 `## [x.y.z]` 小节，查不到
+  就输出空、调用方回退到 `--generate-notes`（没写 CHANGELOG 的 tag 照样发得出去），
+  另带 `--prev` 从上一个小节推出 compare 链接的基准版本，不依赖浅克隆里的 tag。
+  `release.yml` 改用 `--notes-file` 并保留 `**Full Changelog**` 链接；`make
+  check-version` 增加一条断言：当前版本必须能抽出非空正文，标题格式漂移时直接红。
 
 ## [0.16.9] - 2026-12-15
 
