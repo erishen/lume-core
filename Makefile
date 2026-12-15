@@ -748,6 +748,33 @@ fuzz: $(FUZZ_TARGET)
 	@./$(FUZZ_TARGET) $(FUZZ_CORPUS) -max_total_time=30 $(FUZZ_MEM_FLAGS) \
 	    -print_final_stats=1
 
+# A longer exploratory run than `make fuzz`/`make fuzz-llvm`, and the shape
+# that actually finds things: an unseeded, time-boxed campaign per backend,
+# artifacts kept. 10 minutes is the documented default because that is what
+# turned up the L_top double free (300 s) and what a nightly hunt can afford;
+# FUZZ_CAMPAIGN_SECONDS=... widens it. Unlike fuzz-ci this is NOT a verdict --
+# a clean campaign says nothing about the next one.
+FUZZ_CAMPAIGN_SECONDS ?= 600
+fuzz-campaign: $(FUZZ_TARGET) $(if $(filter 1,$(HAVE_LLVM)),$(FUZZ_LLVM_TARGET))
+	@mkdir -p $(FUZZ_CORPUS) $(FUZZ_CORPUS_LLVM) out/fuzz-artifacts
+	@for f in $$(find tests -name '*.lume'); do \
+	    cp "$$f" "$(FUZZ_CORPUS)/$$(echo $$f | tr / _)"; \
+	    cp "$$f" "$(FUZZ_CORPUS_LLVM)/$$(echo $$f | tr / _)"; done
+	@echo "fuzz-campaign: text backend, $(FUZZ_CAMPAIGN_SECONDS)s"
+	@./$(FUZZ_TARGET) $(FUZZ_CORPUS) -max_total_time=$(FUZZ_CAMPAIGN_SECONDS) \
+	    $(FUZZ_MEM_FLAGS) -timeout=10 -artifact_prefix=out/fuzz-artifacts/ \
+	    -print_final_stats=1
+	@if [ "$(HAVE_LLVM)" = "1" ]; then \
+	    echo "fuzz-campaign: libLLVM backend, $(FUZZ_CAMPAIGN_SECONDS)s"; \
+	    ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS="suppressions=$(CURDIR)/tests/lsan-suppressions.txt print_suppressions=0" \
+	        ./$(FUZZ_LLVM_TARGET) $(FUZZ_CORPUS_LLVM) \
+	        -max_total_time=$(FUZZ_CAMPAIGN_SECONDS) $(FUZZ_MEM_FLAGS) \
+	        -timeout=10 -artifact_prefix=out/fuzz-artifacts/ \
+	        -print_final_stats=1; \
+	  else \
+	    echo "fuzz-campaign: libLLVM leg skipped (no libLLVM in this tree)"; \
+	  fi
+
 # --- CI fuzz leg (make fuzz-ci) -------------------------------------------
 # Two phases, deterministic per commit on purpose (the seed is derived from
 # HEAD, so "same commit -> same verdict" still holds):
