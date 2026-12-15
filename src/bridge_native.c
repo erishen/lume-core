@@ -59,6 +59,7 @@
 #include <sys/time.h> /* struct timeval for http_get socket timeouts */
 #include <sys/file.h>
 #include <sys/types.h>
+#include <sys/stat.h> /* stat/S_ISREG for lume_bi_unlink/rename */
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>

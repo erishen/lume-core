@@ -247,7 +247,13 @@ run();   // 本树：bridge_stub 打印「需要 agent-httpd 宿主构建」并 
 - `mcps()` 读 `<cwd>/.data/mcp-servers-{router,}.json`；本树不会同步这些文件，
   读不到即「无 MCP 服务器」= 空列表，不是报错。
 - `write_file` 原子写（`.tmp.<pid>` + `rename`）+ `fchmod 0600`；
-  `lock_file`/`unlock_file` 是 flock 排他锁。
+  `mkdir`/`unlink`/`rename` 只碰单个普通文件（`unlink` 不删目录、`rename` 拒绝
+  覆盖已存在的目标），三者都走写侧守卫，`--no-fs` / `LUME_FS_ROOT` / `LUME_FS_RO`
+  一律生效；`lock_file`/`unlock_file` 是 flock 排他锁。
+- 这一族在解释器里返回 bool。原生后端从运行时拿到的是 i64，**必须收窄成 i1**
+  再交给语言层（`print` 才能打 `true`、`if (unlink(p))` 才能过类型）：
+  `tests/fs-fileops.lume` + `tests/fs_fileops_backends.sh` 就是这条口径的门禁
+  （`make fs-fileops-parity`，也挂在 `make test` 下）。
 
 `str`/`int`/`float`/`bool`/`string` 被 seed 成 callable 原生（`int("42")` 一直可以）。
 带多参数时 = 取值 + 转换：`int(m,"a")` ≡ `int(get(m,"a"))`，缺键 → 类型零值

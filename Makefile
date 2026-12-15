@@ -1156,7 +1156,7 @@ ZLIB_TEST := zlib-test
 endif
 
 test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
-      native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends $(HTTP_TESTS)
+      native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
 # (CI 无 0.12 二进制时是唯一权威), 动态腿在本机找到「仍会拒绝重复
@@ -1168,6 +1168,11 @@ lib-compat:
 # 这四个 *_backends.sh 以前是孤立脚本, make test 从未调用过它们 —— 改了 lib/
 # 却没有任何自动门禁能证明三后端数值语义没漂移。无 libLLVM 时脚本自己降级为
 # interp/text 两腿对比(仍然要求一致), 所以 CI 任何 lane 都可以挂。
+# 文件操作家族(mkdir/write_file/unlink/rename/lock_file/unlock_file)的三后端
+# 等价。不需要 lib/, 所以单独成目标而不是塞进 lib-backends 的库套件循环。
+fs-fileops-parity: all
+	@chmod +x tests/fs_fileops_backends.sh && LUME_BIN=./$(TARGET) ./tests/fs_fileops_backends.sh
+
 lib-backends: all
 	@for s in sci linalg optim pde ml pinn blas dist complex sig graph collide; do \
 	  bash tests/$${s}_backends.sh || exit 1; \
