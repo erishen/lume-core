@@ -6,6 +6,19 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **发版不再可能给同一个 tag 留下两个 Release 对象。** 每个矩阵腿都调用
+  `gh release create ... || true`，两个腿在同一瞬间通过这个"幂等"守卫时 GitHub
+  会**两个都接受** —— v0.16.8 就是这样多出一个 0 产物的 Release（`gh release edit`
+  随之报 `Release.tag_name already exists`）。创建动作移到独立的 `release-init`
+  job（`needs: verify`，仅 tag 触发，`contents: write`），矩阵腿只负责
+  `gh release upload --clobber`；`build` 改成
+  `needs: [verify, release-init]` 并显式 `if: !cancelled() && needs.verify.result
+  == 'success'`，PR 上 `release-init` 被跳过时 `build` 照旧跑。`finalize` 增加一条
+  **只读**断言：该 tag 的 Release 数必须恰好为 1，否则红并打印删除命令 —— 保持
+  `permissions: contents: read`，不为了让 CI 自愈而放权。
+
 ### Changed
 
 - **GitHub Release 页面的正文改成 `CHANGELOG.md` 里对应那一节，不再是自动生成的
