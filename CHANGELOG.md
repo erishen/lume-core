@@ -6,6 +6,10 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+(暂无)
+
+## [0.16.9] - 2026-12-15
+
 ### Fixed
 
 - **文件操作家族在两条原生后端上补全并对齐了解释器：`mkdir`/`unlink`/`rename`
