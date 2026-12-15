@@ -51,6 +51,7 @@
 #include <ws2tcpip.h>
 #include <fcntl.h>
 #include <io.h>
+#include <direct.h>  /* _mkdir on Windows (mkdir takes one arg there) */
 #include <process.h>
 #include <sys/stat.h>
 #else

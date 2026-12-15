@@ -63,7 +63,11 @@ static int g_lock_fd = -1;
 long long lume_bi_mkdir(const char *path)
 {
     if (!path) return 0;
+#if defined(_WIN32)
+    if (_mkdir(path) == 0) return 1;   /* mkdir() here takes one argument */
+#else
     if (mkdir(path, 0777) == 0) return 1;
+#endif
     struct stat st;
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
