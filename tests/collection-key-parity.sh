@@ -137,6 +137,14 @@ agree put-map               'let m = {a: 1}; put(m, "b", 3); print(m);'         
 agree len-string            'print(len("abc"));'                                 3
 agree len-list              'print(len([1, 2, 3]));'                             3
 agree len-map-literal       'print(len({a: 1, b: 2}));'                          2
+# bool reads answer bool, not 1/0: a slot stores 1/0 and the getters are the
+# integer ones, so both native backends used to hand an i64 on (str() printed
+# "1", the interpreter "true"). The list case did not even compile on the text
+# backend -- it declared an i1 result over an i64 call.
+agree get-map-bool          'let m = {b: true}; print(str(get(m, "b")));'          true
+agree get-map-bool-default  'let m = {b: false}; print(str(get(m, "b", false)));'  false
+agree get-list-bool         'let xs = [true, false]; print(str(get(xs, 1)));'      false
+agree get-map-bool-json     'let m = {b: true}; print(json(get(m, "b")));'         true
 agree len-int               'print(len(1));'                                     0
 agree len-null              'print(len(null));'                                  0
 agree len-named-struct      'type P = { x: int, y: int }; let p: P = { x: 1, y: 2 }; print(len(p));' 2

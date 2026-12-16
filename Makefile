@@ -2125,12 +2125,27 @@ letpat-test: all
 # for-in 临时表达式 iterable 的 GC root 回归（interp-only: 原生后端无 GC）。
 # 修复前: iterable pop 出栈后不再被 GC root, 循环体内分配触发回收 ->
 # use-after-free (0xC0000005); 修复后 iterable 留在栈上跨整个循环。
+# 三腿都跑：这个夹具曾经只能在解释器下跑（print() 变参未补之前，原生直接拒编），
+# 于是「for-in 的 GC 根」这个回归只有一条腿在看着。print 补好、bool 读修好之后
+# 两腿都能编能跑，这里把它们一并钉住——夹具自己的 PASS 行是判据，两腿都要打出来。
 for-in-gc-test: all
-	@./$(TARGET) tests/for-in-gc.lume > /tmp/lume-for-in-gc-test.out 2>&1; \
-	rc=$$?; cat /tmp/lume-for-in-gc-test.out; \
-	if [ $$rc -ne 0 ] || ! grep -q "^PASS for-in GC root regression" /tmp/lume-for-in-gc-test.out; then \
-		echo "==> for-in GC root regression failed (rc=$$rc)"; exit 1; fi; \
-	echo "==> for-in GC root regression passed"
+	@ok=1; \
+	for leg in interp text llvm; do \
+	  if [ "$$leg" = interp ]; then \
+	    ./$(TARGET) tests/for-in-gc.lume > /tmp/lume-for-in-gc-$$leg.out 2>&1; rc=$$?; \
+	  else \
+	    ./$(TARGET) --compile-$$leg -o /tmp/lume-for-in-gc-$$leg.bin tests/for-in-gc.lume \
+	      > /tmp/lume-for-in-gc-$$leg.log 2>&1 || { \
+	        echo "==> for-in GC ($leg) did not compile:"; sed 's/^/    /' /tmp/lume-for-in-gc-$$leg.log; ok=0; continue; }; \
+	    /tmp/lume-for-in-gc-$$leg.bin > /tmp/lume-for-in-gc-$$leg.out 2>&1; rc=$$?; \
+	  fi; \
+	  cat /tmp/lume-for-in-gc-$$leg.out; \
+	  if [ $$rc -ne 0 ] || ! grep -q "^PASS for-in GC root regression" /tmp/lume-for-in-gc-$$leg.out; then \
+	    echo "==> for-in GC root regression failed on $$leg (rc=$$rc)"; ok=0; \
+	  fi; \
+	done; \
+	[ $$ok -eq 1 ] || exit 1; \
+	echo "==> for-in GC root regression passed (interp + text + llvm)"
 
 
 # NO_PROXY 绕过代理、直连内网地址。起一个本地 server(127.0.0.1:18891),
