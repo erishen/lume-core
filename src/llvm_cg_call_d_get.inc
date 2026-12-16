@@ -60,6 +60,20 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                             (LLVMValueRef[]){ m.v, k.v }, 2, "gl");
         return val_make(type_prim(TY_ANY), rvA);
     }
+    /* Key typing, gated before any call is built: a map read takes a string
+     * key, a list read an int index (a float index truncates, as the
+     * interpreter's does). Without this the operand's own width went into a
+     * fixed helper signature and LLVM's verifier rejected the module with an
+     * IR fragment instead of a lume: line message. Mirrors the text
+     * emitter's gate. */
+    {
+        int list_recv = m.ty && m.ty->kind == TY_LIST;
+        if (list_recv && k.ty && k.ty->kind == TY_FLOAT)
+            k = coerce(g, type_prim(TY_INT), k, line);
+        if (!k.ty || k.ty->kind != (list_recv ? TY_INT : TY_STRING))
+            ERRV(g, "line %zu: get() needs %s", line,
+                 list_recv ? "an int index" : "a string key");
+    }
     if (m.ty && m.ty->kind == TY_ANY) {
         /* A tagged-any value (a json() parse): the runtime shape is only
          * known at runtime, so the read goes through the slot getters

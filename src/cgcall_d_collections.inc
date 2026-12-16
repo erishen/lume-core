@@ -465,11 +465,44 @@ static Val cg_bi_collections(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: len() takes exactly one argument", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty ||
-            (a.ty->kind != TY_LIST && a.ty->kind != TY_STRING &&
-             a.ty->kind != TY_ANY)) {
+        if (!a.v || !a.ty) {
             free(a.v);
-            ERRV(g, "line %zu: len() needs a list, a string or an any value", n->line);
+            ERRV(g, "line %zu: len() needs an argument", n->line);
+        }
+        /* A map is an anonymous struct here, and the interpreter counts its
+         * fields — so the answer comes from lume_map_len, not from the
+         * scalar fallthrough below (which would print 0 for a two-key
+         * literal). A *named* struct is the same map in the interpreter and
+         * a raw GEP struct natively, so its length is the declared field
+         * count, a compile-time constant. A pointer value (fn / namespace /
+         * enum) has no length at all; refusing keeps a memcpy-free answer
+         * out of a garbage read. */
+        if (a.ty->kind == TY_STRUCT) {
+            if (a.ty->name) {
+                free(a.v);
+                char buf[24];
+                snprintf(buf, sizeof buf, "%d", a.ty->count);
+                return val_take(type_prim(TY_INT), xstrdup(buf));
+            }
+            Val r = rt_call(g, type_prim(TY_INT), "lume_map_len", "i8* %s", a.v);
+            free(a.v);
+            if (!r.v) ERRV(g, "line %zu: cannot take the length of this value", n->line);
+            return r;
+        }
+        if (a.ty->kind == TY_FUNC || a.ty->kind == TY_NS ||
+            a.ty->kind == TY_ENUM) {
+            free(a.v);
+            ERRV(g, "line %zu: len() has no answer for this value", n->line);
+        }
+        /* Any other scalar answers 0 in the interpreter (native_len's
+         * fallthrough, documented in SPEC §6.2), so refusing it here was a
+         * one-way gap: len(1) printed 0 interpreted and would not compile.
+         * The static type settles the answer, so emitting the constant keeps
+         * the three backends agreeing (2026-12-16). */
+        if (a.ty->kind != TY_LIST && a.ty->kind != TY_STRING &&
+            a.ty->kind != TY_ANY) {
+            free(a.v);
+            return val_take(type_prim(TY_INT), xstrdup("0"));
         }
         if (a.ty->kind == TY_STRING) {
             char *rv = emit_instrf(g, type_prim(TY_INT),
@@ -517,6 +550,19 @@ static Val cg_bi_collections(CG *g, Node *n)
             free(m.v); free(k.v); free(v.v);
             ERRV(g, "line %zu: put() needs a map, a key and a scalar", n->line);
         }
+        /* Receiver and key typing, mirroring native_put (builtins_fs.c): a
+         * map receiver and a string key. Without the same gate put([1,2],
+         * "a", 3) emitted a map write over a list pointer -- a type
+         * confusion clang could not see, because lume_map_put_* take an
+         * i8* -- and put(m, 2, 3) handed an i64 where the signature wants
+         * an i8*. The interpreter answers both with "put() key must be a
+         * map" / "expected string argument". Kept in step with the llvm
+         * copy. */
+        if (!m.ty || (m.ty->kind != TY_STRUCT && m.ty->kind != TY_ANY) ||
+            !k.ty || k.ty->kind != TY_STRING) {
+            free(m.v); free(k.v); free(v.v);
+            ERRV(g, "line %zu: put() needs a map and a string key", n->line);
+        }
         if (v.ty->kind == TY_BOOL) v = coerce(g, type_prim(TY_INT), v, n->line);
         Val r = rt_call(g, type_prim(TY_INT), fn, "i8* %s, i8* %s, %s %s", m.v, k.v,
                         rt_arg_type(v.ty), v.v);
@@ -530,13 +576,27 @@ static Val cg_bi_collections(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: keys() takes exactly one argument", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
+        if (!a.v || !a.ty) {
+            free(a.v);
+            ERRV(g, "line %zu: keys() needs an argument", n->line);
+        }
+        /* SPEC §3.6: a `type` struct is a named map, so keys(p) answers its
+         * field list. Natively the value is a raw GEP struct without a map
+         * header, so box it first -- the conversion get(p, "f") already
+         * uses. Without this the documented example refused to compile. */
+        if (a.ty->kind == TY_STRUCT && a.ty->name) {
+            struct_addr(g, &a);
+            Val mm = emit_struct_to_map(g, a.v, a.ty);
+            free(a.v);
+            if (!mm.v) ERRV(g, "line %zu: keys() failed", n->line);
+            a = mm;
+        }
         /* A map is an anonymous struct here (`map` parses to one, and a map
          * literal builds one). The condition used to be `kind == TY_LIST`,
          * which refused exactly the wrong half: keys([1]) was rejected while
          * keys(1) passed and emitted `lume_map_keys(i64)`, invalid IR that
          * only clang caught. An `any` value stays a runtime question. */
-        if (!a.v || !a.ty ||
-            !((a.ty->kind == TY_STRUCT && !a.ty->name) ||
+        if (!((a.ty->kind == TY_STRUCT && !a.ty->name) ||
               a.ty->kind == TY_ANY)) {
             free(a.v);
             ERRV(g, "line %zu: keys() needs a map", n->line);

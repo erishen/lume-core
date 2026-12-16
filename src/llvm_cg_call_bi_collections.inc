@@ -224,22 +224,42 @@ static Val lvcg_bi_collections(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: len() takes exactly one argument", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
-        if (!a.v || !a.ty || (a.ty->kind != TY_LIST && a.ty->kind != TY_STRING &&
-                              a.ty->kind != TY_ANY))
-            ERRV(g, "line %zu: len() needs a list, a string or an any value", n->line);
-        LLVMValueRef r;
-        if (a.ty->kind == TY_STRING) {
+        if (!a.v || !a.ty)
+            ERRV(g, "line %zu: len() needs an argument", n->line);
+        LLVMValueRef r = NULL;
+        /* A map is an anonymous struct here and the interpreter counts its
+         * fields (lume_map_len); a named struct is the same map interpreted
+         * and a raw GEP struct natively, so its length is the declared field
+         * count. Pointer-shaped values have no length: refuse rather than
+         * read a header that is not there. */
+        if (a.ty->kind == TY_STRUCT) {
+            if (a.ty->name)
+                return val_make(type_prim(TY_INT),
+                                LLVMConstInt(g->i64, (unsigned)a.ty->count, 0));
+            LLVMTypeRef pm[1] = { g->i8ptr };
+            LLVMValueRef vm[1] = { a.v };
+            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, pm, 1, 0),
+                               rt_decl(g, "lume_map_len", g->i64, pm, 1), vm, 1, "len");
+        } else if (a.ty->kind == TY_FUNC || a.ty->kind == TY_NS ||
+                   a.ty->kind == TY_ENUM) {
+            ERRV(g, "line %zu: len() has no answer for this value", n->line);
+        } else if (a.ty->kind == TY_STRING) {
             LLVMTypeRef p1[1] = { g->i8ptr };
             LLVMValueRef v1[1] = { a.v };
             r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p1, 1, 0),
                                rt_decl(g, "lume_bi_len_s", g->i64, p1, 1), v1, 1, "len");
-        } else {
+        } else if (a.ty->kind == TY_LIST || a.ty->kind == TY_ANY) {
             LLVMTypeRef p[1] = { g->i8ptr };
             LLVMValueRef v[1] = { a.v };
             const char *lenfn = a.ty->kind == TY_LIST ? "lume_list_len"
                                                       : "lume_slot_len";
             r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, p, 1, 0),
                                rt_decl(g, lenfn, g->i64, p, 1), v, 1, "len");
+        } else {
+            /* Any other scalar answers 0 in the interpreter (native_len's
+             * fallthrough, documented in SPEC §6.2): the constant keeps the
+             * three backends agreeing instead of refusing to compile. */
+            return val_make(type_prim(TY_INT), LLVMConstInt(g->i64, 0, 0));
         }
         if (!r) ERRV(g, "line %zu: cannot take the length of this value", n->line);
         return val_make(type_prim(TY_INT), r);
@@ -272,6 +292,12 @@ static Val lvcg_bi_collections(CG *g, Node *n)
         const char *fn = map_put_fn(v.ty);
         if (!m.v || !k.v || !v.v || !fn)
             ERRV(g, "line %zu: put() needs a map, a key and a scalar", n->line);
+        /* Same receiver/key gate as the text backend's: native_put takes a
+         * map and a string key, so anything else has to be refused here
+         * rather than built into a call with the wrong operand width. */
+        if (!m.ty || (m.ty->kind != TY_STRUCT && m.ty->kind != TY_ANY) ||
+            !k.ty || k.ty->kind != TY_STRING)
+            ERRV(g, "line %zu: put() needs a map and a string key", n->line);
         if (v.ty->kind == TY_BOOL) v = coerce(g, type_prim(TY_INT), v, n->line);
         LLVMTypeRef ats[3] = { g->i8ptr, g->i8ptr, ty_of(g, v.ty) };
         LLVMValueRef vs[3] = { m.v, k.v, v.v };
@@ -285,15 +311,29 @@ static Val lvcg_bi_collections(CG *g, Node *n)
         if (argc != 1)
             ERRV(g, "line %zu: keys() takes exactly one argument", n->line);
         Val a = cg_expr(g, n->as.call.args[0]);
+        if (!a.v || !a.ty)
+            ERRV(g, "line %zu: keys() needs an argument", n->line);
+        LLVMValueRef av = a.v;
+        if (a.ty->kind == TY_STRUCT && a.ty->name) {
+            /* SPEC §3.6: a `type` struct is a named map, and keys(p) answers
+             * its field list. Natively the value is a raw GEP struct with no
+             * map header, so it has to be boxed first -- the same conversion
+             * get(p, "f") and print() already use. Without this branch the
+             * documented example refused to compile. */
+            struct_addr(g, &a);
+            Val mm = emit_struct_to_map(g, a.v, a.ty);
+            if (!mm.v) ERRV(g, "line %zu: keys() failed", n->line);
+            av = mm.v;
+            a.ty = mm.ty;
+        }
         /* Same gate as the text backend's: a map is an anonymous struct, and
          * `kind == TY_LIST` refused the wrong half -- keys(1) slipped through
          * and called lume_map_keys(i64), which LLVMVerifyModule rejected. */
-        if (!a.v || !a.ty ||
-            !((a.ty->kind == TY_STRUCT && !a.ty->name) ||
+        if (!((a.ty->kind == TY_STRUCT && !a.ty->name) ||
               a.ty->kind == TY_ANY))
             ERRV(g, "line %zu: keys() needs a map", n->line);
         LLVMTypeRef p[1] = { g->i8ptr };
-        LLVMValueRef v[1] = { a.v };
+        LLVMValueRef v[1] = { av };
         LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p, 1, 0),
                                         rt_decl(g, "lume_map_keys", g->i8ptr, p, 1),
                                         v, 1, "keys");

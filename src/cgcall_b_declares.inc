@@ -421,6 +421,27 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
         if (!r.v) ERRV(g, "line %zu: get() failed", line);
         return r;
     }
+    /* Key typing, gated before any call is emitted: get() reads a map by
+     * string key and a list by int index. The interpreter reports the
+     * mismatch at runtime ("expected string argument" / "list index must
+     * be a number"), but the emitters handed the operand's own width to a
+     * fixed helper signature, so get({a:1}, 2) reached clang as "Call
+     * parameter type does not match" and the libLLVM lane died on verify --
+     * the same class of hole keys()/read_file() had (2026-12-16).
+     * A float index is truncated rather than refused, because the
+     * interpreter truncates too (get([1,2], 1.0) is 2). The any-receiver
+     * integer-literal read above is already settled; everything else that
+     * is not a list needs a string key. Kept in step with the llvm copy. */
+    {
+        int list_recv = m.ty && m.ty->kind == TY_LIST;
+        if (list_recv && k.ty && k.ty->kind == TY_FLOAT)
+            k = coerce(g, type_prim(TY_INT), k, line);
+        if (!k.ty || k.ty->kind != (list_recv ? TY_INT : TY_STRING)) {
+            drop_vals(&m, &k, &d);
+            ERRV(g, "line %zu: get() needs %s", line,
+                 list_recv ? "an int index" : "a string key");
+        }
+    }
     if (m.ty && m.ty->kind == TY_ANY) {
         /* An any-typed map operand: the value is a boxed LumeSlot* whose
          * tag only exists at runtime, so the read must unpack the slot
