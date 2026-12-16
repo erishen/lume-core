@@ -65,12 +65,27 @@ int64_t lume_map_put_slot(LumeMap *m, const char *k, const LumeSlot *s)
 }
 
 
-/* get() with the interpreter's default: an absent key yields `dflt`. */
+/* get() with the interpreter's default: an absent key yields `dflt`.
+ *
+ * The read dispatches on the LIVE tag, because a map cell can hold a different
+ * numeric kind than the getter's flavour asks for: `get(divide(...), "ok", 0)`
+ * asks for an int while the Result's ok is `a / b` -- always a float, since `/`
+ * is floating division (SPEC 1.6). This used to answer `vals[i].num` verbatim,
+ * i.e. the double's *bit pattern* as an int64: 3.0 read back as
+ * 4613937818241073152 and `get(...) == 3` was false in both native lanes while
+ * the interpreter compared 3.0 == 3 and answered true. Numeric kinds now
+ * convert the way int() would (a float truncates); a string or container cell
+ * still reads as 0, which is this typed getter's documented zero. */
 int64_t lume_map_get_i(const LumeMap *m, const char *k, int64_t dflt)
 {
     int64_t i = map_find(m, k);
     if (i < 0) return dflt;
-    return m->vals[i].tag == LUME_SLOT_STR ? 0 : m->vals[i].num;
+    switch (m->vals[i].tag) {
+    case LUME_SLOT_INT:
+    case LUME_SLOT_BOOL:  return m->vals[i].num;
+    case LUME_SLOT_FLOAT: return (int64_t)slot_float_of(m->vals[i]);
+    default:              return 0;   /* STR, OBJ/null: the typed read's zero */
+    }
 }
 /* Read a nested container back out. Returns null for an absent key or one that
  * does not hold a container -- the caller hands the result straight to another
@@ -443,9 +458,17 @@ int64_t lume_any_eq_str(void *a, const char *v)
 double lume_map_get_f(const LumeMap *m, const char *k, double dflt)
 {
     int64_t i = map_find(m, k);
-    double d = dflt;
-    if (i >= 0 && m->vals[i].tag != LUME_SLOT_STR) memcpy(&d, &m->vals[i].num, sizeof d);
-    return d;
+    if (i < 0) return dflt;
+    /* Same live-tag dispatch as lume_map_get_i. This used to memcpy the num
+     * field into a double for every non-string cell, so an INT field read back
+     * as a denormal (0x4008000000000000 for 3) and a container field read back
+     * its pointer as a double. */
+    switch (m->vals[i].tag) {
+    case LUME_SLOT_FLOAT: return slot_float_of(m->vals[i]);
+    case LUME_SLOT_INT:   return (double)m->vals[i].num;
+    case LUME_SLOT_BOOL:  return (double)m->vals[i].num;
+    default:              return dflt;   /* STR, OBJ/null */
+    }
 }
 const char *lume_map_get_s(const LumeMap *m, const char *k, const char *dflt)
 {

@@ -143,6 +143,29 @@ agree len-named-struct      'type P = { x: int, y: int }; let p: P = { x: 1, y: 
 agree keys-named-struct     'type P = { x: int, y: int }; let p: P = { x: 1, y: 2 }; print(keys(p));' '["x","y"]'
 agree keys-map-literal      'print(keys({a: 1}));'                               '["a"]'
 
+# --- the typed getters read the LIVE tag ----------------------------------
+# get() picks its getter from the *static* shape, and a map cell can hold a
+# numeric kind the shape cannot see: `a / b` is always a float (SPEC 1.6), so a
+# Result's ok is a float even when the arithmetic looks integral. The getters
+# used to answer vals[i].num verbatim -- the double's bit pattern as an int64,
+# 4613937818241073152 for 3.0 -- so `get(r, "ok", 0) == 3` was false natively
+# and true interpreted. Numeric kinds now convert (float truncates, int widens).
+agree get-result-ok-float   'func divide(a: int, b: int): Result {
+  if (b == 0) { return { err: "division by zero" }; }
+  return { ok: a / b };
+}
+func use(): Result { return { ok: divide(8, 2)? - 1 }; }
+let r = use();
+print(str(get(r, "ok", 0))); print(str(get(r, "ok", 0) == 3));' '3
+true'
+# A fractional ok read through an int default truncates (the typed read's
+# int() coercion); a float default keeps it, which is the escape hatch for a
+# receiver whose shape the emitter cannot know -- both answer the same on all
+# three lanes.
+agree get-ok-float-default  'func half(): Result { return { ok: 7 / 2 }; }
+let r = half();
+print(str(get(r, "ok", 0.0)));'             3.5
+
 if [ "$fail" != 0 ]; then
     echo "==> collection-key-parity: FAILED" >&2
     exit 1
