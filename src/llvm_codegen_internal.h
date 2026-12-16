@@ -307,6 +307,7 @@ static LLVMValueRef gep_field(CG *g, Type *sty, LLVMValueRef ptrv, int idx);
 static void struct_addr(CG *g, Val *o);
 static Val cg_member(CG *g, Node *n);
 static const char *map_get_fn(Type *ty);
+static Type *map_get_ty(Type *ty);
 static const char *list_push_fn(Type *ty);
 static const char *map_put_fn(Type *ty);
 /* from typecheck.c — spells a Type for diagnostics; this TU does not include

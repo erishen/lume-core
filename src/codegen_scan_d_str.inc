@@ -59,6 +59,15 @@
                  strcmp(name, "ed25519_sign") == 0 ||
                  strcmp(name, "crypt_sha512") == 0))
                 return type_prim(TY_STRING);
+            /* url_encode / hex_decode / strftime answer a string, so
+             * `let u = url_encode(slug)` and `try(() => hex_decode(h))` infer
+             * without an annotation. Without this the try() result's `ok`
+             * field has no codegen type and both backends refused the
+             * documented catch-an-error pattern (2026-12-16). */
+            if ((strcmp(name, "url_encode") == 0 ||
+                 strcmp(name, "hex_decode") == 0 ||
+                 strcmp(name, "strftime") == 0))
+                return type_prim(TY_STRING);
             if (strcmp(name, "ed25519_verify") == 0 && n->as.call.argc == 3)
                 return type_prim(TY_BOOL);
             /* http_get(url, {opts?}) -> {ok,status,body,err} map (native

@@ -62,11 +62,21 @@ static const char *map_get_fn(Type *ty)
     case TY_STRUCT:
     case TY_RESULT:
     case TY_ENUM:   return "lume_map_get_obj";
-    /* A null default (`get(m, k, null)`) reads through the obj getter, the
-     * same choice codegen_expr.c's copy makes. */
-    case TY_NULL:   return "lume_map_get_obj";
+    /* A TY_NULL cell (try()'s err: a string after a failure, a null obj
+     * otherwise) reads as a boxed any -- the same choice codegen_lit.c's copy
+     * makes, and the reason map_get_ty exists below. */
+    case TY_NULL:   return "lume_map_get_slot";
     default:        return NULL;
     }
+}
+
+/* Static type of what map_get_fn(ty) hands back. Only TY_NULL differs:
+ * lume_map_get_slot boxes the cell with its tag intact, so the read is an
+ * `any` and every downstream reader dispatches on the runtime tag. Typing it
+ * as a container made this lane print `null` for every captured error. */
+static Type *map_get_ty(Type *ty)
+{
+    return (ty && ty->kind == TY_NULL) ? type_prim(TY_ANY) : ty;
 }
 
 /* Which push helper an element of static type `ty` needs. The checker keeps a

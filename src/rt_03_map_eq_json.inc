@@ -91,19 +91,12 @@ void *lume_map_get_obj(const LumeMap *m, const char *k, void *dflt)
     return (void *)(intptr_t)m->vals[i].num;
 }
 
-/* try()'s err slot: a string when a recoverable error fired, a null obj slot
- * when it did not. Neither slot flavour alone can serve both states, so this
- * reads either: the string itself or the obj payload (NULL for null). Scalars
- * cannot appear in the slot the type checker gives it. */
-void *lume_map_get_any(const LumeMap *m, const char *k, void *dflt)
-{
-    int64_t i = map_find(m, k);
-    if (i < 0) return dflt;
-    LumeSlot s = m->vals[i];
-    if (s.tag == LUME_SLOT_STR) return (void *)s.str;
-    if (s.tag == LUME_SLOT_OBJ) return (void *)(intptr_t)s.num;
-    return NULL;
-}
+/* try()'s err slot is a string when a recoverable error fired and a null obj
+ * when it did not; it reads back through lume_map_get_slot below, which boxes
+ * the live tag. (A raw-payload getter used to serve it -- lume_map_get_any --
+ * but the codegen typed its answer as a container, so str(r.err) parsed the
+ * message bytes as a LumeMap header: text backend segfault, libLLVM `null`.
+ * The boxed read plus map_get_ty's `any` result type fixes both lanes.) */
 
 /* get(m, k) with no default on a map whose static shape declares no
  * common value type — a str_match row, a json-parsed row, a map literal

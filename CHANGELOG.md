@@ -6,7 +6,42 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **三个解释器内建补上原生桥**：`url_encode`（2026-12-12 sitemap/canonical 用途）、
+  `hex_decode`（2026-11-28 SigV4 派生密钥链）、`strftime`（格式 + 时间戳）。三者早就
+  在 `interp_g_seed.inc` 与类型检查里注册，但两个原生后端都报 `call to unknown
+  function`。桥放在 `rt_04_builtins.inc` §15.1：`url_encode` 保留 unreserved 与 URL
+  结构字符、16 MiB 上限；`hex_decode` 校验偶数长度与非法字符，产物是二进制安全的
+  lume 字符串（可含 NUL）；`strftime` 用 160 字节缓冲、`localtime_r`（Windows
+  `localtime_s`）、参数序 `(格式, 时间戳)`。两后端的发射分支、`declare`、以及
+  `infer_node_type` 的返回类型表（两处扫描文件）同步补齐。
+
 ### Fixed
+
+- **`try()` 捕获到的错误现在能读了 —— 之前文本后端每次都段错误。** `try()` 的
+  `{ ok, err }` 把 `lume_error_end()` 的**静态缓冲**直接塞进对象槽，而 `map_put` 只
+  复制键不复制值，于是槽里躺着一个没有 lume 字符串头的裸 `char` 数组；打印/回收时被
+  当成 `LumeStrHdr` 处理，`try(() => base64_decode("A"))` 之后的 `str(r.err)` 直接
+  SIGSEGV。libLLVM 后端没崩，但它那份取器表把 `err` 槽走 tag 严格的 obj 取器，于是
+  永远打印 `null` 而不是消息。现在新增 `lume_error_end_str()`（复制成真正的堆字符串），
+  且 `err` 槽按**装箱 any** 读（两后端新增 `map_get_ty`，`TY_NULL` 槽统一走
+  `lume_map_get_slot`；`rt_arg_type(TY_ANY)` 也补成 `i8*`，否则读出的调用被标成 i64）。
+  `str(r.err)` / `get(r,"err",null)` / `str(try(...))` / `if (r.err != null)` 三后端
+  逐字节一致。新增 `make try-parity`（15 条对拍 + 3 条必死，挂在 `make test` 下）。
+  ⚠️ 仍存的差异：`.ok` 在失败时的静态类型仍是 `fn` 的返回类型，原生读出来是零值
+  （`""`/`0`）而不是 `null`，判断成败请用 `.err`（SPEC §6.3 已记）。
+- **`/` 与 `%` 不再跳过除数为 0 的检查。** 解释器抛 `division by zero` /
+  `modulo by zero`（`try()` 可捕获），两个原生后端发的是裸 `fdiv`/`srem`：`1 / 0`
+  回 `inf`、`n % 0` 在 arm64 上直接 SIGFPE，`docs/SPEC.md` §6.3 自己的示例
+  `str(try(() => 1 / 0))` 在原生端报「成功」。现在两侧都过 `lume_div_guard` /
+  `lume_mod_guard`（抛同一条消息、出错路径回 `0`，`try()` 外仍直接退出），
+  `LLONG_MIN % -1` 的 C UB 也一并挡住。
+- **libLLVM 后端的 `and`/`or` 以前根本不短路。** 它先把两侧都发射出来再分支，所以
+  `x != 0 and 10 / x > 1` 照样做除法，长路径上还会**求值第二次**；文本后端一直是
+  对的，两条腿只是靠「急切求出来的值被丢掉」碰巧一致。上面加除零守卫后这个浪费的
+  求值立刻变成硬崩溃（`tests/native-consistency.lume` 的短路段抓到），现在右操作数
+  只在长路径块里发射。
 
 - **集合访问器的键不再被静默当成 `i8*` 用。** `get(m, 2)` / `put(m, 2, v)` 把 i64
   塞进固定的助手签名：文本后端交给 clang，用户看到的是 `Call parameter type does

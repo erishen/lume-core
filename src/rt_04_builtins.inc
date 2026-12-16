@@ -718,3 +718,135 @@ const char *lume_bi_str_unwrap(const void *v)
  * default, matching get()'s absent-key semantics. Codegen picks the
  * flavour from the default's static type, exactly like lume_map_get_*.
  * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ *
+ * 15.1 url_encode / hex_decode / strftime — the three string helpers the
+ * interpreter has carried since 2026-11-28 (hex_decode, SigV4 key
+ * derivation) and 2026-12-12 (url_encode, sitemap/canonical normalisation),
+ * plus strftime, which SPEC §6.1 documents as a plain builtin with no
+ * interpreter-only caveat. Both native backends refused all three with
+ * "call to unknown function", so a script that percent-encoded a Chinese
+ * slug or turned an HMAC hex digest back into raw key bytes ran interpreted
+ * and would not compile. The semantics below are the interpreter's, byte
+ * for byte (builtins_str.c native_url_encode, builtins_crypt.c
+ * native_hex_decode, builtins_fs.c native_strftime).
+ * ------------------------------------------------------------------ */
+
+/* Unreserved (RFC 3986 §2.3) plus the URL structural/sub-delimiter set the
+ * interpreter passes through unchanged: those are legal delimiters, and
+ * percent-encoding them only hurts readability. */
+static int rt_url_safe(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') ||
+           c == '-' || c == '.' || c == '_' || c == '~' ||
+           c == '/' || c == ':' || c == '?' || c == '#' || c == '@' ||
+           c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' ||
+           c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
+           c == '=';
+}
+
+char *lume_bi_url_encode(const char *s)
+{
+    if (!s) {
+        lume_error_set("url_encode(): expects 1 argument (string)");
+        return dup_str("");
+    }
+    static const char *hex = "0123456789ABCDEF";
+    size_t n = (size_t)lume_str_len(s);
+    size_t cap = n * 3 + 1;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        lume_error_set("url_encode(): out of memory");
+        return dup_str("");
+    }
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (o + 3 > LUME_STR_CAP) {
+            free(buf);
+            lume_error_set("url_encode() result too large");
+            return dup_str("");
+        }
+        if (rt_url_safe(c)) {
+            buf[o++] = (char)c;
+        } else {
+            buf[o++] = '%';
+            buf[o++] = hex[c >> 4];
+            buf[o++] = hex[c & 0x0F];
+        }
+    }
+    char *r = lume_alloc_str(buf, o);   /* binary-safe: o has no NUL by construction */
+    free(buf);
+    if (!r) {
+        lume_error_set("url_encode(): out of memory");
+        return dup_str("");
+    }
+    return r;
+}
+
+/* One hex digit's value, or -1. hex_decode's length check happens first, so
+ * this only ever decides "valid digit or not". */
+static int rt_hex_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* hex_decode(s) -> raw bytes. A compiled program needs this to close the
+ * SigV4 chain: hmac_sha256 answers hex, and the next round's key is those
+ * raw bytes. Odd length or a non-hex digit is an error, exactly as the
+ * interpreter reports it. */
+char *lume_bi_hex_decode(const char *s)
+{
+    if (!s) {
+        lume_error_set("hex_decode(): expects 1 argument (hex string)");
+        return dup_str("");
+    }
+    size_t n = (size_t)lume_str_len(s);
+    if (n % 2 != 0) {
+        lume_error_set("hex_decode(): odd-length hex string");
+        return dup_str("");
+    }
+    size_t bytes = n / 2;
+    char *r = lume_alloc_str(NULL, bytes);
+    if (!r) {
+        lume_error_set("hex_decode(): out of memory");
+        return dup_str("");
+    }
+    for (size_t i = 0; i < bytes; i++) {
+        int hi = rt_hex_val((unsigned char)s[i * 2]);
+        int lo = rt_hex_val((unsigned char)s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            lume_str_free(r);
+            lume_error_set("hex_decode(): invalid hex string");
+            return dup_str("");
+        }
+        r[i] = (char)((hi << 4) | lo);
+    }
+    return r;
+}
+
+/* strftime(fmt, unix_seconds) -> the local-time formatting of that instant.
+ * The interpreter's 160-byte buffer is kept: a format that overflows it
+ * answers "" there, so it answers "" here too rather than a partial string.
+ * NOTE the argument order is (format, timestamp) — SPEC §6.1 warns about it. */
+char *lume_bi_strftime(const char *fmt, int64_t ts)
+{
+    if (!fmt) {
+        lume_error_set("strftime() needs a format and a unix timestamp");
+        return dup_str("");
+    }
+    time_t t = (time_t)ts;
+    struct tm tm;
+    char buf[160];
+#ifdef _WIN32
+    if (localtime_s(&tm, &t) != 0) return dup_str("");
+#else
+    if (!localtime_r(&t, &tm)) return dup_str("");
+#endif
+    if (strftime(buf, sizeof buf, fmt, &tm) <= 0) return dup_str("");
+    return dup_str(buf);
+}

@@ -324,7 +324,8 @@ static Val cg_call(CG *g, Node *n)
          * this emitter does for every local. The `err` block returns the Result
          * unchanged -- `?` moves the failure out of this function, it does not
          * rewrite it -- and the join block reads the payload back. */
-        LLVMTypeRef pty   = ty_of(g, payload);
+        Type *ety = map_get_ty(payload);   /* a TY_NULL payload boxes into any */
+        LLVMTypeRef pty   = ty_of(g, ety);
         LLVMValueRef slot = LLVMBuildAlloca(g->ab, pty, "prop");
 
         LLVMBasicBlockRef bb_err = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "prop_err");
@@ -347,7 +348,7 @@ static Val cg_call(CG *g, Node *n)
 
         g->cur = bb_ok; AT(g);
         LLVMTypeRef ats[3] = { g->i8ptr, g->i8ptr, pty };
-        LLVMValueRef dflt = payload->kind == TY_FLOAT ? LLVMConstReal(pty, 0.0)
+        LLVMValueRef dflt = ety->kind == TY_FLOAT ? LLVMConstReal(pty, 0.0)
                             : pty == g->i8ptr         ? LLVMConstNull(g->i8ptr)
                                                      : LLVMConstInt(pty, 0, 0);
         LLVMValueRef okk = cg_string_val(g, "ok", 2);
@@ -359,7 +360,7 @@ static Val cg_call(CG *g, Node *n)
         if (!DONE(g->cur)) LLVMBuildBr(g->ab, bb_end);
 
         g->cur = bb_end; AT(g);
-        return val_make(payload, LLVMBuildLoad2(g->ab, pty, slot, "pv"));
+        return val_make(ety, LLVMBuildLoad2(g->ab, pty, slot, "pv"));
     }
 
     /* A call to a function with no return type yields null when its result

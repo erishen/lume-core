@@ -296,13 +296,16 @@ static Val cg_member_load(CG *g, Val obj, const char *name, Type *vt,
             ERRV(g, "line %zu: map field '%s' has no codegen type",
                  line, name);
         }
-        const char *pty = rt_arg_type(vt);
+        /* The getter may answer a different static type than the declared
+         * field (map_get_ty: a TY_NULL err cell boxes into an any). */
+        Type *et = map_get_ty(vt);
+        const char *pty = rt_arg_type(et);
         const char *darg = strcmp(pty, "i8*") == 0   ? "i8* null"
                          : strcmp(pty, "double") == 0 ? "double 0.0"
                                                       : "i64 0";
         Val key = val_take(type_prim(TY_STRING),
                            cg_string_val(g, name, strlen(name)));
-        char *res = emit_instrf(g, vt,
+        char *res = emit_instrf(g, et,
                                 "call %s @%s(i8* %s, i8* %s, %s)",
                                 pty, gfn, obj.v, key.v, darg);
         free(obj.v); free(key.v);
@@ -318,7 +321,7 @@ static Val cg_member_load(CG *g, Val obj, const char *name, Type *vt,
                          line, name);
             res = b;
         }
-        return val_take(vt, res);
+        return val_take(et, res);
     }
 
     struct_addr(g, &obj);

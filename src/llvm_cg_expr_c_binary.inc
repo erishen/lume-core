@@ -29,6 +29,49 @@ static Val cg_binary(CG *g, Node *n)
     Type *saved_exp = g->expect;
     if (named_side) g->expect = named_side;
     Val a = cg_expr(g, n->as.binary.left);
+
+    /* `and`/`or` short-circuit, so the right operand is evaluated only inside
+     * the long block below. This emitter used to build both operands up front
+     * and merely branch afterwards, so `x != 0 and 10 / x > 1` divided by zero
+     * anyway -- and then evaluated the right operand a *second* time on the
+     * long path. The text backend always lowered this correctly; the two legs
+     * only agreed because the eager value was discarded. Once `/` gained its
+     * zero-divisor guard (rt.c lume_div_guard) the wasted evaluation became a
+     * visible death, which is how tests/native-consistency found it. */
+    if (n->as.binary.op == OP_AND || n->as.binary.op == OP_OR) {
+        if (!a.v) { if (named_side) g->expect = saved_exp;
+                    ERRV(g, "line %zu: bad logical operands", n->line); }
+        bool is_and = n->as.binary.op == OP_AND;
+
+        /* The result is parked in an alloca rather than in a phi, which is
+         * what the rest of this emitter does for every other local. */
+        LLVMValueRef a_slot = LLVMBuildAlloca(g->ab, g->i1, "lb");
+
+        /* Three blocks, each writing the result slot exactly once. AND can
+         * only answer `true` from the right operand, OR only from the left, so
+         * the short path stores a constant: `true or 1/0` has to read `true`,
+         * never the value of an expression it never evaluated. */
+        LLVMBasicBlockRef ls = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "short");
+        LLVMBasicBlockRef ll = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "long");
+        LLVMBasicBlockRef lj = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "join");
+
+        if (!DONE(g->cur)) LLVMBuildCondBr(g->ab, a.v, is_and ? ll : ls, is_and ? ls : ll);
+
+        g->cur = ls; AT(g);
+        LLVMBuildStore(g->ab, LLVMConstInt(g->i1, is_and ? 0u : 1u, 0), a_slot);
+        if (!DONE(g->cur)) LLVMBuildBr(g->ab, lj);
+
+        g->cur = ll; AT(g);
+        Val b2 = cg_expr(g, n->as.binary.right);
+        if (named_side) g->expect = saved_exp;
+        if (!b2.v) ERRV(g, "line %zu: bad logical operands", n->line);
+        LLVMBuildStore(g->ab, b2.v, a_slot);
+        if (!DONE(g->cur)) LLVMBuildBr(g->ab, lj);
+
+        g->cur = lj; AT(g);
+        return val_make(type_prim(TY_BOOL), LLVMBuildLoad2(g->ab, g->i1, a_slot, "l"));
+    }
+
     Val b = cg_expr(g, n->as.binary.right);
     if (named_side) g->expect = saved_exp;
 
@@ -53,40 +96,6 @@ static Val cg_binary(CG *g, Node *n)
         b = coerce(g, type_prim(TY_FLOAT), b, n->line);
     }
     if (!a.v || !b.v) ERRV(g, "line %zu: bad operands", n->line);
-
-    if (n->as.binary.op == OP_AND || n->as.binary.op == OP_OR) {
-        /* Short-circuit, so the right operand is *not* emitted yet: the subset
-         * is used for `x != 0 and 10 / x > 1` and an eager lowering would
-         * divide by zero. */
-        bool is_and = n->as.binary.op == OP_AND;
-
-        /* The result is parked in an alloca rather than in a phi, which is
-         * what the rest of this emitter does for every other local. */
-        LLVMValueRef a_slot = LLVMBuildAlloca(g->ab, g->i1, "lb");
-
-        /* Three blocks, each writing the result slot exactly once. AND can
-         * only answer `true` from the right operand, OR only from the left, so
-         * the short path stores a constant: `true or 1/0` has to read `true`,
-         * never the value of an expression it never evaluated. */
-        LLVMBasicBlockRef ls = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "short");
-        LLVMBasicBlockRef ll = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "long");
-        LLVMBasicBlockRef lj = LLVMAppendBasicBlockInContext(g->ctx, g->fn, "join");
-
-        if (!DONE(g->cur)) LLVMBuildCondBr(g->ab, a.v, is_and ? ll : ls, is_and ? ls : ll);
-
-        g->cur = ls; AT(g);
-        LLVMBuildStore(g->ab, LLVMConstInt(g->i1, is_and ? 0u : 1u, 0), a_slot);
-        if (!DONE(g->cur)) LLVMBuildBr(g->ab, lj);
-
-        g->cur = ll; AT(g);
-        Val b2 = cg_expr(g, n->as.binary.right);
-        if (!b2.v) ERRV(g, "line %zu: bad logical operands", n->line);
-        LLVMBuildStore(g->ab, b2.v, a_slot);
-        if (!DONE(g->cur)) LLVMBuildBr(g->ab, lj);
-
-        g->cur = lj; AT(g);
-        return val_make(type_prim(TY_BOOL), LLVMBuildLoad2(g->ab, g->i1, a_slot, "l"));
-    }
 
     /* string concatenation is a runtime call — IR has no aggregate
      * instruction to concatenate with. An any operand (a json()/sql_query()
@@ -171,7 +180,16 @@ static Val cg_binary(CG *g, Node *n)
         case OP_ADD: r = LLVMBuildFAdd(g->ab, a.v, b.v, "a"); break;
         case OP_SUB: r = LLVMBuildFSub(g->ab, a.v, b.v, "a"); break;
         case OP_MUL: r = LLVMBuildFMul(g->ab, a.v, b.v, "a"); break;
-        case OP_DIV: r = LLVMBuildFDiv(g->ab, a.v, b.v, "a"); break;
+        case OP_DIV: {
+            /* Guarded: a zero divisor is the interpreter's runtime error,
+             * not inf (rt.c lume_div_guard). */
+            LLVMValueRef gv[2] = { a.v, b.v };
+            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->dbl, (LLVMTypeRef[]){ g->dbl, g->dbl }, 2, 0),
+                               rt_decl(g, "lume_div_guard", g->dbl,
+                                       (LLVMTypeRef[]){ g->dbl, g->dbl }, 2),
+                               gv, 2, "div");
+            break;
+        }
         case OP_MOD: ERRV(g, "line %zu: '%%' does not apply to floats", n->line);
         default:     ERRV(g, "line %zu: bad operator", n->line);
         }
@@ -184,10 +202,22 @@ static Val cg_binary(CG *g, Node *n)
             LLVMValueRef fa = LLVMBuildSIToFP(g->ab, a.v, g->dbl, "a");
             LLVMValueRef fb = LLVMBuildSIToFP(g->ab, b.v, g->dbl, "b");
             if (!fa || !fb) ERRV(g, "line %zu: bad division operands", n->line);
-            r = LLVMBuildFDiv(g->ab, fa, fb, "a");
+            LLVMValueRef gv[2] = { fa, fb };
+            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->dbl, (LLVMTypeRef[]){ g->dbl, g->dbl }, 2, 0),
+                               rt_decl(g, "lume_div_guard", g->dbl,
+                                       (LLVMTypeRef[]){ g->dbl, g->dbl }, 2),
+                               gv, 2, "div");
             break;
         }
-        case OP_MOD: r = LLVMBuildSRem(g->ab, a.v, b.v, "a"); break;
+        case OP_MOD: {
+            /* Same guard as `/`, plus the INT64_MIN % -1 trap. */
+            LLVMValueRef gv[2] = { a.v, b.v };
+            r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, (LLVMTypeRef[]){ g->i64, g->i64 }, 2, 0),
+                               rt_decl(g, "lume_mod_guard", g->i64,
+                                       (LLVMTypeRef[]){ g->i64, g->i64 }, 2),
+                               gv, 2, "mod");
+            break;
+        }
         case OP_BITAND: r = LLVMBuildAnd(g->ab, a.v, b.v, "a"); break;
         case OP_BITOR:  r = LLVMBuildOr(g->ab, a.v, b.v, "a"); break;
         case OP_BITXOR: r = LLVMBuildXor(g->ab, a.v, b.v, "a"); break;

@@ -50,7 +50,8 @@ static void cg_store_bind(CG *g, Val s, MatchPat *pat, int kb,
         ERRX(g, "line %zu: match binding '%s' payload must be int, "
                 "float, string or bool", line, pat->binds[kb]);
     }
-    const char *pty = rt_arg_type(bt);
+    Type *ety = map_get_ty(bt);   /* a TY_NULL payload boxes into any */
+    const char *pty = rt_arg_type(ety);
     const char *darg = strcmp(pty, "i8*") == 0   ? "i8* null"
                      : strcmp(pty, "double") == 0 ? "double 0.0"
                                                   : "i64 0";

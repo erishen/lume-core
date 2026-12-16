@@ -39,6 +39,47 @@ static Val cg_bi_text(CG *g, Node *n)
         if (!r.v) ERRV(g, "line %zu: %s() failed", n->line, bname);
         return r;
     }
+    /* url_encode(s) / hex_decode(s) / strftime(fmt, ts) — the three string
+     * builtins the interpreter has had since 2026-11-28 / 2026-12-12 and
+     * this backend never learned: they answered "call to unknown function",
+     * so a program that percent-encoded a slug or closed the SigV4 key chain
+     * ran interpreted and would not compile. Semantics live in
+     * src/rt_04_builtins.inc and mirror the interpreter's native_* copies. */
+    if (strcmp(bname, "url_encode") == 0 || strcmp(bname, "hex_decode") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: %s() takes exactly one string", n->line, bname);
+        const char *fn = strcmp(bname, "url_encode") == 0 ? "lume_bi_url_encode"
+                                                         : "lume_bi_hex_decode";
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s(): expects 1 argument (string)", bname);
+        char *a = cg_crypt_arg(g, n->as.call.args[0], msg);
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @%s(i8* %s)", fn, a);
+        free(a);
+        if (!r) ERRV(g, "line %zu: %s() failed", n->line, bname);
+        return val_take(type_prim(TY_STRING), r);
+    }
+    if (strcmp(bname, "strftime") == 0) {
+        if (argc != 2)
+            ERRV(g, "line %zu: strftime() needs a format and a unix timestamp",
+                 n->line);
+        char msg[96];
+        snprintf(msg, sizeof msg, "strftime(): the format must be a string");
+        char *fmt = cg_crypt_arg(g, n->as.call.args[0], msg);
+        Val ts = cg_expr(g, n->as.call.args[1]);
+        if (!ts.v || !ts.ty ||
+            (ts.ty->kind != TY_INT && ts.ty->kind != TY_FLOAT)) {
+            free(fmt); free(ts.v);
+            ERRV(g, "line %zu: strftime() timestamp must be a number", n->line);
+        }
+        ts = coerce(g, type_prim(TY_INT), ts, n->line);
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @lume_bi_strftime(i8* %s, i64 %s)",
+                              fmt, ts.v);
+        free(fmt); free(ts.v);
+        if (!r) ERRV(g, "line %zu: strftime() failed", n->line);
+        return val_take(type_prim(TY_STRING), r);
+    }
     /* Crypt hash/encoding/signature bridges (2026-11-30). Pure-C cores in
      * src/compat; rt.c section 18 wraps them. string→string family calls one
      * of five unary/binary bridges, ed25519_verify returns bool (trunc i64),

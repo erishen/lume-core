@@ -271,6 +271,7 @@ Val val_make_agg(Type *ty, const char *v);
 char *emit_instrf_agg(CG *g, const char *fmt, ...);
 const char *rt_arg_type(Type *ty);
 const char *map_get_fn(Type *ty);
+Type *map_get_ty(Type *ty);
 const char *list_push_fn(Type *ty);
 const char *map_put_fn(Type *ty);
 /* from codegen_scan.c: the one value shape a struct's fields share, or

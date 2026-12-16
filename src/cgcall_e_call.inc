@@ -401,14 +401,15 @@ Val cg_call(CG *g, Node *n)
          * has no `err` -- but the accessors still take a default, and passing
          * the zero of the right type keeps the call well-typed for all three. */
         Val k_ok = val_take(type_prim(TY_STRING), cg_string_val(g, "ok", 2));
-        const char *pty = rt_arg_type(payload);
+        Type *ety = map_get_ty(payload);   /* a TY_NULL payload boxes into any */
+        const char *pty = rt_arg_type(ety);
         const char *darg = strcmp(pty, "i8*") == 0   ? "i8* null"
                          : strcmp(pty, "double") == 0 ? "double 0.0"
                                                       : "i64 0";
         EMIT(g, "  %s = call %s @%s(i8* %s, i8* %s, %s)\n",
              pay, pty, get_fn, name_res, k_ok.v, darg);
         free(k_ok.v);
-        return val_make(payload, pay);
+        return val_make(ety, pay);
     }
 
     /* A function that returns a struct hands back an aggregate value — the

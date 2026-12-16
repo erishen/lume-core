@@ -208,7 +208,13 @@ static Val cg_binary(CG *g, Node *n)
         case OP_ADD: r = emit_instrf(g, rty, "fadd double %s, %s", a.v, b.v); break;
         case OP_SUB: r = emit_instrf(g, rty, "fsub double %s, %s", a.v, b.v); break;
         case OP_MUL: r = emit_instrf(g, rty, "fmul double %s, %s", a.v, b.v); break;
-        case OP_DIV: r = emit_instrf(g, rty, "fdiv double %s, %s", a.v, b.v); break;
+        case OP_DIV:
+            /* Guarded: a zero divisor is the interpreter's runtime error, not
+             * inf (see lume_div_guard in rt.c). */
+            r = emit_instrf(g, rty,
+                            "call double @lume_div_guard(double %s, double %s)",
+                            a.v, b.v);
+            break;
         case OP_MOD:
             free(a.v); free(b.v);
             ERRV(g, "line %zu: '%%' does not apply to floats", n->line);
@@ -228,11 +234,19 @@ static Val cg_binary(CG *g, Node *n)
                 free(fa); free(fb); free(a.v); free(b.v);
                 ERRV(g, "line %zu: bad division operands", n->line);
             }
-            r = emit_instrf(g, rty, "fdiv double %s, %s", fa, fb);
+            r = emit_instrf(g, rty,
+                            "call double @lume_div_guard(double %s, double %s)",
+                            fa, fb);
             free(fa); free(fb);
             break;
         }
-        case OP_MOD: r = emit_instrf(g, rty, "srem %s %s, %s", i64, a.v, b.v); break;
+        case OP_MOD:
+            /* Guarded for the same reason as `/`, plus the INT64_MIN % -1
+             * trap (lume_mod_guard). */
+            r = emit_instrf(g, rty,
+                            "call i64 @lume_mod_guard(i64 %s, i64 %s)",
+                            a.v, b.v);
+            break;
         case OP_SHL: {
             /* 移位数掩 0..63（与解释器/builtin 语义一致；LLVM 对 >=64 是 poison） */
             char *m = emit_instrf(g, rty, "and %s %s, 63", i64, b.v);
