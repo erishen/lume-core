@@ -41,6 +41,13 @@ All notable changes to Lume are documented here. The format follows
   NDEBUG` 里，但 `-O2` 构建不带 `NDEBUG`，等于无条件输出 —— `http_get` 连不上时用户会看到
   一行 `[dbg] connect(0.0.0.0) errno=61 Connection refused`。三条都删掉（调用方已经报了
   `cannot reach ...`），TLS 那条改为 `ERR_clear_error()` 保持错误队列干净。
+- **编译出来的 `http_get` 返回的 `body` 指向已释放内存（Linux 上必崩）。** 桥把响应读进
+  自己的 `resp` 缓冲，把 `resp` 里的 body 视图直接交给结果 map，然后 `free(resp)` ——
+  而 `lume_map_put_s` 只 dup key 不 dup value，于是结果 map 的 `body` 是一段已释放的堆。
+  macOS 上那块内存通常还没被复用，`print(r.body)` 看着是对的；Linux 上每一次编译产物的
+  `http_get` 都在第一次读 body 时段错误（`tests/ssrf-parity.sh` 的 allow_private 段就是
+  这样在 CI 里炸的，本地 macOS 全绿，Linux 复现即崩）。现在按 `len` 把 body 拷进
+  `lume_alloc_str()` 再交给结果，既修好悬垂指针又不截断含 NUL 的二进制 body。
 - **原生拒绝消息把栈上的缓冲交给了 `lume_map_put_s`。** 新加的闸门用 `char rmsg[512]`
   拼消息再传进结果 map，而 `lume_map_put_s` 只 dup key 不 dup value —— 编译产物读回的
   `err` 是空串（`len()` 还是 78，指针早已失效）。改为 `lume_alloc_str()` 交出所有权；
