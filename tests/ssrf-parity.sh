@@ -101,28 +101,47 @@ refused ipv6-loop http://[::1]:9/ ::1
 # gate's own guarantee, this block only proves the option is not a dead letter.
 if command -v python3 >/dev/null 2>&1; then
     mkdir -p "$tmp/pub"
-    printf 'gated' > "$tmp/pub/i.txt"
-    port=8973
-    ( cd "$tmp/pub" && exec python3 -m http.server "$port" >/dev/null 2>&1 ) &
+    # Two lines, no trailing newline: the body has to survive the copy out of
+    # the response buffer byte for byte, and the length assertion pins that.
+    # A body read through strcpy(or a copy sized by strlen of the wrong thing)
+    # would stop at the first newline and still print "true|gated".
+    printf 'gated\nline2' > "$tmp/pub/i.txt"
+    # Ephemeral port, chosen by the kernel and reported back through a file: a
+    # hardcoded port collided with a leftover listener from an earlier run,
+    # which then served the previous fixture (a 5-byte body) and read as a
+    # backend truncating the response.
+    rm -f "$tmp/port"
+    python3 - "$tmp/pub" "$tmp/port" <<'PYSRV' >/dev/null 2>&1 &
+import http.server, socketserver, sys, os
+os.chdir(sys.argv[1])
+srv = socketserver.TCPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+with open(sys.argv[2], "w") as fh:
+    fh.write(str(srv.server_address[1]))
+srv.serve_forever()
+PYSRV
     srv=$!
-    # Wait for the listener rather than sleeping a fixed second: a busy machine
-    # answered "connection refused" here once and looked like a gate failure.
+    port=
     i=0
-    while [ $i -lt 40 ]; do
-        if python3 - "$port" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket()
-s.settimeout(0.2)
-sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
-PY
-        then break; fi
+    while [ $i -lt 100 ]; do
+        if [ -s "$tmp/port" ]; then port=$(cat "$tmp/port"); break; fi
         i=$((i + 1))
+        sleep 0.05 2>/dev/null || sleep 1
     done
+    if [ -z "$port" ]; then
+        echo "note ssrf-parity: could not start a loopback server, allow_private leg skipped" >&2
+        kill -9 "$srv" 2>/dev/null
+        wait "$srv" 2>/dev/null
+        srv=
+    fi
+fi
+
+if [ -n "${port:-}" ]; then
     cat > "$tmp/allow.lume" <<EOF
 let r = http_get("http://127.0.0.1:$port/i.txt", { allow_private: true });
-print(str(r.ok) + "|" + r.body);
+print(str(r.ok) + "|" + r.body + "|" + str(len(r.body)));
 EOF
-    want="true|gated"
+    want="true|gated
+line2|11"
     got=$("$BIN" "$tmp/allow.lume" 2>&1)
     if [ "$got" != "$want" ]; then
         echo "FAIL ssrf-parity: allow_private interp printed '$got', want '$want'" >&2
@@ -142,11 +161,12 @@ EOF
             fail=1
         fi
     done
-    kill "$srv" 2>/dev/null
+    # SIGKILL, not SIGTERM: a SIGTERM inherited as "ignored" (which happens when
+    # the script itself is started from a wrapper that ignores it) is inherited
+    # by the python child and makes `wait` block forever after the checks pass.
+    kill -9 "$srv" 2>/dev/null
     wait "$srv" 2>/dev/null
     [ "$fail" = 0 ] && echo "ok   ssrf-parity: allow_private still reaches a loopback server"
-else
-    echo "note ssrf-parity: no python3, allow_private leg skipped"
 fi
 
 if [ "$fail" -ne 0 ]; then
