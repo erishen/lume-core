@@ -8,6 +8,22 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **集合访问器的键不再被静默当成 `i8*` 用。** `get(m, 2)` / `put(m, 2, v)` 把 i64
+  塞进固定的助手签名：文本后端交给 clang，用户看到的是 `Call parameter type does
+  not match`；libLLVM 死在 verify 的 IR 片段上。两边现在都在发射前拒绝
+  （`get() needs a string key` / `get() needs an int index`），和解释器的
+  `expected string argument` 对齐；浮点下标按解释器口径截断成整数而不是拒绝。
+- **`put([1,2], "a", 3)` 以前会编译通过并把列表指针当 map 写下去。** `lume_map_put_*`
+  的参数都是 `i8*`，clang 看不见这种类型混淆。现在两个后端按 `native_put` 的口径先查
+  接收者与键（`put() needs a map and a string key`），解释器那句 `put() key must be a
+  map` 不再只属于解释器。
+- **`len()` 与 `keys()` 在 map 上三后端才真正一致。** `len({a:1,b:2})` 解释器给 `2`、
+  原生给 `0`（map 字面量是匿名 struct，落进了标量兜底）；`keys(p)` 对 `type` 声明的
+  struct 原生直接拒绝，而 SPEC §3.6 的示例是合法的。原生现在用 `lume_map_len` 数键、
+  命名 struct 用声明字段数（编译期常量）、`keys` 先装箱成 map 再取键；`len(1)` 这类
+  标量按文档静默给 `0`，只有 fn / namespace / enum 这类指针值仍然拒绝。
+  新增门禁 `make collection-key-parity`（7 条拒绝 + 13 条对拍，挂在 `make test` 下），
+  并加两个 `tests/codegen-refusal-bad/` 夹具进 fuzz 种子回放。
 - **发版不再可能给同一个 tag 留下两个 Release 对象。** 每个矩阵腿都调用
   `gh release create ... || true`，两个腿在同一瞬间通过这个"幂等"守卫时 GitHub
   会**两个都接受** —— v0.16.8 就是这样多出一个 0 产物的 Release（`gh release edit`

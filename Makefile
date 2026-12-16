@@ -1155,7 +1155,7 @@ else
 ZLIB_TEST := zlib-test
 endif
 
-test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test \
+test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity \
       native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
@@ -1572,7 +1572,7 @@ todo:
 .PHONY: all build bin build-asan build-pack check dump vscode-cpp test clean asan native native-text \
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
-         check-file-size check-errv-frees special-fn-parity \
+         check-file-size check-errv-frees special-fn-parity collection-key-parity \
          letexpr-top-test letpat-test fuzz fuzz-ci fuzz-llvm fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
@@ -2194,6 +2194,14 @@ sse-stream-test: all
 	   echo "==> server log:"; cat /tmp/lume-sse-srv.log; \
 	   exit 1; fi; \
 	 echo "==> sse-stream tests passed"
+
+# 集合访问器的键类型门 + 容器答案三后端一致。以前 get(m, 2) / put(m, 2, v)
+# 把 i64 塞进 i8* 键槽(clang 报 "Call parameter type does not match"、libLLVM
+# 卡在 verify), put([1,2], "a", 3) 直接把列表当 map 写, len(map 字面量) 解释器
+# 给 2、原生给 0, keys(命名 struct) 原生拒绝而 SPEC §3.6 的示例是合法的。
+# 见 tests/collection-key-parity.sh 与 src/cgcall_d_collections.inc 的门。
+collection-key-parity: all
+	@chmod +x tests/collection-key-parity.sh && LUME_BIN=./$(TARGET) ./tests/collection-key-parity.sh
 
 # map 下标标量读: 合规路径(get()/标注/可解析字面量)三后端一致; 未标注的
 # 「变量 map」标量读在原生后端给出准确、可操作的错误(不再是误导性的

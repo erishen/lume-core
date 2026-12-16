@@ -1,0 +1,10 @@
+// tests/codegen-refusal-bad/get-int-key.lume — get() 用整数当键 (2026-12-16)
+//
+// 不是崩溃用例: map 读要字符串键, list 读要整数下标。以前两个后端把操作数
+// 自己的宽度直接塞进固定的助手签名, 于是 clang 报 "Call parameter type does
+// not match"、libLLVM 死在 verify 的 IR 片段上, 用户看不到解释器那句
+// "expected string argument"。门加在 emit_get_call 里(文本 src/cgcall_b_declares.inc,
+// llvm src/llvm_cg_call_d_get.inc), 两边必须同时拒绝。
+// 由 `make fuzz-ci` 阶段 1/3 的种子回放以 ASan 覆盖。
+let m = {a: 1};
+print(get(m, 2));

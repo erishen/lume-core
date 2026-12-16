@@ -1,0 +1,8 @@
+// tests/codegen-refusal-bad/put-int-key.lume — put() 用整数当键, 且接收者不是 map
+//
+// put() 在解释器里要求 map 接收者 + 字符串键 (native_put)。原生侧原来既没有
+// 接收者门也没有键门: put([1,2], "a", 3) 会把列表指针当 map 写下去 (lume_map_put_*
+// 都是 i8*, clang 看不见), put(m, 2, 3) 则把 i64 塞进 i8* 键槽。
+// 现在两边都在发射前拒绝。由 fuzz 种子回放以 ASan 覆盖。
+let xs = [1, 2];
+put(xs, "a", 3);
