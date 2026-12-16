@@ -635,7 +635,17 @@ host_ready: /* C11: a label cannot be followed by a declaration */
     if (sscanf(resp, "HTTP/1.%*d %ld", &status) != 1) status = 0;
     const char *body = strstr(resp, "\r\n\r\n");
     body = body ? body + 4 : resp;
-    lume_http_result(m, status >= 200 && status < 300, status, body,
+    /* The body has to be copied into the runtime's own allocator before resp
+     * is freed: lume_map_put_s stores the pointer it is handed (it dups the
+     * key, not the value), so handing it a view into resp left the result map
+     * pointing at freed heap. On macOS the allocation usually survived long
+     * enough to print; on Linux every compiled http_get() returned a body that
+     * segfaulted on first read (tests/ssrf-parity.sh's allow_private leg). The
+     * length comes from the buffer, so a body containing NULs stays intact. */
+    size_t blen = len - (size_t)(body - resp);
+    char *bcopy = lume_alloc_str(body, blen);
+    lume_http_result(m, status >= 200 && status < 300, status,
+                     bcopy ? bcopy : "",
                      status ? "" : "http_get(): malformed response");
     free(resp);
     return m;
