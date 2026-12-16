@@ -512,11 +512,12 @@ const char *lume_list_param_cstr(const LumeList *l, int64_t i)
  * applies through lume_slot_str_scalar. */
 int64_t lume_print_slot(const LumeSlot *s)
 {
-    if (!s) return emit("null\n");
+    /* No line ending: print()'s newline is emitted by the caller (see
+     * lume_print_nl in rt_01), so several arguments can share one line. */
+    if (!s) return emit("null");
     if (s->tag == LUME_SLOT_STR)
-        return emit(s->str ? s->str : "") + emit("\n");
-    int n = slot_emit(*s);
-    return n + emit("\n");
+        return emit(s->str ? s->str : "");
+    return slot_emit(*s);
 }
 
 int64_t lume_list_print(const LumeList *l)
@@ -524,14 +525,14 @@ int64_t lume_list_print(const LumeList *l)
     /* A null list value (a null element read back, or `let l: list = null`)
      * prints the bare word the interpreter prints for null -- not "[]", which
      * is what a real, allocated empty list prints. */
-    if (!l) return emit("null\n");
+    if (!l) return emit("null");
     /* An opaque i8* that is really a string (e.g. the result of a map read)
      * reaches here with a bogus kind; dereferencing its slots would crash.
      * The interpreter tags values, the native path does not, so it can only
      * tell a container from a string by this field. Anything that is not a
      * list is not printable this way (SPEC 6.2). */
-    if (l->kind != LUME_CTR_LIST) { fputs("(opaque value)\n", stdout); return 0; }
-    return emit("[") + container_body(l) + emit("]\n");
+    if (l->kind != LUME_CTR_LIST) { fputs("(opaque value)", stdout); return 0; }
+    return emit("[") + container_body(l) + emit("]");
 }
 
 

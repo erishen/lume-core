@@ -497,13 +497,13 @@ int64_t lume_map_print(const LumeMap *m)
 {
     /* Same null-value rule as lume_list_print: a null map value prints
      * "null", while a real empty map (a live lume_map_new pointer) still
-     * prints "{}" below. */
-    if (!m) return emit("null\n");
+     * prints "{}" below. No line ending either — see lume_print_nl. */
+    if (!m) return emit("null");
     /* Same opaque-i8* guard as lume_list_print: a string the emitter could
      * not type (map value types are not tracked) looks like a map here but is
      * not one. Printing it as a map would dereference string bytes as slots. */
-    if (m->kind != LUME_CTR_MAP) { fputs("(opaque value)\n", stdout); return 0; }
-    return emit("{") + container_body(m) + emit("}\n");
+    if (m->kind != LUME_CTR_MAP) { fputs("(opaque value)", stdout); return 0; }
+    return emit("{") + container_body(m) + emit("}");
 }
 /* ============ 14. JSON parser (text -> tagged-any tree) ============ */
 /* ------------------------------------------------------------------ *
