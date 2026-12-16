@@ -84,13 +84,33 @@ static int cg_fill_defaults(CG *g, Sig *s, int argc, Val **args,
 
 Val cg_call(CG *g, Node *n)
 {
-    /* print() is the one builtin we lower directly to printf */
+    /* print() lowers to the runtime print helpers, one call per argument.
+     *
+     * print() is *variadic* in the interpreter (src/builtins_a_conv.inc
+     * native_print): every argument is written in order, separated by a single
+     * space, with one newline at the end -- `print("total", total)` writes
+     * "total 42". The emitters used to insist on exactly one argument, which
+     * made a program the interpreter accepts refuse to compile. The helpers
+     * render values only (no line ending), so the separators and the single
+     * trailing newline are emitted here: byte-for-byte the same output as the
+     * interpreter for any argument count, including print(). */
     if (n->as.call.callee && n->as.call.callee->type == N_VAR &&
         strcmp(n->as.call.callee->as.var.name, "print") == 0) {
-        if (n->as.call.argc != 1)
-            ERRV(g, "line %zu: print() takes exactly one argument", n->line);
-        Val a = cg_expr(g, n->as.call.args[0]);
-        return cg_print(g, n, a);
+        Val last = { NULL, NULL, 0 };
+        for (int i = 0; i < n->as.call.argc; i++) {
+            if (i) {
+                Val sep = rt_call(g, type_prim(TY_INT), "lume_print_space", "");
+                if (!sep.v) { free(last.v); return sep; }
+                free(sep.v);      /* the helper's count is not a lume value */
+            }
+            Val a = cg_expr(g, n->as.call.args[i]);
+            if (!a.v) { free(last.v); return a; }
+            free(last.v);
+            last = cg_print(g, n, a);
+            if (!last.v) return last;
+        }
+        free(last.v);
+        return rt_call(g, type_prim(TY_INT), "lume_print_nl", "");
     }
 
     /* run(): hand control to the native server loop (blocking). */

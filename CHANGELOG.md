@@ -23,6 +23,22 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`print()` 变参在两个原生后端补齐 —— 之前只肯收一个实参。** 解释器的 `print` 一直是
+  变参的（`src/builtins_a_conv.inc` 的 `native_print`：每个实参依次写出、之间一个空格、
+  整行一个换行），两个原生后端却写死 `print() takes exactly one argument`，于是
+  `print("total", n)` 这类程序只能在解释器里跑（本仓 `tests/for-in-gc.lume` 就是）。
+  改法是把行尾交给发射端：`lume_print_*` / `lume_print_slot` / `lume_list_print` /
+  `lume_map_print` 现在只渲染值、不再自带换行，新增 `lume_print_space()` /
+  `lume_print_nl()` 由 `print` 的发射点按实参个数穿插，`print()`（零参）输出一个空行。
+  单参输出与改造前逐字节相同。新增 `tests/print-consistency.lume` +
+  `tests/print_backends.sh`（`make print-parity`，挂在 `make test` 下）。
+- **`<<` / `>>` 在 libLLVM 后端整块缺失，只有它会报 `bad operator`。** 文本后端的二元
+  运算表有 `OP_SHL`/`OP_SHR`，libLLVM 那份没有，所以任何用到移位中缀的程序只在这一条腿
+  上编译失败（`tests/literals-bitops-consistency.lume` 第 97 行起全是）。现补上两条分支，
+  移位量按 `& 63` 掩码（与 `shl()`/`shr()` 内置和解释器一致，LLVM 对 `>= 64` 是 poison）。
+  同时把长期孤立、从未被任何 target 调用的 `tests/bitops_backends.sh` 接进 `make test`
+  （新目标 `make bitops-parity`），并把 `literals-bitops-consistency.lume` 纳入它的
+  三后端比对。
 - **`try()` 捕获到的错误现在能读了 —— 之前文本后端每次都段错误。** `try()` 的
   `{ ok, err }` 把 `lume_error_end()` 的**静态缓冲**直接塞进对象槽，而 `map_put` 只
   复制键不复制值，于是槽里躺着一个没有 lume 字符串头的裸 `char` 数组；打印/回收时被

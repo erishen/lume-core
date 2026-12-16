@@ -1155,7 +1155,7 @@ else
 ZLIB_TEST := zlib-test
 endif
 
-test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity \
+test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity \
       native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
@@ -1172,6 +1172,16 @@ lib-compat:
 # 等价。不需要 lib/, 所以单独成目标而不是塞进 lib-backends 的库套件循环。
 fs-fileops-parity: all
 	@chmod +x tests/fs_fileops_backends.sh && LUME_BIN=./$(TARGET) ./tests/fs_fileops_backends.sh
+
+# `<<` / `>>` 中缀与 shl()/shr() 内置的三后端等价。tests/bitops_backends.sh 长期
+# 是孤立脚本（写了却没有任何 target 调用），LLVM 后端整块缺移位分支也就无人发现；
+# 这条门禁把它接回 make test。
+bitops-parity: all
+	@chmod +x tests/bitops_backends.sh && LUME_BIN=./$(TARGET) ./tests/bitops_backends.sh
+
+# print() 变参（解释器口径：空格分隔、行尾一个换行）在三后端逐字节一致。
+print-parity: all
+	@chmod +x tests/print_backends.sh && LUME_BIN=./$(TARGET) ./tests/print_backends.sh
 
 lib-backends: all
 	@for s in sci linalg optim pde ml pinn blas dist complex sig graph collide; do \
@@ -1572,7 +1582,7 @@ todo:
 .PHONY: all build bin build-asan build-pack check dump vscode-cpp test clean asan native native-text \
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
-         check-file-size check-errv-frees special-fn-parity collection-key-parity try-parity \
+         check-file-size check-errv-frees special-fn-parity collection-key-parity try-parity bitops-parity print-parity \
          letexpr-top-test letpat-test fuzz fuzz-ci fuzz-llvm fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \

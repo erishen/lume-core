@@ -22,11 +22,14 @@ Val emit_struct_to_map(CG *g, const char *sv, Type *st);
 
 Val cg_print(CG *g, Node *n, Val a)
 {
-    /* print() lowers to a non-variadic runtime helper (src/rt.c), never to
-     * printf. On macOS/arm64 the callee's va_start reads an argument save area
+    /* print() lowers to a runtime helper (src/rt.c), never to printf. On macOS/arm64 the callee's va_start reads an argument save area
      * that the *caller* must build, which hand-written IR cannot express:
      * leaving the value in x1 prints whatever the stack happens to hold.
      * A fixed printf prototype does not help either.
+     *
+     * The helpers render one value with no line ending; the caller (cg_call's
+     * print route) emits the separators and the final newline, which is what
+     * makes print() variadic.
      *
      * The helpers take i64 for int/bool and double for float, so the i1 has to
      * be widened first — the helper would otherwise read the wrong register. */

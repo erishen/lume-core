@@ -1,0 +1,46 @@
+// tests/print-consistency.lume — print() 变参的三后端等价夹具
+//
+// 解释器的 print() 天然是变参的(src/builtins_a_conv.inc native_print): 每个
+// 实参依次写出, 之间一个空格, 行尾一个换行 —— `print("total", n)` 输出
+// "total 42"。两个原生后端曾经要求"恰好一个实参", 于是解释器能跑的程序在
+// 编译腿上直接拒绝。这个夹具把口径钉住, 由 tests/print_backends.sh 逐字节比对。
+//
+// 运行: ./bin/lume-core tests/print-consistency.lume
+
+// ---------- 单参: 与历史输出一致（不许因为变参改造而多变/少变字符） ----------
+print("one");
+print(42);
+print(1.5);
+print(true);
+print(null);
+
+// ---------- 变参: 空格分隔、只换一次行 ----------
+print("total", 42);
+print(1, 2, 3);
+print("a", "b", "c");
+print("mix", 1, 2.5, false, null);
+print(1, "");
+
+// ---------- 零参: 只输出一个空行 ----------
+print();
+
+// ---------- 容器实参按 JSON 形态（与单参 print 同一套助手） ----------
+print("list", [1, 2, 3]);
+print("map", {"k": 1});
+print([1], [2]);
+
+// ---------- 表达式实参、嵌套调用、函数体内 ----------
+func join2(a: string, b: string): string { return a + b; }
+print(join2("x", "y"), len("abcd"));
+func emit3() { print("in", "func", 3); }
+emit3();
+
+// ---------- 循环里打印累计值（for-in-gc.lume 用的就是这个形状） ----------
+let total = 0;
+for (i in range(4)) {
+    total = total + i;
+}
+print("total", total);
+
+// ---------- 字符串里的空格不进分隔符判断: 只信实参个数 ----------
+print("a b", "c");

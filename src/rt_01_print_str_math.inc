@@ -15,13 +15,30 @@ static int emit(const char *s)
 /* Defined below but called from lume_print_str's null guard. */
 int64_t lume_print_null(void);
 
+/* The print helpers below render *one value and nothing else*: no trailing
+ * newline. print() is variadic in the interpreter (`print("total", n)` writes
+ * "total 42" and one newline at the end), so the line ending belongs to the
+ * caller: the emitters interleave lume_print_space() between arguments and
+ * finish with lume_print_nl(). Keeping the newline out of the value helpers is
+ * what lets a single-argument print stay byte-for-byte identical to what these
+ * helpers used to write on their own. */
+int64_t lume_print_space(void)
+{
+    return emit(" ");
+}
+
+int64_t lume_print_nl(void)
+{
+    return emit("\n");
+}
+
 int64_t lume_print_i64(int64_t v)
 {
     char buf[40];
     /* (long long): int64_t is `long` on Linux LP64, so a bare %lld makes the
      * runtime cc -O2 step (backend.c) print -Wformat warnings — and
      * native_backends.sh treats any compiler output as a failure. */
-    int n = snprintf(buf, sizeof buf, "%lld\n", (long long)v);
+    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
     emit(buf);
     return n;
 }
@@ -33,20 +50,19 @@ int64_t lume_print_double(double v)
      * is "1", `print(1e6)` is "1e+06"), and this helper is what a compiled
      * script calls, so the two have to agree or the same program prints
      * differently compiled than interpreted. */
-    int n = snprintf(buf, sizeof buf, "%g\n", v);
+    int n = snprintf(buf, sizeof buf, "%g", v);
     emit(buf);
     return n;
 }
 
 int64_t lume_print_bool(int64_t v)
 {
-    return emit(v ? "true\n" : "false\n");
+    return emit(v ? "true" : "false");
 }
 
 int64_t lume_print_str(const char *s)
 {
-    /* Same line-ending contract as the other helpers: every print() ends the
-     * line, so mixed int/string output stays readable.
+    /* No line ending here: see lume_print_space / lume_print_nl above.
      *
      * The null guard is load-bearing, not defensive padding. A `let x: string
      * = null` reaches here as a null `i8*` (both native backends represent
@@ -60,15 +76,14 @@ int64_t lume_print_str(const char *s)
      * stringify of a large list), and a 512-byte buf silently truncated it
      * on the compiled backends while the interpreter printed it whole — a
      * three-backend drift. emit() is unbounded (fputs), so write directly. */
-    int n = emit(s);
-    return n + emit("\n");
+    return emit(s);
 }
 
 /* `null` has no value to pass — it prints the bare word and takes no
  * argument, so `print(null)` matches the interpreter's "null" exactly. */
 int64_t lume_print_null(void)
 {
-    return emit("null\n");
+    return emit("null");
 }
 
 /* ------------------------------------------------------------------ *

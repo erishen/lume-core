@@ -28,11 +28,25 @@ static Val cg_call(CG *g, Node *n)
         return val_make(type_prim(TY_NULL), LLVMConstNull(g->i8ptr));
     }
 
+    /* print() is variadic (see cg_call's print route in cgcall_e_call.inc):
+     * one helper call per argument, lume_print_space() between arguments and a
+     * single lume_print_nl() at the end -- the interpreter's exact layout. */
     if (n->as.call.callee && n->as.call.callee->type == N_VAR &&
         strcmp(n->as.call.callee->as.var.name, "print") == 0) {
-        if (n->as.call.argc != 1)
-            ERRV(g, "line %zu: print() takes exactly one argument", n->line);
-        return cg_print(g, n, cg_expr(g, n->as.call.args[0]));
+        for (int i = 0; i < n->as.call.argc; i++) {
+            if (i) {
+                LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, NULL, 0, 0),
+                               rt_decl(g, "lume_print_space", g->i64, NULL, 0),
+                               NULL, 0, "");
+            }
+            Val a = cg_expr(g, n->as.call.args[i]);
+            if (!a.v) return a;
+            cg_print(g, n, a);
+        }
+        return val_make(type_prim(TY_INT),
+                        LLVMBuildCall2(g->ab, LLVMFunctionType(g->i64, NULL, 0, 0),
+                                       rt_decl(g, "lume_print_nl", g->i64, NULL, 0),
+                                       NULL, 0, ""));
     }
 
     /* Native server handler: get(req.query_params, key, default?) lowers to

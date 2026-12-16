@@ -218,6 +218,21 @@ static Val cg_binary(CG *g, Node *n)
                                gv, 2, "mod");
             break;
         }
+        case OP_SHL:
+        case OP_SHR: {
+            /* `<<` / `>>` were missing here while the IR-text emitter had them,
+             * so a program using either operator refused to compile with
+             * `bad operator` on this backend alone. The shift amount is masked
+             * to 0..63 exactly as cg_binary does for the text backend and as
+             * the shl()/shr() builtins do: LLVM makes a shift by >= 64 poison,
+             * the interpreter masks it, so a bare shift would drift. */
+            LLVMValueRef m = LLVMBuildAnd(g->ab, b.v,
+                                          LLVMConstInt(g->i64, 63, 0), "shm");
+            r = (n->as.binary.op == OP_SHL)
+                    ? LLVMBuildShl(g->ab, a.v, m, "a")
+                    : LLVMBuildLShr(g->ab, a.v, m, "a");
+            break;
+        }
         case OP_BITAND: r = LLVMBuildAnd(g->ab, a.v, b.v, "a"); break;
         case OP_BITOR:  r = LLVMBuildOr(g->ab, a.v, b.v, "a"); break;
         case OP_BITXOR: r = LLVMBuildXor(g->ab, a.v, b.v, "a"); break;
