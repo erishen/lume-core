@@ -137,6 +137,22 @@ null'
 agree try-err-branch   'let r = try(() => base64_decode("A"));
 if (r.err != null) { print("failed"); } else { print("clean"); }' failed
 
+# --- the string builtins bridged in the same sweep ------------------------
+# url_encode / hex_decode / strftime / num_str were interpreter-only: both
+# native backends answered "call to unknown function", so a program that
+# percent-encoded a slug, closed the SigV4 key chain, formatted a timestamp or
+# needed a round-trip float spelling ran interpreted and would not compile.
+agree url-encode       'print(url_encode("a b/中文?x=1"));' \
+                       'a%20b/%E4%B8%AD%E6%96%87?x=1'
+agree hex-decode       'print(hex_decode("6a6b"));'                        jk
+agree hex-decode-nul   'print(len(hex_decode("6a00")));'                   2
+agree strftime-epoch   'print(strftime("%Y-%m-%d", 0));'                   1970-01-01
+agree strftime-year    'print(strftime("%Y", 1700000000));'                2023
+agree num-str-int      'print(num_str(42)); print(num_str(-7));'           '42
+-7'
+agree num-str-round    'print(num_str(3.14159265358979));'                 3.14159265358979
+agree num-str-display  'print(str(3.14159265358979));'                     3.14159
+
 # --- divisor guards -------------------------------------------------------
 agree try-div-int      'print(str(try(() => 1 / 0)));' \
                        '{"ok":null,"err":"division by zero"}'

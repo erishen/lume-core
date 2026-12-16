@@ -66,7 +66,8 @@
              * documented catch-an-error pattern (2026-12-16). */
             if ((strcmp(name, "url_encode") == 0 ||
                  strcmp(name, "hex_decode") == 0 ||
-                 strcmp(name, "strftime") == 0))
+                 strcmp(name, "strftime") == 0 ||
+                 strcmp(name, "num_str") == 0))
                 return type_prim(TY_STRING);
             if (strcmp(name, "ed25519_verify") == 0 && n->as.call.argc == 3)
                 return type_prim(TY_BOOL);
