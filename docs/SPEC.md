@@ -881,7 +881,10 @@ func report(): Result {
   「不能声明、不能遮蔽」的判定依据）。下列内建本节没有各自的表格小节，语义只在别处带过：
   `run`（§7 服务端）、`replace` / `ceil`（与 `floor` / `round` 同族的数学组，§6.6）、
   `write` / `read`（§6.5 文件）、以及 5 个 `http_*`（§6.10，**本树在 Windows 上
-  `LUME_HAS_HTTP=0`，它们存在但调用即报错**）。压缩组 5 个
+  `LUME_HAS_HTTP=0`，它们存在但调用即报错**）、
+  `num_str`（与 `str()` 同族：全精度往返拼写，`%.15g→%.17g` 试探到 `strtod()` 位级还原）、
+  `url_encode` / `hex_decode`（百分号编码与十六进制解码，**2026-12-16 起三后端一致**，
+  `hex_decode` 的产物是二进制安全的 lume 字符串，可含 NUL）；压缩组 5 个
   `inflate_raw` / `inflate` / `inflate_gzip` / `deflate_raw` / `deflate_gzip`：解释器专属
   （两个原生后端报 `call to unknown function`），解压输出有上限（默认 64 MiB，
   `LUME_ZLIB_MAX` 可调，超限报错不截断），Windows 上 `LUME_ZLIB=0` 同样
@@ -901,7 +904,7 @@ func report(): Result {
 | `json(x)` | 1 参 | `value` | **反序列化**：JSON 文本 → map/list/string/number/bool/null；**整数数字（无 `.`/`e`/`E`）解码为 `int`，含小数或指数的解码为 `float`**；解析失败置 VM error（可用 `try()` 接住）。**字符串参数的解析三后端一致（2026-10-16 补齐原生）**：原生端返回 tagged-any 槽（`LumeSlot*`），用 `get(x, k, dflt)`/`str`/`len`/`for-in` 按 dflt 类型读取（`[]`→list、`{}`→map、`""`→string）；`json()` 用于**序列化**（参数非字符串）时三后端一致 |
 | `stringify(x)` | 1 参 | `string` | 序列化：任意值 → JSON 文本（与 `str()` 的 map/list 路径一致；字符串加引号转义）。三后端一致，命名 struct 同样支持：原生后端按声明字段构造 map 再序列化，与解释器 JSON 一致 |
 | `now()` | 0 参 | `int` | Unix 秒 |
-| `strftime(fmt, ts)` | 2 参 | `string` | ⚠️ **参数序是 `(格式, 时间戳)`**，不是反过来 |
+| `strftime(fmt, ts)` | 2 参 | `string` | ⚠️ **参数序是 `(格式, 时间戳)`**，不是反过来；三后端一致（2026-12-16 补原生，`localtime_r` / Windows `localtime_s`，160 字节缓冲） |
 | `str_match(pattern, text)` | 2 参 | `{text,index,groups}[]` | **正则抽取**：POSIX ERE 全扫描，每条 `{ text: 匹配子串, index: 0-based 偏移, groups: 捕获组[] }`；无匹配返回 `[]`；非法正则置 VM error（可 `try()` 接住）。**三后端一致**（2026-10-23 起）：行元素在原生是 boxed OBJ 槽（shape 仅运行时存在），推断把结果定型为 `list(any)`——`get(rows, 0)`（list 索引读）与 `get(r, "text")`/`get(r, "index")`/`get(r, "groups")`（any 槽键读）在 `--compile-text`/`--compile-llvm` 下经 `lume_list_at_slot`/`lume_slot_get_any` 发射，与 `json(str)` 的 tagged-any 槽路径同款（tests/native_backends.sh 的 str-match 块钉死三腿一致性）；`get(j, 0)` 式的 any 列表元素读走 `lume_slot_at`（int 键），带 default 的三参形式在原生仍拒绝（slot helper 无缺省回退）。此前的「解释器专属」标注即本节 §6.2 动态结果形状边界的残余，随 json 槽路径一并闭合 |
 | `regex(pattern, text)` | 2 参 | `{text,index,groups}[]` | `str_match` 的别名（同为解释器专属） |
 
