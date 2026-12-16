@@ -437,10 +437,10 @@ static Type *infer_node_type(CG *g, Node *n)
              * codegen_scan.c (no emitter gate, unlike http_stream_*). */
             if (strcmp(name, "http_get") == 0 &&
                 n->as.call.argc >= 1 && n->as.call.argc <= 2) {
-                /* Shape kept in step with codegen_scan.c: ok/status int,
-                 * body/err string. */
+                /* Shape kept in step with codegen_scan.c: ok bool, status
+                 * int, body/err string. */
                 Type *ht = type_anon_struct();
-                type_add_member(ht, "ok", type_prim(TY_INT));
+                type_add_member(ht, "ok", type_prim(TY_BOOL));
                 type_add_member(ht, "status", type_prim(TY_INT));
                 type_add_member(ht, "body", type_prim(TY_STRING));
                 type_add_member(ht, "err", type_prim(TY_STRING));

@@ -23,6 +23,35 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **编译出来的 `http_get` 没有 SSRF 闸门（安全边界分裂）。** 原生桥读了
+  `allow_private` 之后 `(void)allow_private;` 就丢掉了 —— 同一份脚本在解释器下被拒
+  （`http_get(): refused — 127.0.0.1 resolves to a private/reserved address`），
+  `--compile-text` / `--compile-llvm` 的产物却 `ok:1 status:200` 直连回环，连
+  `169.254.169.254`（云元数据）都照发。判定逻辑抽到 `src/http_ssrf.h`（`static inline`），
+  解释器（`builtins_http_a_ssrf.inc` 只剩两个薄包装）与编译产物共用一份；拒绝文案逐字对齐，
+  `allow_private: true` 仍是显式逃逸口。新增 `tests/ssrf-parity.sh`（`make ssrf-parity`，
+  已挂进 `make test` / `make check`）：回环、元数据、`0.0.0.0/8`、RFC1918、CGNAT、`[::1]`
+  六类地址三腿同拒，`allow_private` 放行回环服务器。
+- **`http://[::1]/` 的括号没剥，闸门与解析器都「看不见」这个地址。** URL 里的 `[...]`
+  是语法糖，此前被原样存进 `host` 交给 `inet_pton`/`getaddrinfo`：两边都失败，于是
+  `[::1]` 既不算私网也无法连接，错误报成 `name lookup failed for [::1]`。现在两腿都在
+  解析阶段剥成裸字面量，闸门命中后报 `::1 resolves to a private/reserved address`。
+- **`[dbg]` 调试打印漏到用户 stderr。** `wait_readable` 的 poll 失败、`connect` 失败、
+  TLS 握手失败三处各有一条 `fprintf(stderr, "[dbg] ...")`，其中 TLS 那条虽在 `#ifndef
+  NDEBUG` 里，但 `-O2` 构建不带 `NDEBUG`，等于无条件输出 —— `http_get` 连不上时用户会看到
+  一行 `[dbg] connect(0.0.0.0) errno=61 Connection refused`。三条都删掉（调用方已经报了
+  `cannot reach ...`），TLS 那条改为 `ERR_clear_error()` 保持错误队列干净。
+- **原生拒绝消息把栈上的缓冲交给了 `lume_map_put_s`。** 新加的闸门用 `char rmsg[512]`
+  拼消息再传进结果 map，而 `lume_map_put_s` 只 dup key 不 dup value —— 编译产物读回的
+  `err` 是空串（`len()` 还是 78，指针早已失效）。改为 `lume_alloc_str()` 交出所有权；
+  桥里其余 `err`/`body` 一直是字面量或堆缓冲，只有这条是第一个把局部数组交出去的。
+- **`bool` 读回成 `int`：`str(get(m, "k"))` 打 `"1"` 而非 `"true"`。** 槽里存 1/0，读器是
+  整数那几个，两个原生后端把结果当 i64 用 —— `str(r.ok)`、`json(r)`、`print(r)` 里 `ok`
+  全变成 `0/1`，而解释器是 `true/false`；`get(r, "ok", false)` 同理。现在两腿都
+  `icmp ne 0` 收成 i1；`http_*` 结果形状的 `ok` 成员也改成 `bool`（推断与发射四处同步）。
+  顺带修好 **list 的 bool 元素读**：文本后端把 `i64` 调用结果标成 `i1`，clang 直接拒编
+  （`'%t6' defined with type 'i64' but expected 'i1'`），`get([true, false], 0)` 在
+  `--compile-text` 下根本编不出来。
 - **`get()` 的类型读器把 float 槽的位当 int64 返回。** `get(r, "ok", 0)` 在 `r` 的 `ok`
   是 float 时（`a / b` 永远是浮点除法，§1.6，所以凡是由除法得出的 `ok` 都是 float）读回
   double 的位模式 —— `3.0` 变成 `4613937818241073152`，`get(...) == 3` 在两个原生后端

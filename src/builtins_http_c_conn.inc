@@ -54,9 +54,7 @@ static int wait_readable(int fd, long deadline) {
         struct pollfd p = { .fd = fd, .events = POLLIN };
         int r = poll(&p, 1, (int)(left < 500 ? left : 500));
         /* 同 wait_writable:EINTR 重来,不算超时。 */
-        if (r < 0) { if (errno == EINTR) continue;
-                     fprintf(stderr, "[dbg] wait_readable poll r=%d errno=%d (%s)\n", r, errno, strerror(errno));
-                     return -1; }
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
         if (r == 0) continue;
         if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) return 0;
         if (p.revents & POLLIN) return 0;
@@ -178,12 +176,12 @@ static int tls_attach(Conn *c, const char *sni_host, long deadline) {
         int e = SSL_get_error(ssl, r);
         if (e == SSL_ERROR_WANT_READ)  { if (wait_readable(c->fd, step) != 0) { SSL_free(ssl); return -1; } continue; }
         if (e == SSL_ERROR_WANT_WRITE) { if (wait_writable(c->fd, step) != 0) { SSL_free(ssl); return -1; } continue; }
-        { unsigned long le = ERR_get_error(); char es[256] = "";
-          ERR_error_string(le, es);
-#ifndef NDEBUG
-          fprintf(stderr, "[dbg] tls handshake failed code=%d err=%lu (%s)\n", e, le, es);
-#endif
-        }
+        /* The caller turns this into "TLS handshake failed"; the SSL error
+         * queue is drained here so the next connection starts clean. A debug
+         * print of the code/queue used to sit beside this, and an -O2 build
+         * has no NDEBUG, so it leaked onto stderr for users. */
+        (void)e;
+        ERR_clear_error();
         SSL_free(ssl);
         return -1;
     }

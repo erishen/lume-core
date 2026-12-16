@@ -270,7 +270,7 @@ static Val lvcg_bi_io(CG *g, Node *n)
             if (ov.v) o = ov.v;
         }
         Type *ht = type_anon_struct();
-        type_add_member(ht, "ok", type_prim(TY_INT));
+        type_add_member(ht, "ok", type_prim(TY_BOOL));
         type_add_member(ht, "status", type_prim(TY_INT));
         type_add_member(ht, "body", type_prim(TY_STRING));
         type_add_member(ht, "err", type_prim(TY_STRING));

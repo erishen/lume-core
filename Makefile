@@ -1155,7 +1155,7 @@ else
 ZLIB_TEST := zlib-test
 endif
 
-test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity \
+test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity ssrf-parity \
       native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
@@ -1582,7 +1582,7 @@ todo:
 .PHONY: all build bin build-asan build-pack check dump vscode-cpp test clean asan native native-text \
          native-llvm native-bench native-consistency crypt-test crypto-test ed25519-test backend-parity pack packcheck \
          treecheck privacycheck privacy-audit ir-check check-inc-globs check-frag-refs \
-         check-file-size check-errv-frees special-fn-parity collection-key-parity try-parity bitops-parity print-parity \
+         check-file-size check-errv-frees special-fn-parity collection-key-parity try-parity bitops-parity print-parity ssrf-parity \
          letexpr-top-test letpat-test fuzz fuzz-ci fuzz-llvm fuzz-driver vm-reuse-test ai-verify ai-verify-loop for-in-gc-test \
          fsroot-test spawn-test check-rt-parts spawn-native-gate stream-native-gate unavailable-builtins-gate serve-sigpipe-gate http-stream-test check-version lib-compat lib-backends static-cache-test \
          ai-produce \
@@ -2212,6 +2212,10 @@ sse-stream-test: all
 # 见 tests/collection-key-parity.sh 与 src/cgcall_d_collections.inc 的门。
 collection-key-parity: all
 	@chmod +x tests/collection-key-parity.sh && LUME_BIN=./$(TARGET) ./tests/collection-key-parity.sh
+
+# SSRF 闸门：私网/回环/元数据地址在三后端必须同样被拒，allow_private 仍可放行。
+ssrf-parity: all
+	@chmod +x tests/ssrf-parity.sh && LUME_BIN=./$(TARGET) ./tests/ssrf-parity.sh
 
 # try() 捕获的消息与除零/取模守卫：两原生后端的真缺陷（段错误 / 报 inf），
 # 见 tests/try-parity.sh 与 src/rt_02_values_render.inc 的 lume_error_end_str。

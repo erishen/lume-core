@@ -1,3 +1,5 @@
+#include "http_ssrf.h"   /* shared SSRF gate with builtins_http_a_ssrf.inc */
+
 /* ---------------- SQLite (P6 three-backend parity, 2026-10-20) ----------------
  *
  * Native sql_query / sql_write / sql_tx_* — compiled only when the lume-core
@@ -473,6 +475,23 @@ void *lume_bi_http_get(const char *url, const void *opts)
     authority[hlen] = '\0';
     char host[256];
     int port = 80;
+    if (authority[0] == '[') {
+        /* Bracketed IPv6 literal: the brackets are URL syntax, so they must
+         * not reach the gate or getaddrinfo (see the same note in
+         * builtins_http_b_url.inc's url_parse). */
+        char *rb = strchr(authority, ']');
+        if (!rb) {
+            lume_http_result(m, 0, 0, "", "http_get(): invalid host");
+            return m;
+        }
+        *rb = '\0';
+        snprintf(host, sizeof host, "%s", authority + 1);
+        if (rb[1] == ':') {
+            long v = strtol(rb + 2, NULL, 10);
+            if (v > 0 && v <= 65535) port = (int)v;
+        }
+        goto host_ready;
+    }
     char *colon = strrchr(authority, ':');
     if (colon && strspn(colon + 1, "0123456789") == strlen(colon + 1)) {
         size_t hl = (size_t)(colon - authority);
@@ -481,8 +500,33 @@ void *lume_bi_http_get(const char *url, const void *opts)
     } else {
         strcpy(host, authority);
     }
+host_ready: /* C11: a label cannot be followed by a declaration */
+    ;
     const char *path = slash ? slash : "/";
     int allow_private = opts ? (int)lume_map_get_i(opts, "allow_private", 0) : 0;
+
+    /* The SSRF gate the interpreter applies (builtins_http_f_call.c's
+     * host_blocked): literal addresses and every resolved answer must be
+     * public unless the caller opted in. This bridge used to read
+     * allow_private and ignore it -- a compiled program reached 127.0.0.1 and
+     * 169.254.169.254 with no gate at all, while the same program interpreted
+     * was refused. One implementation, src/http_ssrf.h, shared by both lanes. */
+    if (!allow_private && lume_ssrf_host_blocked(host)) {
+        /* Same wording the interpreter prints (builtins_http_f_call.inc), host
+         * included, so a refused request reads the same in either lane. */
+        char rmsg[512];
+        snprintf(rmsg, sizeof rmsg,
+                 "http_get(): refused — %s resolves to a private/reserved address",
+                 host);
+        /* lume_map_put_s stores the pointer it is handed (it dups the key, not
+         * the value), so the message has to own its bytes: rmsg is a stack
+         * frame that dies on return, and the compiled script read "" back
+         * instead of the refusal. Every other err/body here is a literal or a
+         * heap buffer; this was the first one to hand over a local. */
+        lume_http_result(m, 0, 0, "",
+                         lume_alloc_str(rmsg, strlen(rmsg)));
+        return m;
+    }
 
     /* Proxy: mirror the interpreter's dead-proxy control. When a proxy is
      * configured and NO_PROXY does not bypass, route through it. */
@@ -583,7 +627,8 @@ void *lume_bi_http_get(const char *url, const void *opts)
     }
     resp[len] = '\0';
     close(fd);
-    (void)allow_private;  /* local/plain-http path does not re-check private addresses */
+    (void)allow_private;  /* the gate above already ran for this hop; redirects are not
+                           * followed by this bridge (it is a single-shot GET) */
 
     /* Parse status line + skip headers. */
     long status = 0;
