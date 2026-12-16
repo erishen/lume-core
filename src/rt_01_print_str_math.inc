@@ -96,6 +96,34 @@ static char *dup_str(const char *s)
     return lume_cstr_dup(s);
 }
 
+/* Defined in the error-handling section further down (rt.c keeps the
+ * sections in include order, and this one comes first). */
+void lume_error_set(const char *msg);
+
+/* `/` and `%` check the divisor, exactly as the interpreter does
+ * (interp_d_expr.inc: "division by zero" / "modulo by zero"). Compiled code
+ * emitted a bare fdiv/srem instead: `1 / 0` answered inf, `n % 0` was
+ * undefined (SIGFPE on the arm64 lane), and try(() => 1 / 0) reported
+ * success where the interpreter and docs/SPEC.md 6.3 answer
+ * {"ok":null,"err":"division by zero"}. Both hand back 0 after raising so
+ * the surrounding IR still has a value; lume_error_set already exits when
+ * no try() is active.
+ *
+ * INT64_MIN % -1 is C UB as well (the true quotient does not fit), and the
+ * interpreter's `ia % ib` would trip the same trap -- it answers 0 there. */
+double lume_div_guard(double a, double b)
+{
+    if (b == 0.0) { lume_error_set("division by zero"); return 0.0; }
+    return a / b;
+}
+
+int64_t lume_mod_guard(int64_t a, int64_t b)
+{
+    if (b == 0) { lume_error_set("modulo by zero"); return 0; }
+    if (b == -1) return 0;   /* INT64_MIN % -1 */
+    return a % b;
+}
+
 char *lume_bi_str_i64(int64_t v)
 {
     char buf[32];

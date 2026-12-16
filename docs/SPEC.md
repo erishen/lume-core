@@ -113,7 +113,11 @@ print(str(1 < 1.5));                 // true
 ### 1.6 `/` 是浮点除法，`%` 是整数取模
 
 - **`/` 永远是浮点除法**，即使两边都是 `int`：`7 / 2 == 3.5`。想要整数除法需自行约定。
-- 除以 `0` 报 `division by zero`；`% 0` 报 `modulo by zero`。
+- 除以 `0` 报 `division by zero`；`% 0` 报 `modulo by zero`。**三后端一致（2026-12-16 补原生）**：
+  两个原生后端原先发的是裸 `fdiv`/`srem` —— `1 / 0` 回 `inf`、`n % 0` 在 arm64 上直接
+  SIGFPE，且 `try(() => 1 / 0)` 报「成功」，与本节 §6.3 的示例冲突。现在两侧都过
+  `lume_div_guard` / `lume_mod_guard`，抛同一条消息、出错路径返回 `0`（`try()` 外
+  `lume_error_set` 仍直接退出）。`tests/try-parity.sh` 钉死。
 - **`%` 两侧都是 `int` 时结果仍是 `int`**，且沿用 C 的符号约定（结果取**被除数**的符号）：
 
 ```lume
@@ -125,7 +129,8 @@ print(str(7 % -3));                  // 1
 - **`%` 作用于 `float` 是错误**：`'%' does not apply to floats`。三后端消息已统一
   （原先 `--compile-llvm` 在更早的类型推断处报 `print() cannot print this value`，已修，见
   §8.1 第 1 条）。
-- ⚠️ 整数 `%` 若**任一侧**是 `int` 而溢出（如 `LLONG_MIN % -1`），行为未定义。
+- 整数 `%` 的 `LLONG_MIN % -1`（真实商放不进 `int64`）在 C 里是 UB，原生端
+  `lume_mod_guard` 直接给 `0`，解释器同答案（2026-12-16）。
 
 ### 1.7 一元负号保持数值类型
 
@@ -992,6 +997,17 @@ print(str(try(() => 42)));                         // {"ok":42,"err":null}
 
 `try` 是**唯一**的运行期错误捕获机制（没有 `try` 表达式、没有 `catch` 子句）。
 ⚠️ 它捕获的是**内建抛出的运行时错误**；类型检查失败在更早的阶段，不受它影响。
+
+**原生后端（2026-12-16 补齐）**：捕获到的消息可以正常读取。`str(r.err)` /
+`get(r, "err", null)` / `str(try(...))` / `if (r.err != null)` 在 `--compile-text` 与
+`--compile-llvm` 下与解释器逐字节一致（`tests/try-parity.sh`）。此前文本后端把
+`lume_error_end()` 的静态缓冲直接塞进对象槽（无 lume 字符串头），**任何**被捕获的错误
+都段错误；libLLVM 后端则因为读法走了 tag 严格的 obj 取器而打印 `null`。
+
+⚠️ 已知差异（未闭合）：`.ok` 的静态类型是 `fn` 的返回类型，而失败时它的值其实是
+`null`。原生端读 `.ok` 得到该类型的零值（`""` / `0`），所以失败分支里的
+`str(r.ok)` 是 `""` 而非 `"null"`，`if (r.ok == null)` 也**不会**成立。
+判断成败请用 `.err`（`if (r.err != null)`），它在三后端一致。
 
 #### `try()` 与 result-shaped 返回值（P20-4）
 

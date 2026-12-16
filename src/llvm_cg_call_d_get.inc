@@ -134,12 +134,9 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
             const char *sfn; Type *srty;
             if (shape->kind == TY_NULL) {
                 /* try()'s err member is exactly this shape: a string when
-                 * the lambda failed, a null obj when it did not. The
-                 * tag-strict obj getter would answer NULL for the string,
-                 * so the read goes through the any getter — rt.c keeps
-                 * lume_map_get_any for this slot (map_get_fn routes
-                 * TY_NULL there too). Mirror of codegen_call.c. */
-                sfn = "lume_map_get_any"; srty = type_anon_struct();
+                 * the lambda failed, a null obj when it did not. Boxed any
+                 * read, mirror of codegen_call.c (map_get_ty). */
+                sfn = "lume_map_get_slot"; srty = type_prim(TY_ANY);
             } else if (!get_flavour(shape, &sfn, &srty))
                 ERRV(g, "line %zu: get() cannot read a value of type %s",
                      line, ty_str(shape));
@@ -167,9 +164,8 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
             const char *dfn; Type *drty;
             if (d.ty->kind == TY_NULL) {
                 /* Same try()-err rule as the shape path above: a null
-                 * default reads the slot's string or null-obj payload,
-                 * never the tag-strict obj getter. */
-                fn = "lume_map_get_any"; rty = type_anon_struct();
+                 * default reads the cell as a boxed any. */
+                fn = "lume_map_get_slot"; rty = type_prim(TY_ANY);
             } else if (get_flavour(d.ty, &dfn, &drty)) { fn = dfn; rty = drty; }
         }
     }

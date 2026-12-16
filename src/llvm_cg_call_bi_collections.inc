@@ -405,7 +405,7 @@ static Val lvcg_bi_collections(CG *g, Node *n)
         if (!res) ERRV(g, "line %zu: try() could not call the function", n->line);
         LLVMValueRef emsg = LLVMBuildCall2(g->ab,
                 LLVMFunctionType(g->i8ptr, NULL, 0, 0),
-                rt_decl(g, "lume_error_end", g->i8ptr, NULL, 0),
+                rt_decl(g, "lume_error_end_str", g->i8ptr, NULL, 0),
                 NULL, 0, "terr");
         LLVMValueRef m = LLVMBuildCall2(g->ab,
                 LLVMFunctionType(g->i8ptr, NULL, 0, 0),

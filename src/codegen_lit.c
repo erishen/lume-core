@@ -24,6 +24,18 @@ Val cg_list_lit(CG *g, Node *n);
 static Val cg_map_lit(CG *g, Node *n);
 Val cg_map_or_struct_lit(CG *g, Node *n);
 static Val cg_struct_lit(CG *g, Node *n);
+/* Static type of the value map_get_fn(ty) hands back. Only TY_NULL differs:
+ * lume_map_get_slot boxes the cell with its tag intact, so the read is an
+ * `any`. That is the only representation that can carry try()'s err -- a
+ * string on failure, a null obj on success -- and still let every downstream
+ * reader (str/print, ==, match, insert) dispatch on the runtime tag. Typing
+ * it as anything container-ish made str(r.err) parse the message bytes as a
+ * LumeMap header (text backend segfault, libLLVM lane printing `null`). */
+Type *map_get_ty(Type *ty)
+{
+    return (ty && ty->kind == TY_NULL) ? type_prim(TY_ANY) : ty;
+}
+
 const char *list_push_fn(Type *ty);
 Type *list_type(void);
 const char *map_put_fn(Type *ty);
@@ -210,6 +222,12 @@ const char *rt_arg_type(Type *ty)
     /* A null value travels into the runtime as a null i8* -- the container
      * helpers store it under the obj slot, and slot_emit prints "null". */
     case TY_NULL:   return "i8*";
+    /* An any value is either a boxed LumeSlot* (map_get_slot, for-in, an
+     * any-typed receiver) or the same opaque pointer a container uses, so it
+     * crosses as i8* like both of those do. Spelling it i64 made the boxed
+     * read of try()'s err produce a call typed i64 that the next reader, e.g.
+     * str(), consumed as i8*. */
+    case TY_ANY:    return "i8*";
     default:        return "i64";
     }
 }
@@ -226,11 +244,10 @@ const char *map_get_fn(Type *ty)
     case TY_STRUCT:
     case TY_RESULT:
     case TY_ENUM:   return "lume_map_get_obj";
-    /* A null default (`get(m, k, null)`) reads through the any getter: it
-     * returns the obj payload (NULL for a null slot, absent key) and also a
-     * string when the slot is one -- which is what try()'s err slot needs
-     * (string on failure, null obj on success). */
-    case TY_NULL:   return "lume_map_get_any";
+    /* A TY_NULL cell (try()'s err: a string after a failure, a null obj
+     * otherwise) reads through the boxed any getter, and the emitted value
+     * has to be typed as any -- see map_get_ty. */
+    case TY_NULL:   return "lume_map_get_slot";
     default:        return NULL;
     }
 }

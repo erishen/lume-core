@@ -134,7 +134,7 @@ static void cg_json_struct(CG *g, Val sv, size_t line)
             char *kc = cg_string_val(g, st->names[i], strlen(st->names[i]));
             EMIT(g, "  call void @lume_srv_json_key(i8** %%p1, i64* %%p2, "
                     "i8* %s)\n", kc);
-            Type *ft = st->types[i];
+            Type *ft = map_get_ty(st->types[i]);   /* TY_NULL boxes into any */
             const char *gfn = map_get_fn(ft);
             const char *rty = ft->kind == TY_FLOAT ? "double" :
                               ft->kind == TY_STRING ? "i8*" : "i64";

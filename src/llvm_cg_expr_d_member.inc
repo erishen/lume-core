@@ -159,14 +159,17 @@ static Val cg_member_load(CG *g, Val obj, const char *name, Type *vt,
             ERRV(g, "line %zu: map field '%s' has no codegen type",
                  line, name);
 
+        /* The getter may answer a different static type than the declared
+         * field: map_get_ty turns a TY_NULL err cell into a boxed any. */
+        Type *et = map_get_ty(vt);
         LLVMTypeRef ret_ty, dflt_ty;
         LLVMValueRef dflt;
-        if (vt->kind == TY_FLOAT) {
+        if (et->kind == TY_FLOAT) {
             ret_ty = g->dbl;  dflt_ty = g->dbl;
             dflt = LLVMConstReal(g->dbl, 0.0);
-        } else if (vt->kind == TY_STRING || vt->kind == TY_LIST ||
-                   vt->kind == TY_STRUCT || vt->kind == TY_RESULT ||
-                   vt->kind == TY_ENUM  || vt->kind == TY_NULL) {
+        } else if (et->kind == TY_STRING || et->kind == TY_LIST ||
+                   et->kind == TY_STRUCT || et->kind == TY_RESULT ||
+                   et->kind == TY_ENUM  || et->kind == TY_ANY) {
             ret_ty = g->i8ptr; dflt_ty = g->i8ptr;
             dflt = LLVMConstNull(g->i8ptr);
         } else {
@@ -185,7 +188,7 @@ static Val cg_member_load(CG *g, Val obj, const char *name, Type *vt,
          * the backend's i1 bool representation. */
         if (vt->kind == TY_BOOL)
             call = LLVMBuildTrunc(g->ab, call, g->i1, "mf");
-        return val_make(vt, call);
+        return val_make(et, call);
     }
 
     struct_addr(g, &obj);

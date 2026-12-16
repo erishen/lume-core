@@ -34,6 +34,10 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i64 @lume_bi_int(double)\n");
     EMIT(g, "declare double @lume_bi_float(i64)\n");
     EMIT(g, "declare i64 @lume_bi_len_s(i8*)\n");
+    /* Arithmetic guards: both operators raise the interpreter's runtime error
+     * on a zero divisor instead of answering inf / trapping on srem. */
+    EMIT(g, "declare double @lume_div_guard(double, double)\n");
+    EMIT(g, "declare i64 @lume_mod_guard(i64, i64)\n");
 
     /* String tools (interpreter parity, builtins_str.c / builtins.c): string
      * parameters keep these out of the numeric table above, so they are
@@ -48,6 +52,13 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i8* @lume_bi_join(i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_replace(i8*, i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_substr(i8*, i64, i64)\n");
+    /* String encodings and time formatting: the interpreter has carried
+     * url_encode since 2026-12-12 and hex_decode since 2026-11-28, and
+     * SPEC §6.1 documents strftime with no interpreter-only caveat. Both
+     * emitters refused all three as unknown functions until 2026-12-16. */
+    EMIT(g, "declare i8* @lume_bi_url_encode(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_hex_decode(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_strftime(i8*, i64)\n");
     /* fmt_cents(cents, decimals) -> fixed-decimal string (P20-1, 2026-12-05);
      * two i64 params, string out — rides the substr branch shape. */
     EMIT(g, "declare i8* @lume_bi_fmt_cents(i64, i64)\n");
@@ -230,7 +241,6 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare double @lume_map_get_f(i8*, i8*, double)\n");
     EMIT(g, "declare i8* @lume_map_get_s(i8*, i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_map_get_obj(i8*, i8*, i8*)\n");
-    EMIT(g, "declare i8* @lume_map_get_any(i8*, i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_map_get_slot(i8*, i8*, i8*)\n");
     /* Cast accessors (int/float/str on a map + key): the interpreter's
      * value_from_map table, answering in the cast's own type whatever
@@ -287,6 +297,10 @@ void emit_builtin_declares(CG *g)
      * inside try() instead of exiting, and hands it back to the wrapper. */
     EMIT(g, "declare void @lume_error_begin()\n");
     EMIT(g, "declare i8* @lume_error_end()\n");
+    /* Copies the message into a real lume string (NULL when nothing fired):
+     * the map holds the pointer without copying, so the raw static buffer
+     * lume_error_end() returns is not storable as a value string. */
+    EMIT(g, "declare i8* @lume_error_end_str()\n");
     EMIT(g, "declare void @lume_error_set(i8*)\n");
 
     /* Native server runtime (src/bridge_native.c): the FFI surface that
@@ -519,12 +533,10 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
             const char *sfn; Type *srty;
             if (shape->kind == TY_NULL) {
                 /* try()'s err member is exactly this shape: a string when
-                 * the lambda failed, a null obj when it did not. The
-                 * tag-strict obj getter would answer NULL for the string,
-                 * so the read goes through the any getter — rt.c keeps
-                 * lume_map_get_any for this slot (map_get_fn routes
-                 * TY_NULL there too). */
-                sfn = "lume_map_get_any"; srty = type_anon_struct();
+                 * the lambda failed, a null obj when it did not. Neither
+                 * typed getter can serve both, so it reads as a boxed any
+                 * (map_get_ty) and every reader dispatches on the tag. */
+                sfn = "lume_map_get_slot"; srty = type_prim(TY_ANY);
             } else if (!get_flavour(shape, &sfn, &srty)) {
                 drop_vals(&m, &k, &d);
                 ERRV(g, "line %zu: get() cannot read a value of type %s",
@@ -556,9 +568,8 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
             const char *dfn; Type *drty;
             if (d.ty->kind == TY_NULL) {
                 /* Same try()-err rule as the shape path above: a null
-                 * default reads the slot's string or null-obj payload,
-                 * never the tag-strict obj getter. */
-                fn = "lume_map_get_any"; rty = type_anon_struct();
+                 * default reads the cell as a boxed any. */
+                fn = "lume_map_get_slot"; rty = type_prim(TY_ANY);
             } else if (get_flavour(d.ty, &dfn, &drty)) { fn = dfn; rty = drty; }
         }
     }

@@ -381,7 +381,7 @@ static Val cg_bi_collections(CG *g, Node *n)
         free(fnv.v);
         if (!res) ERRV(g, "line %zu: try() could not call the function", n->line);
         char *emsg = emit_instrf(g, type_prim(TY_STRING),
-                                 "call i8* @lume_error_end()");
+                                 "call i8* @lume_error_end_str()");
         if (!emsg) { free(res); ERRV(g, "line %zu: try() failed", n->line); }
 
         Val m = rt_call(g, type_anon_struct(), "lume_map_new", "");

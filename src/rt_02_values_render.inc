@@ -628,6 +628,22 @@ static int  g_in_try = 0;
 
 void lume_error_begin(void) { g_in_try = 1; g_native_err[0] = '\0'; }
 const char *lume_error_end(void) { g_in_try = 0; return g_native_err[0] ? g_native_err : NULL; }
+
+/* Same answer as lume_error_end(), but copied into a real lume string (heap
+ * with a header), or NULL when nothing fired. lume_error_end() hands back the
+ * static buffer above, and the { ok, err } map stores a value string WITHOUT
+ * copying it (map_put keeps only the key) -- so a compiled try(() => fn())
+ * used to put a bare char-array pointer into an object slot that the printer
+ * and the collector treat as a LumeStrHdr-headed string. The text backend
+ * segfaulted on every captured error (try(() => base64_decode("A")), even
+ * with a literal message); the libLLVM lane survived but printed `null`
+ * instead of the message. Both emitters call this one now (2026-12-16). */
+const char *lume_error_end_str(void)
+{
+    const char *m = lume_error_end();
+    if (!m) return NULL;
+    return lume_cstr_dup(m);
+}
 /* ============ 9. Error handling & list sort ============ */
 void lume_error_set(const char *msg)
 {
