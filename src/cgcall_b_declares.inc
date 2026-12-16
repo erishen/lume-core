@@ -28,7 +28,7 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i8* @lume_bi_str_i64(i64)\n");
     EMIT(g, "declare i8* @lume_bi_str_double(double)\n");
     EMIT(g, "declare i8* @lume_bi_str_bool(i64)\n");
-    EMIT(g, "declare i8* @lume_bi_cat(i8*, i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_cat(i8*, i8*, i64)\n");
     EMIT(g, "declare i8* @lume_rt_to_json_obj(i8*)\n");
     EMIT(g, "declare i8* @lume_rt_quote_str(i8*)\n");
     EMIT(g, "declare i64 @lume_bi_int(double)\n");

@@ -136,9 +136,12 @@ static Val cg_binary(CG *g, Node *n)
                              "call i8* @lume_slot_str_scalar(i8* %s)", a.v);
             if (!av) { free(a.v); free(b.v); free(bv); return (Val){ NULL, NULL, 0 }; }
         }
+        /* The source line rides along: a null operand is a runtime error the
+         * interpreter reports as "line N: operator needs numbers", and try()
+         * captures that text verbatim. */
         char *r = emit_instrf(g, type_prim(TY_STRING),
-                              "call i8* @lume_bi_cat(i8* %s, i8* %s)",
-                              av, bv);
+                              "call i8* @lume_bi_cat(i8* %s, i8* %s, i64 %zu)",
+                              av, bv, n->line);
         free(a.v); free(b.v);
         if (av != a.v) free(av);
         if (bv != b.v) free(bv);

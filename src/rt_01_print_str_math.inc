@@ -184,8 +184,26 @@ char *lume_bi_num_str_f(double v)
  * the old pointer->length registry. lume_str_len() reads the header directly;
  * plain C strings kept inside this TU still fall back to strlen(). */
 
-char *lume_bi_cat(const char *a, const char *b)
+char *lume_bi_cat(const char *a, const char *b, int64_t line)
 {
+    /* A null *string* operand is not an empty string: the interpreter's `+`
+     * rejects it, while the native backends used to take lume_str_len(NULL)
+     * == 0 and quietly concatenate to "". That made `"host=" + env("UNSET")`
+     * fail in the interpreter and print "host=" when compiled -- a missing
+     * config value silently becoming empty instead of failing loudly.
+     *
+     * The message carries the operator's source line because the interpreter's
+     * does (`vm_set_error` formats "line %zu: ..." for operator errors), and
+     * try() captures that text verbatim; line 0 means "no line known".
+     * Outside try() lume_error_set prints and exits (rt_02). */
+    if (!a || !b) {
+        char msg[80];
+        if (line > 0)
+            snprintf(msg, sizeof msg, "line %lld: operator needs numbers",
+                     (long long)line);
+        lume_error_set(line > 0 ? msg : "operator needs numbers");
+        return lume_alloc_str(NULL, 0);
+    }
     size_t na = (size_t)lume_str_len(a);
     size_t nb = (size_t)lume_str_len(b);
     char *p = lume_alloc_str(NULL, na + nb);

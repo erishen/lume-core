@@ -120,13 +120,18 @@ static Val cg_binary(CG *g, Node *n)
             if (!fn) fn = LLVMAddFunction(g->mod, "lume_slot_str_scalar", sft);
             av = LLVMBuildCall2(g->ab, sft, fn, (LLVMValueRef[]){ a.v }, 1, "astr");
         }
-        LLVMTypeRef at[2] = { g->i8ptr, g->i8ptr };
-        LLVMTypeRef ft = LLVMFunctionType(g->i8ptr, at, 2, 0);
+        /* Third argument is the operator's source line: a null operand is a
+         * runtime error the interpreter reports as "line N: operator needs
+         * numbers", and try() captures that text verbatim. */
+        LLVMTypeRef at[3] = { g->i8ptr, g->i8ptr, g->i64 };
+        LLVMTypeRef ft = LLVMFunctionType(g->i8ptr, at, 3, 0);
         LLVMValueRef fn = LLVMGetNamedFunction(g->mod, "lume_bi_cat");
         if (!fn) fn = LLVMAddFunction(g->mod, "lume_bi_cat", ft);
         return val_make(type_prim(TY_STRING),
                         LLVMBuildCall2(g->ab, ft, fn,
-                                       (LLVMValueRef[]){ av, bv }, 2, "cat"));
+                                       (LLVMValueRef[]){ av, bv,
+                                           LLVMConstInt(g->i64, (unsigned long long)n->line, 0) },
+                                       3, "cat"));
     }
 
     if (n->as.binary.op >= OP_EQ && n->as.binary.op <= OP_GE) {

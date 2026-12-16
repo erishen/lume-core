@@ -23,6 +23,12 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`"字符串" + null` 不再静默拼成空串。** `env()` 取未设置的变量按 §6.1 返回 `null`，
+  解释器的 `+` 会报 `line N: operator needs numbers`，两个原生后端却按
+  `lume_str_len(NULL) == 0` 拼成 `"host="` —— 一个缺失的配置值被悄悄当成空串。现在
+  `lume_bi_cat` 拒绝 null 操作数并抛同一条消息，行号由发射端传入
+  （`lume_bi_cat(a, b, line)`），`try()` 捕获的文本与解释器逐字节相同。真·空串不受影响。
+  `tests/try-parity.sh` 加 3 条 agree + 1 条 dies（SPEC §1.7b）。
 - **`print()` 变参在两个原生后端补齐 —— 之前只肯收一个实参。** 解释器的 `print` 一直是
   变参的（`src/builtins_a_conv.inc` 的 `native_print`：每个实参依次写出、之间一个空格、
   整行一个换行），两个原生后端却写死 `print() takes exactly one argument`，于是

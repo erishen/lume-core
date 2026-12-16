@@ -167,6 +167,23 @@ agree div-clean        'print(str(7 / 2)); print(str(1.0 / 4.0));' '3.5
 agree mod-clean        'print(str(10 % 3)); print(str(-7 % 2));' '1
 -1'
 
+# --- `string + null` is an error, not "". ---------------------------------
+# env() of an unset name is null (SPEC 6.1); the interpreter's `+` rejects a
+# null string operand, while the native lanes took lume_str_len(NULL) == 0 and
+# concatenated to "" -- so a missing config value silently became empty when
+# compiled. lume_bi_cat now raises the interpreter's message, line prefix and
+# all (the line is passed in by the emitter, which is why the signature carries
+# one), so try() captures the same text.
+agree concat-null-env  'let r = try(() => "host=" + env("LUME_TRY_PARITY_UNSET"));
+print(str(r.err));' 'line 1: operator needs numbers'
+agree concat-null-var  'let s: string = null;
+let r = try(() => "a" + s);
+print(str(r));' '{"ok":null,"err":"line 2: operator needs numbers"}'
+agree concat-clean     'print("a" + "b"); print(str(1) + "-" + str(2));' 'ab
+1-2'
+
+dies concat-null-fatal 'let s: string = null; print("a" + s);' 'operator needs numbers'
+
 dies div-zero-fatal    'print(1 / 0);'      'division by zero'
 dies mod-zero-fatal    'print(10 % 0);'     'modulo by zero'
 
