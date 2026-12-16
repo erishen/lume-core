@@ -23,6 +23,13 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`get()` 的类型读器把 float 槽的位当 int64 返回。** `get(r, "ok", 0)` 在 `r` 的 `ok`
+  是 float 时（`a / b` 永远是浮点除法，§1.6，所以凡是由除法得出的 `ok` 都是 float）读回
+  double 的位模式 —— `3.0` 变成 `4613937818241073152`，`get(...) == 3` 在两个原生后端
+  恒 `false`，解释器是 `3.0 == 3` → `true`。`lume_map_get_f` 同样把 int 槽的位当 double
+  （`3` 读成 denormal），容器槽还会把指针当 double。现在两个读器都按**槽的运行时 tag**
+  分派：float 槽进 int 读器按 `int()` 截断、int 槽进 float 读器加宽、字符串/容器维持各自
+  类型的零值。`tests/collection-key-parity.sh` 加 2 条对拍。
 - **`"字符串" + null` 不再静默拼成空串。** `env()` 取未设置的变量按 §6.1 返回 `null`，
   解释器的 `+` 会报 `line N: operator needs numbers`，两个原生后端却按
   `lume_str_len(NULL) == 0` 拼成 `"host="` —— 一个缺失的配置值被悄悄当成空串。现在
