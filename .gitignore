@@ -89,3 +89,8 @@ src/out/
 .codex/
 .cursor/
 tx-cleanup.db
+# SQLite files the smoke fixtures create in the repo root (tests/sqlite.lume,
+# tests/txq-smoke.lume); they are run artifacts, never sources.
+*.db
+*.db-journal
+*.sqlite
