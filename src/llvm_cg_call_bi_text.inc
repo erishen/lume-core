@@ -39,6 +39,23 @@ static Val lvcg_bi_text(CG *g, Node *n)
         return val_make(type_prim(TY_STRING), r);
     }
 
+    /* num_str(x) — full-precision round-trip, mirroring the text backend. */
+    if (strcmp(bname, "num_str") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: num_str() needs a number", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        const char *fn = NULL;
+        LLVMTypeRef at = NULL;
+        if (a.v && a.ty && a.ty->kind == TY_INT)        { fn = "lume_bi_num_str_i"; at = g->i64; }
+        else if (a.v && a.ty && a.ty->kind == TY_FLOAT) { fn = "lume_bi_num_str_f"; at = g->dbl; }
+        if (!fn) ERRV(g, "line %zu: num_str() needs a number", n->line);
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, &at, 1, 0),
+                                        rt_decl(g, fn, g->i8ptr, &at, 1),
+                                        (LLVMValueRef[]){ a.v }, 1, "ns");
+        if (!r) ERRV(g, "line %zu: num_str() failed", n->line);
+        return val_make(type_prim(TY_STRING), r);
+    }
+
     /* url_encode(s) / hex_decode(s) / strftime(fmt, ts) — the three string
      * builtins the interpreter has had since 2026-11-28 / 2026-12-12 and
      * this backend never learned: they answered "call to unknown function",

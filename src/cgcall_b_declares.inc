@@ -36,6 +36,8 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i64 @lume_bi_len_s(i8*)\n");
     /* Arithmetic guards: both operators raise the interpreter's runtime error
      * on a zero divisor instead of answering inf / trapping on srem. */
+    EMIT(g, "declare i8* @lume_bi_num_str_i(i64)\n");
+    EMIT(g, "declare i8* @lume_bi_num_str_f(double)\n");
     EMIT(g, "declare double @lume_div_guard(double, double)\n");
     EMIT(g, "declare i64 @lume_mod_guard(i64, i64)\n");
 

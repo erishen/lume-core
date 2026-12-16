@@ -140,6 +140,30 @@ char *lume_bi_str_double(double v)
 
 char *lume_bi_str_bool(int64_t v) { return dup_str(v ? "true" : "false"); }
 
+/* num_str(x): the round-trip spelling, not the display one (interpreter
+ * native_num_str in builtins_d_seq.inc). str() keeps %g's ~6 significant
+ * digits, which is fine for a human and lossy for a JSON pipeline or another
+ * host, so num_str walks %.15g -> %.16g -> %.17g and stops at the first
+ * spelling strtod() restores bit for bit. Integers stay exact. */
+char *lume_bi_num_str_i(int64_t v)
+{
+    char buf[32];
+    snprintf(buf, sizeof buf, "%lld", (long long)v);
+    return dup_str(buf);
+}
+
+char *lume_bi_num_str_f(double v)
+{
+    char buf[64];
+    int exact = 0;
+    for (int p = 15; p <= 17 && !exact; p++) {
+        snprintf(buf, sizeof buf, "%.*g", p, v);
+        if (strtod(buf, NULL) == v) exact = 1;
+    }
+    if (!exact) snprintf(buf, sizeof buf, "%.17g", v);   /* nan / inf */
+    return dup_str(buf);
+}
+
 /* P13: every string crossing the IR boundary carries its byte length in
  * the header, so bridges no longer need an explicit i64 length argument or
  * the old pointer->length registry. lume_str_len() reads the header directly;

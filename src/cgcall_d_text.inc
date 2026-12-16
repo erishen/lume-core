@@ -39,6 +39,28 @@ static Val cg_bi_text(CG *g, Node *n)
         if (!r.v) ERRV(g, "line %zu: %s() failed", n->line, bname);
         return r;
     }
+    /* num_str(x) — full-precision round-trip. Dispatched on the argument's
+     * static type (the interpreter dispatches on the runtime one), and on
+     * anything else refused the way the interpreter refuses it. */
+    if (strcmp(bname, "num_str") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: num_str() needs a number", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        const char *fn = NULL;
+        if (a.v && a.ty && a.ty->kind == TY_INT)        fn = "lume_bi_num_str_i";
+        else if (a.v && a.ty && a.ty->kind == TY_FLOAT) fn = "lume_bi_num_str_f";
+        if (!fn) {
+            free(a.v);
+            ERRV(g, "line %zu: num_str() needs a number", n->line);
+        }
+        const char *aty = a.ty->kind == TY_FLOAT ? "double" : "i64";
+        char *r = emit_instrf(g, type_prim(TY_STRING),
+                              "call i8* @%s(%s %s)", fn, aty, a.v);
+        free(a.v);
+        if (!r) ERRV(g, "line %zu: num_str() failed", n->line);
+        return val_take(type_prim(TY_STRING), r);
+    }
+
     /* url_encode(s) / hex_decode(s) / strftime(fmt, ts) — the three string
      * builtins the interpreter has had since 2026-11-28 / 2026-12-12 and
      * this backend never learned: they answered "call to unknown function",

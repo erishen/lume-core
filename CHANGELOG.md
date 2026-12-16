@@ -8,6 +8,10 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **四个解释器内建补上原生桥**：`num_str`（2026-12-03 的全精度往返格式化）也一起补了 ——
+  缺失时两个原生后端在 `call to unknown function` 上直接拒绝，把数字交给 JSON 管道或
+  另一个宿主就只能跑解释器。`num_str(i)` 精确十进制、`num_str(f)` 走
+  `%.15g → %.16g → %.17g` 逐档试探到 `strtod()` 位级还原（`str()` 仍是紧凑的 `%g`）。
 - **三个解释器内建补上原生桥**：`url_encode`（2026-12-12 sitemap/canonical 用途）、
   `hex_decode`（2026-11-28 SigV4 派生密钥链）、`strftime`（格式 + 时间戳）。三者早就
   在 `interp_g_seed.inc` 与类型检查里注册，但两个原生后端都报 `call to unknown
@@ -28,7 +32,7 @@ All notable changes to Lume are documented here. The format follows
   且 `err` 槽按**装箱 any** 读（两后端新增 `map_get_ty`，`TY_NULL` 槽统一走
   `lume_map_get_slot`；`rt_arg_type(TY_ANY)` 也补成 `i8*`，否则读出的调用被标成 i64）。
   `str(r.err)` / `get(r,"err",null)` / `str(try(...))` / `if (r.err != null)` 三后端
-  逐字节一致。新增 `make try-parity`（15 条对拍 + 3 条必死，挂在 `make test` 下）。
+  逐字节一致。新增 `make try-parity`（23 条对拍 + 3 条必死，挂在 `make test` 下）。
   ⚠️ 仍存的差异：`.ok` 在失败时的静态类型仍是 `fn` 的返回类型，原生读出来是零值
   （`""`/`0`）而不是 `null`，判断成败请用 `.err`（SPEC §6.3 已记）。
 - **`/` 与 `%` 不再跳过除数为 0 的检查。** 解释器抛 `division by zero` /
