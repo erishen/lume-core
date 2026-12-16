@@ -77,10 +77,12 @@
             if (strcmp(name, "http_get") == 0 &&
                 n->as.call.argc >= 1 && n->as.call.argc <= 2) {
                 /* Give the result a shape so get(r,"ok"/"status"/...) infers
-                 * the same type the emitters read: ok/status are int slots
-                 * (lume_map_put_b/i → lume_map_get_i), body/err strings. */
+                 * the same type the emitters read: ok is a bool (the bridge
+                 * calls lume_map_put_b; reading it as int made `str(r.ok)`
+                 * print "0"/"1" where the interpreter prints "false"/"true"),
+                 * status an int, body/err strings. */
                 Type *ht = type_anon_struct();
-                type_add_member(ht, "ok", type_prim(TY_INT));
+                type_add_member(ht, "ok", type_prim(TY_BOOL));
                 type_add_member(ht, "status", type_prim(TY_INT));
                 type_add_member(ht, "body", type_prim(TY_STRING));
                 type_add_member(ht, "err", type_prim(TY_STRING));

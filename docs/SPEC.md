@@ -945,7 +945,7 @@ print(str(strftime("%Y", 0)));         // 1970
 | `len(x)` | 1 参 | `int` | 字符串/列表/map 的长度；map 字面量与 `type` 声明 struct 都按键数算（`len({a:1,b:2})` 是 `2`，三后端一致，2026-12-16 补原生）；fn/namespace/enum 这类指针值原生拒绝（解释器同样无意义）；⚠️ **其余标量静默返回 `0`** |
 | `keys(m)` | 1 参 | `string[]` | ⚠️ **只接受 map**，传 list 报 `keys() expects a map`；`type` 声明 struct 也是 map（§3.6），原生先装箱成 map 再取键，与解释器一致（2026-12-16） |
 | `get(m, k)` | 2 参 | 任何 | 键必须与接收者配对：map 要**字符串键**、list 要**整数下标**（浮点下标按解释器口径截断）；不配对三后端都拒绝，原生是编译期 `get() needs a string key` / `get() needs an int index`（2026-12-16）。解释器缺键返回 `null`；原生缺键返回该值类型的零值（要 null 语义用三参数 `null` 默认） |
-| `get(m, k, d)` | 3 参 | 任何 | 缺键返回 `d`（更安全，推荐）；`d` 为 `null` 时三后端一致（原生走 obj 读，null 槽与缺键都读回空指针，2026-10-13 补齐）；**原生按 `d` 的类型选读器、按槽的运行时 tag 取值（2026-12-16）**：`int` 读器遇到 float 槽按 `int()` 截断、`float` 读器遇到 int 槽加宽，不再把 double 的位当 int64 返回（此前 `get(resultOfDivide, "ok", 0)` 得到 `4613937818241073152`）。接收者静态形状已知且 `d` 类型不符时仍是编译期拒绝；形状未知（如 `Result`）时想让非整数结果原样返回，用同型默认（`get(r, "ok", 0.0)`） |
+| `get(m, k, d)` | 3 参 | 任何 | 缺键返回 `d`（更安全，推荐）；`d` 为 `null` 时三后端一致（原生走 obj 读，null 槽与缺键都读回空指针，2026-10-13 补齐）；**原生按 `d` 的类型选读器、按槽的运行时 tag 取值（2026-12-16）**：`int` 读器遇到 float 槽按 `int()` 截断、`float` 读器遇到 int 槽加宽，不再把 double 的位当 int64 返回（此前 `get(resultOfDivide, "ok", 0)` 得到 `4613937818241073152`）。**`bool` 读器读出的仍是 `bool`**：槽里存 1/0，两个原生后端把结果 `icmp ne 0` 收成 i1（此前 `str(get(m, "b"))` 打印 `"1"`、解释器打印 `"true"`；`str(r.ok)` 因此整片不一致）。list 的 bool 元素读也走同一收窄——此前文本后端把 `i64` 结果标成 `i1`，clang 直接拒编（`defined with type 'i64' but expected 'i1'`）。接收者静态形状已知且 `d` 类型不符时仍是编译期拒绝；形状未知（如 `Result`）时想让非整数结果原样返回，用同型默认（`get(r, "ok", 0.0)`） |
 
 **静态形状派发**（2026-10-14）：`k` 是**字符串字面量**时，原生后端按 `m` 的静态形状里该键的
 value type 选择运行时 getter（`lume_map_get_s/_f/_i/_obj`）——map 字面量的键集、或声明式
@@ -1364,8 +1364,17 @@ let r = http_patch(url,  ... 同 post,带 body);
   外层读 `status`/`body` 拿到默认值，产生「HTTP 0」误报；详见 §6.3 的 P20-4 小节。
   只有 `--no-net` / `LUME_NO_NET=1` 的总闸会抛 VM error，可被 `try()` 接住。
 - **SSRF 闸门默认开着**：回环、`localhost`、链路本地（`169.254.0.0/16` 云元数据）、
-  私网、CGNAT（`100.64/10`）在**开 socket 之前**拒绝；userinfo 里藏目标（`http://ok@127.0.0.1/`）
+  私网、CGNAT（`100.64/10`）、`0.0.0.0/8`（"this network"）在**开 socket 之前**拒绝；userinfo 里藏目标（`http://ok@127.0.0.1/`）
   一样拒。域名**解析后逐个 IP 判**。
+- **闸门三后端同一份实现（2026-12-16）**：判定逻辑在 `src/http_ssrf.h`（`static inline`），
+  解释器与编译产物（`--compile-text` / `--compile-llvm`）共用。此前原生 `http_get` 读了
+  `allow_private` 就丢弃，**编译出来的程序可以直连 `127.0.0.1` 与 `169.254.169.254`**，
+  而同一份脚本在解释器下被拒——安全边界分裂，不是输出字节差异。现在两边都拒，`err` 文案
+  逐字相同（`http_get(): refused — <host> resolves to a private/reserved address`）；
+  `allow_private: true` 仍是显式逃逸口。`tests/ssrf-parity.sh`（`make ssrf-parity`）钉死这一点。
+- **IPv6 字面量按 URL 语法剥括号**：`http://[::1]:9/` 的 `host` 存成 `::1`。此前括号被
+  原样传给 `inet_pton`/`getaddrinfo`，两边都解析失败——闸门因此「看不见」这个地址
+  （`[::1]` 既不是私网也无法解析），错误却报成 `name lookup failed for [::1]`。
 - `body` 只被 `post`/`put`/`patch` 读；单个 body 上限 1 MiB，超了报错不截断。
 - 带 body 的方法**自动补 `Content-Length`**；自己写过就不再补（两个同名头是请求走私诱饵）。
 - 重定向最多 5 跳，每跳重过闸门。`301`/`302`/`303` 把带 body 的方法降级成 `GET` 并丢掉

@@ -43,9 +43,16 @@ static int url_parse(const char *url, char *hostbuf, size_t hostsz, Url *u) {
     if (auth[0] == '[') { /* IPv6 字面量:']' 之前都是 host */
         const char *cb = memchr(auth, ']', alen);
         if (!cb) return -1;
-        size_t hlen = (size_t)(cb + 1 - auth);
-        if (hlen == 0 || hlen >= hostsz) return -1;
-        memcpy(hostbuf, auth, hlen);
+        /* The brackets are URL syntax, not part of the address: keep them and
+         * inet_pton/getaddrinfo both fail, which silently walked around the
+         * private-address gate ([::1] is not "private" if nothing can parse
+         * it) and then reported "name lookup failed for [::1]". Store the bare
+         * literal; error messages then name the address the user typed into
+         * the brackets, and the gate and the resolver both see a real IPv6
+         * address. */
+        size_t hlen = (size_t)(cb - auth - 1);
+        if (hlen == 0 || hlen + 1 >= hostsz) return -1;
+        memcpy(hostbuf, auth + 1, hlen);
         hostbuf[hlen] = '\0';
         u->host = hostbuf;
         if (cb[1] == ':') {

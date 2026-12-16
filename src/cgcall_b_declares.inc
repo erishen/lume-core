@@ -416,6 +416,12 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
      * that flavour, spelled below). */
     const char *fn = "lume_map_get_i";
     Type *rty = type_prim(TY_INT);
+    /* A bool-typed read answers i1, like every other bool in the IR: the
+     * getters are the integer ones, so the result is narrowed below. Leaving
+     * it as an i64 made `str(get(m, "b"))` print "1" where the interpreter
+     * prints "true" -- the whole Result surface (str(r.ok), json(r)) differed
+     * on a byte-for-byte comparison of the three backends. */
+    int want_bool = 0;
     if (m.ty && m.ty->kind == TY_ANY &&
         knode && knode->type == N_LITERAL && knode->as.lit.kind == LIT_NUM &&
         !knode->as.lit.is_float) {
@@ -487,11 +493,10 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
             }
             /* The result keeps the default's own type where codegen has one:
              * a [] default reads a json array back as a list, a {} default an
-             * anonymous map, a string default a string. BOOL keeps the
-             * get_flavour mapping (an int read), matching get() on a typed
-             * map, so `get(j, "ok", false)` prints "1" the same way
-             * `get(m, "ok", false)` does on a literal map. */
+             * anonymous map, a string default a string. BOOL reads through the
+             * integer getter and is narrowed back to i1 (see want_bool). */
             rty = d.ty && d.ty->kind != TY_BOOL ? d.ty : srty;
+            if (d.ty && d.ty->kind == TY_BOOL) want_bool = 1;
         } else {
             /* No default (or an any default): read the cell back boxed
              * as its own tag — the interpreter's dynamic read. Kept in
@@ -525,10 +530,21 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                           et && et->kind == TY_FLOAT ? "double" :
                           (!et || et->kind == TY_ANY) ? "i8*" : "i64";
         Type *lrty = et && et->kind != TY_ANY ? et : any_type();
-        char *call = emit_instrf(g, lrty,
+        /* A bool element reads through the integer accessor (a slot stores
+         * bool as 1/0) and is narrowed to i1 afterwards. Declaring the call
+         * itself as i1 typed the result wrong and clang rejected the module
+         * ("'%t6' defined with type 'i64' but expected 'i1'"), so a bool list
+         * could not be indexed at all on this backend. */
+        int narrow = et && et->kind == TY_BOOL;
+        char *call = emit_instrf(g, narrow ? type_prim(TY_INT) : lrty,
                                  "call %s @%s(i8* %s, i64 %s)",
                                  art, atfn, m.v, k.v);
         free(m.v); free(k.v); free(d.v);
+        if (narrow) {
+            char *b = emit_instrf(g, lrty, "icmp ne i64 %s, 0", call);
+            free(call);
+            return val_take(lrty, b);
+        }
         return val_take(lrty, call);
     } else {
         if (shape && shape->kind != TY_ANY) {
@@ -552,6 +568,7 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                      line, ty_str(d.ty), knode->as.lit.text, ty_str(shape));
             }
             fn = sfn; rty = srty;
+            if (shape->kind == TY_BOOL) want_bool = 1;
         } else if (m.ty && m.ty->kind == TY_STRUCT && !m.ty->name &&
                    struct_common_shape(m.ty) == NULL && !d.v) {
             /* Undeclared struct receiver (a list-of-maps literal element,
@@ -572,7 +589,10 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                 /* Same try()-err rule as the shape path above: a null
                  * default reads the cell as a boxed any. */
                 fn = "lume_map_get_slot"; rty = type_prim(TY_ANY);
-            } else if (get_flavour(d.ty, &dfn, &drty)) { fn = dfn; rty = drty; }
+            } else if (get_flavour(d.ty, &dfn, &drty)) {
+                fn = dfn; rty = drty;
+                if (d.ty->kind == TY_BOOL) want_bool = 1;
+            }
         }
     }
 
@@ -599,6 +619,12 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
     Val r = rt_call(g, rty, fn, "i8* %s, i8* %s, %s", m.v, k.v, darg);
     drop_vals(&m, &k, &d);
     if (!r.v) ERRV(g, "line %zu: get() failed", line);
+    if (want_bool) {
+        char *b = emit_instrf(g, type_prim(TY_BOOL), "icmp ne i64 %s, 0", r.v);
+        free(r.v);
+        r.ty = type_prim(TY_BOOL);
+        r.v = b;
+    }
     return r;
 }
 

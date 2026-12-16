@@ -42,6 +42,11 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
      * the *default*, and the int read when neither says. */
     const char *fn = "lume_map_get_i";
     Type    *rty = type_prim(TY_INT);
+    /* A bool-typed read answers i1 (see the text emitter's copy): the getters
+     * are the integer ones, so the result is narrowed to i1 after the call --
+     * rty itself stays INT, because the default operand is typed from rty and
+     * the helper takes an i64 default. */
+    int want_bool = 0;
     if (m.ty && m.ty->kind == TY_ANY &&
         knode && knode->type == N_LITERAL && knode->as.lit.kind == LIT_NUM &&
         !knode->as.lit.is_float) {
@@ -96,6 +101,7 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                 ERRV(g, "line %zu: get() cannot read a %s off an any value",
                      line, ty_str(d.ty));
             rty = d.ty->kind != TY_BOOL ? d.ty : srty;
+            if (d.ty->kind == TY_BOOL) want_bool = 1;
         } else {
             /* No default (or an any default): read the cell back boxed
              * as its own tag — the interpreter's dynamic read. Kept in
@@ -124,10 +130,17 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                             (!et || et->kind == TY_ANY) ? g->i8ptr : g->i64;
         Type *rty = et && et->kind != TY_ANY ? et : any_type();
         LLVMTypeRef pat[2] = { g->i8ptr, g->i64 };
+        /* A bool element reads through the integer accessor and is narrowed
+         * to i1 afterwards; declaring the call itself as i1 mismatched the
+         * helper's i64 return (mirror of the text emitter's fix). */
+        int narrow = et && et->kind == TY_BOOL;
         LLVMValueRef rv = LLVMBuildCall2(g->ab,
-                            LLVMFunctionType(rty_t, pat, 2, 0),
-                            rt_decl(g, atfn, rty_t, pat, 2),
+                            LLVMFunctionType(narrow ? g->i64 : rty_t, pat, 2, 0),
+                            rt_decl(g, atfn, narrow ? g->i64 : rty_t, pat, 2),
                             (LLVMValueRef[]){ m.v, k.v }, 2, "gl");
+        if (narrow)
+            return val_make(rty, LLVMBuildICmp(g->ab, LLVMIntNE, rv,
+                                               LLVMConstInt(g->i64, 0, 0), "gb"));
         return val_make(rty, rv);
     } else {
         if (shape && shape->kind != TY_ANY) {
@@ -146,6 +159,7 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                 ERRV(g, "line %zu: get() default is %s but key %s holds %s",
                      line, ty_str(d.ty), knode->as.lit.text, ty_str(shape));
             fn = sfn; rty = srty;
+            if (shape->kind == TY_BOOL) want_bool = 1;
         } else if (m.ty && m.ty->kind == TY_STRUCT && !m.ty->name &&
                    struct_common_shape(m.ty) == NULL && !d.v) {
             /* Undeclared struct receiver (a list-of-maps literal element,
@@ -166,7 +180,10 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                 /* Same try()-err rule as the shape path above: a null
                  * default reads the cell as a boxed any. */
                 fn = "lume_map_get_slot"; rty = type_prim(TY_ANY);
-            } else if (get_flavour(d.ty, &dfn, &drty)) { fn = dfn; rty = drty; }
+            } else if (get_flavour(d.ty, &dfn, &drty)) {
+                fn = dfn; rty = drty;
+                if (d.ty->kind == TY_BOOL) want_bool = 1;
+            }
         }
     }
     if (d.v && d.ty && d.ty->kind == TY_BOOL)
@@ -181,6 +198,10 @@ static Val emit_get_call(CG *g, Node *mnode, Node *knode, Node *dnode,
                            d.v ? d.v : get_zero_default(g, rty) };
     Val r = rt_call(g, rty, fn, 3, ats, vs);
     if (!r.v) ERRV(g, "line %zu: get() failed", line);
+    if (want_bool)
+        return val_make(type_prim(TY_BOOL),
+                        LLVMBuildICmp(g->ab, LLVMIntNE, r.v,
+                                      LLVMConstInt(g->i64, 0, 0), "gb"));
     return r;
 }
 

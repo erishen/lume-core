@@ -121,7 +121,9 @@ static int open_conn(Url *u, const char *proxy, Conn *c, long deadline) {
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         if (connect_with_deadline(fd, r->ai_addr, r->ai_addrlen, deadline) != 0) {
-            fprintf(stderr, "[dbg] connect(%s) errno=%d %s\n", chost, errno, strerror(errno));
+            /* No debug print here: every caller already reports the failure
+             * ("http_get(): cannot reach ..."), and an -O2 build carries no
+             * NDEBUG, so an unconditional fprintf(stderr) reached users. */
             close(fd);
             fd = -1;
             continue;
