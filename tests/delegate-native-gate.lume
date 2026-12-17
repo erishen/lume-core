@@ -1,0 +1,16 @@
+// tests/delegate-native-gate.lume — C delegate emitter-gate POSITIVE control.
+//
+// Runs on the interpreter leg with --delegate. Proves the interpreter can
+// still call delegate_status when the VM gate is opened, so the emitter gate
+// (which keeps delegate out of the native backends) was not achieved by
+// removing delegate_* from the language entirely. delegate_status is a
+// read-only local lookup; with DELEGATE_TASK_DIR pointed at an empty temp dir
+// it reports "task not found" deterministically without any executor call.
+//
+// Output must be deterministic.
+let r = delegate_status("deadbeef");
+if (!get(r, "ok", false) && str(get(r, "err", "")) == "task not found: deadbeef") {
+    print("PASS interpreter delegate available");
+} else {
+    print("FAIL interpreter delegate unavailable", r);
+}

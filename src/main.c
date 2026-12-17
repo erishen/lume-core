@@ -151,6 +151,14 @@ static void usage(const char *prog) {
 "            (PEER_ROOT/PEER_PRIVKEY) are not yet supported in the\n"
 "            builtins — use lib/peer.lume for those. The channel is\n"
 "            signed but NOT encrypted (lume http_* has no custom CA).\n"
+"  --delegate allow task delegation to an external HTTP executor\n"
+"            (delegate_submit/delegate_observe/delegate_status); OFF\n"
+"            by default. Also LUME_DELEGATE=1. Executor contract via\n"
+"            env: DELEGATE_EXECUTOR_URL (root, or the submit's executor\n"
+"            arg if it is an http(s) URL), DELEGATE_EXECUTOR_SUBMIT\n"
+"            (default /exec/submit), DELEGATE_EXECUTOR_STATUS (default\n"
+"            /exec/status), DELEGATE_TASK_DIR (default .delegate/).\n"
+"            Task records are plaintext JSON — don't delegate secrets.\n"
 "  --version print version and exit\n"
 "  --dump    parse and dump the AST, then exit\n"
 #ifdef HAVE_LIBLLVM
@@ -542,6 +550,9 @@ int main(int argc, char **argv) {
     /* P: 节点间点对点通讯 -- peer 面 opt-IN, 同 spawn(仅显式 --peer / 真值
      * LUME_PEER 打开)。未配 PEER_SHARED 时 builtins_peer.c 仍整面 fail-closed。 */
     bool peer_enabled = false;
+    /* C: 任务委派观察 -- delegate 面 opt-IN, 同 peer/spawn(仅显式 --delegate /
+     * 真值 LUME_DELEGATE 打开)。executor 契约全 env 注入(builtins_delegate.c)。 */
+    bool delegate_enabled = false;
     /* Accepted in both builds: --no-pass is a no-op without libLLVM, and
      * refusing the flag there would only break scripts that pass it. It is
      * read on the text path too (as a note), so neither build sees it unused. */
@@ -555,6 +566,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--no-net") == 0) no_net = true;
         else if (strcmp(argv[i], "--spawn") == 0) spawn_enabled = true;
         else if (strcmp(argv[i], "--peer") == 0) peer_enabled = true;
+        else if (strcmp(argv[i], "--delegate") == 0) delegate_enabled = true;
         else if (strcmp(argv[i], "--dump") == 0) do_dump = true;
         else if (strcmp(argv[i], "--watch") == 0) do_watch = true;
         else if (strcmp(argv[i], "--compile") == 0) do_compile = true;
@@ -624,6 +636,14 @@ int main(int argc, char **argv) {
     if (peer_env && peer_env[0] && strcmp(peer_env, "0") != 0 &&
         strcmp(peer_env, "off") != 0 && strcmp(peer_env, "false") != 0) {
         peer_enabled = true;
+    }
+
+    /* C delegate gate — opt-IN, 同 peer: 只有显式真值 LUME_DELEGATE 打开
+     * 表面; 空值视为未设(游离 export 不得解锁委派)。 */
+    const char *delegate_env = getenv("LUME_DELEGATE");
+    if (delegate_env && delegate_env[0] && strcmp(delegate_env, "0") != 0 &&
+        strcmp(delegate_env, "off") != 0 && strcmp(delegate_env, "false") != 0) {
+        delegate_enabled = true;
     }
 
     /* P14 step 2: LUME_SPAWN_ROOT is a colon-separated set of trusted
@@ -733,6 +753,7 @@ int main(int argc, char **argv) {
     vm.spawn_allow = spawn_allow;
     vm.spawn_root = spawn_root;
     vm.peer_enabled = peer_enabled;
+    vm.delegate_enabled = delegate_enabled;
     bridge_init(&vm);
 
     /* Seed argv() with the script's trailing CLI arguments (after the script

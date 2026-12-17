@@ -133,6 +133,11 @@ Value b_peer_verify(VM *vm, int argc, Value *args) { return vm_native(vm, argc, 
 Value b_peer_node(VM *vm, int argc, Value *args)   { return vm_native(vm, argc, args, native_peer_node); }
 Value b_peer_nonce(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, args, native_peer_nonce); }
 
+/* ---- 任务委派观察 (builtins_delegate.c) ------------------------------ */
+Value b_delegate_submit(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, args, native_delegate_submit); }
+Value b_delegate_observe(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_delegate_observe); }
+Value b_delegate_status(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, args, native_delegate_status); }
+
 /* Same shape as the http/sql/spawn stubs: when the build opts out of HTTP
  * (LUME_HAS_PEER=0 — peer needs the http surface), the always-compiled
  * b_peer_* wrappers still need their native symbols to link. interp.c keeps
@@ -150,6 +155,22 @@ void native_peer_send(VM *vm, int argc, Value *args, Value *out)   { native_peer
 void native_peer_verify(VM *vm, int argc, Value *args, Value *out) { native_peer_unavailable(vm, argc, args, out); }
 void native_peer_node(VM *vm, int argc, Value *args, Value *out)   { native_peer_unavailable(vm, argc, args, out); }
 void native_peer_nonce(VM *vm, int argc, Value *args, Value *out)  { native_peer_unavailable(vm, argc, args, out); }
+#endif
+/* Same shape as the peer/http/sql stubs: when LUME_HAS_DELEGATE=0 (delegate
+ * needs the http surface), the always-compiled b_delegate_* wrappers still
+ * need their native symbols to link. interp.c keeps the names registered and
+ * raises the clear runtime error via b_delegate_unavailable. */
+#ifndef LUME_HAS_DELEGATE
+#define LUME_HAS_DELEGATE 1
+#endif
+#if !LUME_HAS_DELEGATE
+static void native_delegate_unavailable(VM *vm, int argc, Value *args, Value *out) {
+    (void)argc; (void)args; (void)out;
+    vm_set_error(vm, "delegate_* unavailable: this build was compiled without LUME_HAS_DELEGATE");
+}
+void native_delegate_submit(VM *vm, int argc, Value *args, Value *out)  { native_delegate_unavailable(vm, argc, args, out); }
+void native_delegate_observe(VM *vm, int argc, Value *args, Value *out) { native_delegate_unavailable(vm, argc, args, out); }
+void native_delegate_status(VM *vm, int argc, Value *args, Value *out)  { native_delegate_unavailable(vm, argc, args, out); }
 #endif
 /* Same shape as the http and sql stubs (do not write their wildcard names
  * inside a block comment: the star-slash closes it early). builtins_spawn.c

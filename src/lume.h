@@ -527,6 +527,7 @@ struct VM {
      * `--peer` / `LUME_PEER=1` 打开表面, 未开则 peer_* 返回 {ok:false, err}
      * (fail-closed), 不开 socket. 共享 HMAC 模式, 未配 PEER_SHARED 整面关闭。 */
     bool peer_enabled;
+    bool delegate_enabled;
 
     /* P18 server-side SSE push. When a route handler wants to stream events
      * to the client *while it is still running* (instead of computing every

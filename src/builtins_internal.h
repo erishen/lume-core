@@ -153,5 +153,9 @@ void native_peer_send(VM *vm, int argc, Value *args, Value *out);
 void native_peer_verify(VM *vm, int argc, Value *args, Value *out);
 void native_peer_node(VM *vm, int argc, Value *args, Value *out);
 void native_peer_nonce(VM *vm, int argc, Value *args, Value *out);
+/* ---- 任务委派观察 (builtins_delegate.c) ---- */
+void native_delegate_submit(VM *vm, int argc, Value *args, Value *out);
+void native_delegate_observe(VM *vm, int argc, Value *args, Value *out);
+void native_delegate_status(VM *vm, int argc, Value *args, Value *out);
 
 #endif /* LUME_BUILTINS_INTERNAL_H */

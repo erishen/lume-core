@@ -92,9 +92,9 @@ resolve-lume），25 个 agent 工具。两条主流程：
 
 ## 5. 实现路径（A 先行，最小可行）
 
-> **状态（2026-12-17）：A 已实现（interpreter 侧，`--peer` opt-IN + 共享 HMAC）**。
-> 步骤 1-4 完成；步骤 5（文档）完成。**C（`delegate_*` handoff）未开始**，为
-> 下一步。B（进程内 message bus）待定。
+> **状态（2026-12-17）：A（`peer_*`）与 C（`delegate_*`）均已实现（interpreter
+> 侧，opt-IN 门禁）。** A 步骤 1-5 完成；C 契约设计（§9）+ 实施（§10）完成。
+> B（进程内 message bus）待定。D 不采纳。
 
 1. **`src/builtins_peer.c`**（已完成）：新增 `peer_send` / `peer_verify` /
    `peer_node` / `peer_nonce` 四个内建（`LUME_HAS_PEER` 门禁 = `LUME_HAS_HTTP`）。
@@ -141,12 +141,15 @@ resolve-lume），25 个 agent 工具。两条主流程：
   **C builtins**（`peer_*` / `delegate_*`），形成语言级护城河。
 - **进展（2026-12-17）**：A（`peer_*` message bus）**已实现**（interpreter
   侧，`--peer` opt-IN + 共享 HMAC，`tests/peer-e2e.sh` 双节点往返验证）。
-  C（`delegate_*` handoff）未开始，为下一步。B（进程内 bus）待定。D 不采纳。
-- **边界**：peer_* 是 **interpreter-only**（同 spawn 先例，P14 decision (a)）——
-  两个原生后端编译期干净拒绝（`call to unknown function`），`rt.c` 无 peer
-  token。这是刻意的 fail-closed 默认（编译产物无 VM 策略可查）。
-- 下一具体步骤：**C（handoff）**——`delegate_submit` / `delegate_observe` /
-  `delegate_status` 落 C，最大不确定点是「宿主侧执行器」边界契约（§7.5）。
+  C（`delegate_*` handoff）**也已实现**（`--delegate` opt-IN + 外部 HTTP
+  executor 契约，`tests/delegate-e2e.sh` 假 executor 往返验证）。
+  B（进程内 bus）待定。D 不采纳。
+- **边界**：peer_* 与 delegate_* 均 **interpreter-only**（同 spawn 先例，
+  P14 decision (a)）——两个原生后端编译期干净拒绝（`call to unknown
+  function`），`rt.c` 无 token。这是刻意的 fail-closed 默认（编译产物无 VM
+  策略可查）。
+- 下一具体步骤：**B（进程内 message bus）待定**；或按 §7 补强（已见 nonce 表、
+  executor 鉴权、记录加密）。
 
 ## 9. C（handoff）契约设计——落地 §7.5 的最大不确定点
 
@@ -213,3 +216,36 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
    （内网）+ 文档警告, 与 peer 明文字段一致。
 3. **`delegate_status` 是否需要**：只读查本地, 与 `observe` 的差别是**不查
    executor**; 若调用方只需 `observe` 则可省。
+
+## 10. C 实施记录（§9 契约落地）
+
+> 状态：**已实现**（2026-12-17, `src/builtins_delegate.c`, interpreter 侧,
+> `--delegate` opt-IN）。§9.5 待拍板三项的落地选择：
+> 1. 记录格式 = **JSON 文件**（每 task_id 一个, 与 A2A 任务文件同构; SQLite
+>    升级留作后续）。
+> 2. executor 鉴权 = **无鉴权**（内网, 文档警告; 后续可加 `DELEGATE_TOKEN`）。
+> 3. `delegate_status` = **保留**（只读本地, 不查 executor——调用方常用它
+>    区分「要不要查」）。
+
+1. **`src/builtins_delegate.c`**（已完成）：`delegate_submit` / `delegate_observe`
+   / `delegate_status` 三个内建（`LUME_HAS_DELEGATE` 门禁 = `LUME_HAS_HTTP`）。
+   记录读写用 `value_to_json` + `json_parse`（JSON 文件, 每 task_id 一个）;
+   出站复用 `native_http_post`/`native_http_get`（强制 `allow_private`）。
+2. **注册**（已完成）：`typecheck.c` 的 `LUME_BUILTIN_NAMES` / `LUME_BUILTIN_SIG`
+   加三签名（submit 3,3 / observe 1,1 / status 1,1）; `interp.c` 的 dispatch 加
+   `b_delegate_*`。
+3. **门禁语义**（已完成）：`--delegate` / `LUME_DELEGATE=1` opt-IN（同 `--peer`
+   先例）, 未开则 `delegate_*` 返回 `{ok:false, err}`（fail-closed）, 不写文件
+   不开 socket。`DELEGATE_EXECUTOR_URL` 未设且 executor 参数非 http(s) URL →
+   fail-closed。task_id 是生成的 hex（文件名用, 无路径穿越）, observe/status
+   的 task_id 参数强制 hex-only。
+4. **懒推进**（已完成, 与 lume-a2a observe_delegate 一致）：只推 working 且带
+   job 的记录; executor 不可达 → working 原样返回（不抛、不删, 下次再试）;
+   读到终态写回记录并返回。submit 若 executor 不可达/拒绝, 记录落 failed
+   （observe/status 可见, 不静默吞）。
+5. **测试**（已完成）：`tests/delegate.lume`（单测: 缺配置/坏 id/缺记录）+
+   `tests/delegate-gate.lume`（门禁 fail-closed）+ `tests/delegate-e2e.sh`
+   （真实 executor 往返 submit→status→observe→completed 回填 result）+
+   `tests/delegate-native-gate.sh`（native 后端干净拒绝, interpreter-only, 同
+   peer/spawn 先例）+ `unavailable-builtins-gate.sh` 加 delegate 断言。已接入
+   `make test`（`delegate-test`）与 `make check`（`delegate-native-gate`）。

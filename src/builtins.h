@@ -305,4 +305,9 @@ Value b_peer_verify(VM *vm, int argc, Value *args);
 Value b_peer_node(VM *vm, int argc, Value *args);
 Value b_peer_nonce(VM *vm, int argc, Value *args);
 
+/* ---- 任务委派观察 (builtins_delegate.c) ---- */
+Value b_delegate_submit(VM *vm, int argc, Value *args);
+Value b_delegate_observe(VM *vm, int argc, Value *args);
+Value b_delegate_status(VM *vm, int argc, Value *args);
+
 #endif /* LUME_BUILTINS_H */

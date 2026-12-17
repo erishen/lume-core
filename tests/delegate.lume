@@ -1,0 +1,36 @@
+// tests/delegate.lume — delegate_* 单测（错误路径 + 形状断言）。
+//
+// 以 `--delegate` 运行（见 Makefile delegate-test）。不真发 executor 请求：
+// 断言缺配置 fail-closed、坏 task_id 拒绝、缺记录报错、成功/失败路径返回
+// 形状。完整 submit→observe 往返见 tests/delegate-e2e.sh。
+//
+// Output must be deterministic.
+let ok_all = true;
+
+// 未配 DELEGATE_EXECUTOR_URL 且 executor 不是 http(s) URL → fail-closed
+// （delegate_submit 返回 {ok:false, err}, 不发 socket）。
+let s = delegate_submit("executor", "task", {});
+if (get(s, "ok", false)) { ok_all = false; print("FAIL no-url accepted", s); }
+if (len(str(get(s, "err", ""))) == 0) { ok_all = false; print("FAIL no-url err empty", s); }
+if (typeof(s) != "map") { ok_all = false; print("FAIL no-url not map", s); }
+
+// 坏 task_id（非 hex / 过长 / 路径穿越）→ 拒绝
+let o1 = delegate_observe("../../etc/passwd");
+if (get(o1, "ok", false)) { ok_all = false; print("FAIL bad id accepted (observe)", o1); }
+let t1 = delegate_status("zzzz");
+if (get(t1, "ok", false)) { ok_all = false; print("FAIL bad id accepted (status)", t1); }
+let t2 = delegate_status("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+if (get(t2, "ok", false)) { ok_all = false; print("FAIL long id accepted", t2); }
+
+// 合法但不存在 → 明确报错
+let o2 = delegate_observe("deadbeef");
+if (get(o2, "ok", false)) { ok_all = false; print("FAIL missing accepted", o2); }
+if (str(get(o2, "err", "")) != "task not found: deadbeef") {
+    ok_all = false; print("FAIL missing err", o2);
+}
+
+// arity 契约（delegate_submit 3,3 / observe 1,1 / status 1,1）由
+// LUME_BUILTIN_SIG 在 typecheck 阶段闭环（--check 拒缺参），不在此处复测。
+
+if (ok_all) { print("PASS delegate builtins"); }
+else { print("FAIL delegate builtins"); }

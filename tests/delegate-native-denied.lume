@@ -1,0 +1,14 @@
+// tests/delegate-native-denied.lume — C delegate emitter-gate NEGATIVE control.
+//
+// --check must ACCEPT this file: delegate_* are real language builtins,
+// registered in typecheck.c's LUME_BUILTIN_NAMES. --compile-text /
+// --compile-llvm must REJECT it with "call to unknown function
+// 'delegate_submit'": the native emitters have no delegate helper, and that
+// is the deliberate, fail-closed default (design doc
+// docs/LAN_AGENT_LANGUAGE.md §9; delegate is interpreter-only like peer/spawn).
+//
+// Do not "fix" a red gate by deleting delegate_* from the language: the
+// matching positive control is tests/delegate-native-gate.lume, which proves
+// the interpreter leg can still delegate when the VM gate is opened.
+delegate_submit("executor", "task", {});
+print("native delegate reached");
