@@ -48,6 +48,18 @@ All notable changes to Lume are documented here. The format follows
   `http_get` 都在第一次读 body 时段错误（`tests/ssrf-parity.sh` 的 allow_private 段就是
   这样在 CI 里炸的，本地 macOS 全绿，Linux 复现即崩）。现在按 `len` 把 body 拷进
   `lume_alloc_str()` 再交给结果，既修好悬垂指针又不截断含 NUL 的二进制 body。
+- **编译产物的 `http_get` 不剥 URL 里的 userinfo，闸门被绕过。**
+  `http://evil@169.254.169.254/latest/meta-data/` 在解释器里被拒（`url_parse` 在第一个
+  `@` 处截断，看到的是真实地址），编译产物却把整串当主机名 —— 域名解析失败，而解析失败
+  是**放行**的，于是闸门这一关等于没判，只靠后面连接同样用坏主机名才没打出去；报错也变成
+  `http_get(): DNS resolution failed`。现在桥同样剥 userinfo，`Host` 头与代理请求行只用
+  剥过的 authority。
+- **原生 `http_*` 的失败文案与解释器不一致。** 原生回 `connect failed` /
+  `DNS resolution failed` / `https needs libssl (not linked in this native build)`，
+  解释器回 `cannot reach <host> (<原因>)` / `https:// needs libssl (rebuild with openssl)`；
+  脚本打印 `r.err` 或按文案分支时两种话。现在桥按解释器的措辞拼（连接原因取
+  `strerror(errno)`），`tests/ssrf-parity.sh` 新增 `dns-fail` / `connect-refused` /
+  `userinfo` 三例钉住。
 - **原生拒绝消息把栈上的缓冲交给了 `lume_map_put_s`。** 新加的闸门用 `char rmsg[512]`
   拼消息再传进结果 map，而 `lume_map_put_s` 只 dup key 不 dup value —— 编译产物读回的
   `err` 是空串（`len()` 还是 78，指针早已失效）。改为 `lume_alloc_str()` 交出所有权；

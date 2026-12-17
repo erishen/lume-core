@@ -28,6 +28,7 @@ extern int64_t lume_map_get_i(const void *m, const char *k, int64_t dflt);
 
 #if LUME_HAS_SQLITE
 #include <sqlite3.h>
+#include <errno.h>   /* strerror(errno) in the connect-failure message */
 #include <stdarg.h>
 #include <stdint.h>
 #include "sql_guard_internal.h"
@@ -456,11 +457,16 @@ void *lume_bi_http_get(const char *url, const void *opts)
         return m;
     }
     if (strncmp(url, "https://", 8) == 0) {
-        lume_http_result(m, 0, 0, "", "http_get(): https needs libssl (not linked in this native build)");
+        /* Word for word what the interpreter answers for the same url
+         * (builtins_http_f_call.inc) -- examples/http-get.lume prints these. */
+        lume_http_result(m, 0, 0, "",
+                         "http_get(): https:// needs libssl (rebuild with openssl)");
         return m;
     }
     if (strncmp(url, "http://", 7) != 0) {
-        lume_http_result(m, 0, 0, "", "http_get(): unsupported url (need http://)");
+        char umsg[512];
+        snprintf(umsg, sizeof umsg, "http_get(): unsupported url: %s", url);
+        lume_http_result(m, 0, 0, "", lume_alloc_str(umsg, strlen(umsg)));
         return m;
     }
     const char *start = url + 7;
@@ -473,6 +479,19 @@ void *lume_bi_http_get(const char *url, const void *opts)
     char authority[256];
     memcpy(authority, start, hlen);
     authority[hlen] = '\0';
+    /* Userinfo is not part of the host. `http://evil@169.254.169.254/` must be
+     * gated on 169.254.169.254 exactly as the interpreter gates it
+     * (builtins_http_b_url.inc strips at the first '@'). Left in, the gate saw
+     * the literal name "evil@169.254.169.254", its lookup failed, and a failed
+     * lookup is deliberately fail-open for names -- so the refusal came out as
+     * "DNS resolution failed" instead of the private-address message, and the
+     * guard leaned on the connect step failing for an unrelated reason. The
+     * Host header and the proxy request line read `authority` too, so dropping
+     * the userinfo there is also what those fields are supposed to carry. */
+    {
+        char *at = strchr(authority, '@');
+        if (at) memmove(authority, at + 1, strlen(at + 1) + 1);
+    }
     char host[256];
     int port = 80;
     if (authority[0] == '[') {
@@ -564,7 +583,13 @@ host_ready: /* C11: a label cannot be followed by a declaration */
     char portbuf[16];
     snprintf(portbuf, sizeof portbuf, "%d", target_port);
     if (getaddrinfo(target_host, portbuf, &hints, &res) != 0 || !res) {
-        lume_http_result(m, 0, 0, "", "http_get(): DNS resolution failed");
+        /* builtins_http_d_proxy.inc's set_why, byte for byte: a program that
+         * prints err must read the same in either lane. */
+        char dmsg[512];
+        snprintf(dmsg, sizeof dmsg,
+                 "http_get(): cannot reach %s (name lookup failed for %s)",
+                 target_host, target_host);
+        lume_http_result(m, 0, 0, "", lume_alloc_str(dmsg, strlen(dmsg)));
         return m;
     }
     int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
@@ -588,8 +613,12 @@ host_ready: /* C11: a label cannot be followed by a declaration */
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 #endif
     if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        int err = errno;
         close(fd); freeaddrinfo(res);
-        lume_http_result(m, 0, 0, "", "http_get(): connect failed");
+        char cmsg[512];
+        snprintf(cmsg, sizeof cmsg, "http_get(): cannot reach %s (%s)",
+                 target_host, strerror(err));
+        lume_http_result(m, 0, 0, "", lume_alloc_str(cmsg, strlen(cmsg)));
         return m;
     }
     freeaddrinfo(res);
