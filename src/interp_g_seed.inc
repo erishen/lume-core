@@ -98,6 +98,13 @@ static Value b_spawn_unavailable(VM *vm, int argc, Value *args) {
     return val_null();
 }
 #endif
+#if !LUME_HAS_PEER
+static Value b_peer_unavailable(VM *vm, int argc, Value *args) {
+    (void)argc; (void)args;
+    vm_set_error(vm, "peer_* unavailable: this build was compiled without LUME_HAS_PEER");
+    return val_null();
+}
+#endif
 #if !LUME_ZLIB
 static Value b_zlib_unavailable(VM *vm, int argc, Value *args) {
     (void)argc; (void)args;
@@ -261,6 +268,19 @@ void bridge_seed_builtins(VM *vm) {
         {"proc_read", b_spawn_unavailable},
         {"proc_wait", b_spawn_unavailable},
         {"proc_kill", b_spawn_unavailable},
+#endif
+        /* 节点间点对点通讯 (builtins_peer.c): 依赖 HTTP 出站/入站, 所以与
+         * LUME_HAS_HTTP 同门禁; 运行时 --peer / LUME_PEER=1 opt-IN。 */
+#if LUME_HAS_PEER
+        {"peer_send", b_peer_send},
+        {"peer_verify", b_peer_verify},
+        {"peer_node", b_peer_node},
+        {"peer_nonce", b_peer_nonce},
+#else
+        {"peer_send", b_peer_unavailable},
+        {"peer_verify", b_peer_unavailable},
+        {"peer_node", b_peer_unavailable},
+        {"peer_nonce", b_peer_unavailable},
 #endif
         /* 数值内建 (2026-09-28, builtins_math.c) */
         {"abs", b_abs},

@@ -127,6 +127,30 @@ Value b_proc_read(VM *vm, int argc, Value *args) { return vm_native(vm, argc, ar
 Value b_proc_wait(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_proc_wait); }
 Value b_proc_kill(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_proc_kill); }
 
+/* ---- 节点间点对点通讯 (builtins_peer.c) ------------------------------ */
+Value b_peer_send(VM *vm, int argc, Value *args)   { return vm_native(vm, argc, args, native_peer_send); }
+Value b_peer_verify(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_peer_verify); }
+Value b_peer_node(VM *vm, int argc, Value *args)   { return vm_native(vm, argc, args, native_peer_node); }
+Value b_peer_nonce(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, args, native_peer_nonce); }
+
+/* Same shape as the http/sql/spawn stubs: when the build opts out of HTTP
+ * (LUME_HAS_PEER=0 — peer needs the http surface), the always-compiled
+ * b_peer_* wrappers still need their native symbols to link. interp.c keeps
+ * the names registered/type-checkable and raises the clear runtime error via
+ * b_peer_unavailable; these only close the link. */
+#ifndef LUME_HAS_PEER
+#define LUME_HAS_PEER 1
+#endif
+#if !LUME_HAS_PEER
+static void native_peer_unavailable(VM *vm, int argc, Value *args, Value *out) {
+    (void)argc; (void)args; (void)out;
+    vm_set_error(vm, "peer_* unavailable: this build was compiled without LUME_HAS_PEER");
+}
+void native_peer_send(VM *vm, int argc, Value *args, Value *out)   { native_peer_unavailable(vm, argc, args, out); }
+void native_peer_verify(VM *vm, int argc, Value *args, Value *out) { native_peer_unavailable(vm, argc, args, out); }
+void native_peer_node(VM *vm, int argc, Value *args, Value *out)   { native_peer_unavailable(vm, argc, args, out); }
+void native_peer_nonce(VM *vm, int argc, Value *args, Value *out)  { native_peer_unavailable(vm, argc, args, out); }
+#endif
 /* Same shape as the http and sql stubs (do not write their wildcard names
  * inside a block comment: the star-slash closes it early). builtins_spawn.c
  * is POSIX-only and filtered out of the Windows build, but the

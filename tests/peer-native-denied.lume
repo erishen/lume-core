@@ -1,0 +1,14 @@
+// P peer emitter-gate NEGATIVE control (tests/peer-native-gate.sh).
+//
+// --check must ACCEPT this file: peer_* are real language builtins,
+// registered in typecheck.c's LUME_BUILTIN_NAMES. --compile-text /
+// --compile-llvm must REJECT it with "call to unknown function 'peer_send'":
+// the native emitters have no peer helper, and that is the deliberate,
+// fail-closed default (design doc docs/LAN_AGENT_LANGUAGE.md §5; peer is
+// interpreter-only like spawn, P14 decision (a)).
+//
+// Do not "fix" a red gate by deleting peer_* from the language: the matching
+// positive control is tests/peer-native-gate.lume, which proves the
+// interpreter leg can still peer when the VM gate is opened.
+peer_send("127.0.0.1:1", "/peer/echo");
+print("native peer reached");

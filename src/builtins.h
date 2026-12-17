@@ -299,4 +299,10 @@ Value b_proc_read(VM *vm, int argc, Value *args);
 Value b_proc_wait(VM *vm, int argc, Value *args);
 Value b_proc_kill(VM *vm, int argc, Value *args);
 
+/* ---- 节点间点对点通讯 (builtins_peer.c) ---- */
+Value b_peer_send(VM *vm, int argc, Value *args);
+Value b_peer_verify(VM *vm, int argc, Value *args);
+Value b_peer_node(VM *vm, int argc, Value *args);
+Value b_peer_nonce(VM *vm, int argc, Value *args);
+
 #endif /* LUME_BUILTINS_H */

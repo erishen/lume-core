@@ -1,0 +1,21 @@
+// tests/peer-gate.lume — peer_* 门禁（opt-IN）回归。
+//
+// 本文件**不带 --peer / LUME_PEER=1** 运行：未开闸时 peer_* 必须 fail-closed
+// 返回 {ok:false, err}, 不开 socket、不报 undefined variable。对应设计文档
+// docs/LAN_AGENT_LANGUAGE.md §6（opt-IN 门禁 + fail-closed, 同 spawn 先例）。
+//
+// Output must be deterministic.
+let ok_all = true;
+
+let n = peer_node();
+if (get(n, "ok", false)) { ok_all = false; print("FAIL gate: peer_node not fail-closed", n); }
+if (len(str(get(n, "err", ""))) == 0) { ok_all = false; print("FAIL gate: peer_node err empty"); }
+
+let v = peer_verify({}, "GET");
+if (get(v, "ok", false)) { ok_all = false; print("FAIL gate: peer_verify not fail-closed", v); }
+
+let s = peer_send("127.0.0.1:1", "/peer/echo");
+if (get(s, "ok", false)) { ok_all = false; print("FAIL gate: peer_send not fail-closed", s); }
+
+if (ok_all) { print("PASS peer gate (fail-closed)"); }
+else { print("FAIL peer gate"); }

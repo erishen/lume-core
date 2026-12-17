@@ -115,6 +115,9 @@ const char *const LUME_BUILTIN_NAMES[] = {
      * so scripts type-check; the runtime refuses every call unless the
      * --spawn / LUME_SPAWN_ALLOW gate is opened. */
     "spawn", "proc_read", "proc_wait", "proc_kill",
+    /* 节点间点对点通讯 (builtins_peer.c): opt-IN --peer / LUME_PEER=1.
+     * 名字恒注册(类型检查可见), 未开闸时调用返回 {ok:false, err}。 */
+    "peer_send", "peer_verify", "peer_node", "peer_nonce",
 };
 
 const size_t LUME_BUILTIN_COUNT =
@@ -235,6 +238,9 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     /* P14: spawn(argv, {input?}); proc_read(handle, stream?, timeout_ms?);
      * proc_wait(handle, timeout_ms?); proc_kill(handle). */
     {"spawn",1,2}, {"proc_read",1,3}, {"proc_wait",1,2}, {"proc_kill",1,1},
+    /* peer_send(host, path, body?, opts?); peer_verify(req, method, scope?);
+     * peer_node(); peer_nonce(label?). */
+    {"peer_send",2,4}, {"peer_verify",2,3}, {"peer_node",0,0}, {"peer_nonce",0,1},
 };
 static const size_t LUME_BUILTIN_SIG_COUNT =
     sizeof(LUME_BUILTIN_SIG) / sizeof(LUME_BUILTIN_SIG[0]);

@@ -92,16 +92,28 @@ resolve-lume），25 个 agent 工具。两条主流程：
 
 ## 5. 实现路径（A 先行，最小可行）
 
-1. **`src/builtins_peer.c`**：新增 `peer_send` / `peer_verify` / `peer_node` /
-   `peer_nonce` 四个内建（照 `builtins_spawn.c` 的门禁 + `LUME_HAS_PEER` 模式）。
-   实现从 `lib/peer.lume` 移植签名/校验逻辑（C 侧 `hmac_sha256` 已有）。
-2. **注册**：`typecheck.c` 的 `LUME_BUILTIN_NAMES` / `LUME_BUILTIN_SIG` 加四签名；
-   `interp.c` 的 dispatch 加 `b_peer_*`（`LUME_HAS_PEER` 门禁，同 `LUME_HAS_HTTP`）。
-3. **门禁语义**：`--peer` / `LUME_PEER=1` opt-IN（同 `--spawn` 先例），未开则
-   `peer_*` 返回 `{ok:false, err}`（fail-closed），不开 socket。
-4. **测试**：`tests/peer.lume` + `tests/peer-native-gate.sh`（门禁）+ 双节点
-   `tests/peer-e2e.sh`（真实两个 lume 进程互调，照 `tests/for-in-gc.lume` 先例）。
-5. **文档**：`docs/NATIVE.md` / `CAPABILITIES.md` 加 peer 内建条目；
+> **状态（2026-12-17）：A 已实现（interpreter 侧，`--peer` opt-IN + 共享 HMAC）**。
+> 步骤 1-4 完成；步骤 5（文档）完成。**C（`delegate_*` handoff）未开始**，为
+> 下一步。B（进程内 message bus）待定。
+
+1. **`src/builtins_peer.c`**（已完成）：新增 `peer_send` / `peer_verify` /
+   `peer_node` / `peer_nonce` 四个内建（`LUME_HAS_PEER` 门禁 = `LUME_HAS_HTTP`）。
+   实现从 `lib/peer.lume` 移植签名/校验逻辑，直接调 `compat/sha256` 的
+   `hmac_sha256`，出站复用 `native_http_get`/`native_http_post`（强制
+   `allow_private`）。
+2. **注册**（已完成）：`typecheck.c` 的 `LUME_BUILTIN_NAMES` /
+   `LUME_BUILTIN_SIG` 加四签名；`interp.c` 的 dispatch 加 `b_peer_*`。
+3. **门禁语义**（已完成）：`--peer` / `LUME_PEER=1` opt-IN（同 `--spawn`
+   先例），未开则 `peer_*` 返回 `{ok:false, err}`（fail-closed），不开 socket。
+   未配 `PEER_SHARED` 整面 fail-closed；配了 identity 凭据（`PEER_ROOT` /
+   `PEER_PRIVKEY` / `PEER_PUBKEYS`）**诚实拒绝**（本 cut 只支持共享 HMAC，
+   不静默回退）。
+4. **测试**（已完成）：`tests/peer.lume`（单测）+ `tests/peer-gate.lume`
+   （门禁 fail-closed）+ `tests/peer-e2e.sh`（真实双进程往返 GET+POST）+
+   `tests/peer-native-gate.sh`（native 后端干净拒绝，interpreter-only，同
+   spawn 先例）。已接入 `make test`（`peer-test`）与 `make check`
+   （`peer-native-gate`）。
+5. **文档**（已完成）：`docs/NATIVE.md` / `CAPABILITIES.md` 加 peer 内建条目；
    `lib/peer.lume` 标注「协议已下沉，此库保留兼容 shim」。
 
 ## 6. 安全考量（必须固化）
@@ -127,5 +139,11 @@ resolve-lume），25 个 agent 工具。两条主流程：
 - 现状：peer 协议**已跑通**（`lib/peer.lume` + lume-a2a），但它是**库**，不是语言级。
 - 目标：把「节点互信互调（message bus）+ 任务委派观察（handoff）」下沉为
   **C builtins**（`peer_*` / `delegate_*`），形成语言级护城河。
-- 建议：**A（peer builtins）先行**，C（handoff）次之；B 待定；D 不采纳。
-- 下一具体步骤：实现 `src/builtins_peer.c` + 注册 + 门禁测试（见 §5）。
+- **进展（2026-12-17）**：A（`peer_*` message bus）**已实现**（interpreter
+  侧，`--peer` opt-IN + 共享 HMAC，`tests/peer-e2e.sh` 双节点往返验证）。
+  C（`delegate_*` handoff）未开始，为下一步。B（进程内 bus）待定。D 不采纳。
+- **边界**：peer_* 是 **interpreter-only**（同 spawn 先例，P14 decision (a)）——
+  两个原生后端编译期干净拒绝（`call to unknown function`），`rt.c` 无 peer
+  token。这是刻意的 fail-closed 默认（编译产物无 VM 策略可查）。
+- 下一具体步骤：**C（handoff）**——`delegate_submit` / `delegate_observe` /
+  `delegate_status` 落 C，最大不确定点是「宿主侧执行器」边界契约（§7.5）。

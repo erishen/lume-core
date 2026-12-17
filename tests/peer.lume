@@ -1,0 +1,63 @@
+// tests/peer.lume — peer_* 单测（共享 HMAC 模式）。
+//
+// 以 `--peer` + PEER_SHARED 运行（见 Makefile peer-test）。断言协议原语：
+//   peer_node / peer_nonce / peer_verify（好签名、坏签名、缺参数、过期 ts、
+//   POST body 参与签名）。
+// 与 lib/peer.lume 的签名串逐字节一致（signing_string 不能改）。
+//
+// Output must be deterministic.
+let ok_all = true;
+let key = env("PEER_SHARED");
+let node = "unit-node";
+let ts = str(int(now()));
+let nonce = peer_nonce("unit");
+let scope = "GET /peer/echo";
+
+// peer_node
+let n = peer_node();
+if (str(get(n, "name", "")) != "unit-node") { ok_all = false; print("FAIL node name", n); }
+if (int(get(n, "ts", 0)) <= 0) { ok_all = false; print("FAIL node ts", n); }
+
+// peer_nonce: 32 hex
+if (len(nonce) != 32) { ok_all = false; print("FAIL nonce len", nonce); }
+
+// verify 缺参数
+let r1 = peer_verify({ path: "/peer/echo", query_params: {} }, "GET");
+if (get(r1, "ok", false)) { ok_all = false; print("FAIL missing params accepted", r1); }
+
+// verify 好签名（scope 自动推导: GET + path_only, 剥掉 query）
+let sig = hmac_sha256(key, node + "\n" + ts + "\n" + nonce + "\n" + scope);
+let req = { path: "/peer/echo?x=1", query_params: { node: node, ts: ts, nonce: nonce, sig: sig } };
+let r2 = peer_verify(req, "GET");
+if (!get(r2, "ok", false)) { ok_all = false; print("FAIL good sig rejected", r2); }
+if (str(get(r2, "node", "")) != node) { ok_all = false; print("FAIL node not returned", r2); }
+
+// verify 坏签名（改最后一个字符）
+let last = substr(sig, 63, 1);
+let flipped = (last == "a") ? "b" : "a";
+let bad = substr(sig, 0, 63) + flipped;
+let req2 = { path: "/peer/echo", query_params: { node: node, ts: ts, nonce: nonce, sig: bad } };
+let r3 = peer_verify(req2, "GET");
+if (get(r3, "ok", false)) { ok_all = false; print("FAIL bad sig accepted", r3); }
+
+// verify 过期 ts
+let ts_old = str(int(now()) - 10000);
+let sig_old = hmac_sha256(key, node + "\n" + ts_old + "\n" + nonce + "\n" + scope);
+let req3 = { path: "/peer/echo", query_params: { node: node, ts: ts_old, nonce: nonce, sig: sig_old } };
+let r4 = peer_verify(req3, "GET");
+if (get(r4, "ok", false)) { ok_all = false; print("FAIL stale ts accepted", r4); }
+
+// verify POST body 参与签名
+let body = "{\"x\":1}";
+let scope2 = "POST /peer/echo\n" + body;
+let sig2 = hmac_sha256(key, node + "\n" + ts + "\n" + nonce + "\n" + scope2);
+let req4 = { path: "/peer/echo", body: body, query_params: { node: node, ts: ts, nonce: nonce, sig: sig2 } };
+let r5 = peer_verify(req4, "POST");
+if (!get(r5, "ok", false)) { ok_all = false; print("FAIL POST good sig rejected", r5); }
+
+// 显式 scope 覆盖（调用方给错 scope → 拒）
+let r6 = peer_verify(req, "GET", "GET /other");
+if (get(r6, "ok", false)) { ok_all = false; print("FAIL explicit bad scope accepted", r6); }
+
+if (ok_all) { print("PASS peer builtins"); }
+else { print("FAIL peer builtins"); }

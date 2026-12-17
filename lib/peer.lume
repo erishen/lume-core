@@ -4,6 +4,12 @@
 // 服务、`hmac_sha256` 给了签名，但「两个 lume 节点互信互调」这一层原来没有。
 // 本模块把四者组合成一套可直接用的 peer 协议, 并固化下列行为约定。
 //
+// ⚠️ 2026-12-17: 协议已下沉为语言级内建（`peer_send` / `peer_verify` /
+// `peer_node` / `peer_nonce`, `--peer` opt-IN, 见 docs/LAN_AGENT_LANGUAGE.md）。
+// **本库保留为兼容 shim**（已部署的节点 import 它, 迁移期不动）——新代码应
+// 用内建。共享 HMAC 语义与内建逐字节一致; identity 模式（PEER_ROOT /
+// PEER_PRIVKEY）目前**只有本库支持**, 内建会诚实拒绝。
+//
 // 用法(调用方脚本与库同一目录树时按相对路径引用):
 //   import "../lib/peer.lume" as peer;
 //
