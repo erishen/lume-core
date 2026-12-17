@@ -118,6 +118,9 @@ const char *const LUME_BUILTIN_NAMES[] = {
     /* 节点间点对点通讯 (builtins_peer.c): opt-IN --peer / LUME_PEER=1.
      * 名字恒注册(类型检查可见), 未开闸时调用返回 {ok:false, err}。 */
     "peer_send", "peer_verify", "peer_node", "peer_nonce",
+    /* 任务委派观察 (builtins_delegate.c): opt-IN --delegate / LUME_DELEGATE=1.
+     * 名字恒注册(类型检查可见), 未开闸时调用返回 {ok:false, err}。 */
+    "delegate_submit", "delegate_observe", "delegate_status",
 };
 
 const size_t LUME_BUILTIN_COUNT =
@@ -241,6 +244,9 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     /* peer_send(host, path, body?, opts?); peer_verify(req, method, scope?);
      * peer_node(); peer_nonce(label?). */
     {"peer_send",2,4}, {"peer_verify",2,3}, {"peer_node",0,0}, {"peer_nonce",0,1},
+    /* delegate_submit(executor, task, payload); delegate_observe(task_id);
+     * delegate_status(task_id). */
+    {"delegate_submit",3,3}, {"delegate_observe",1,1}, {"delegate_status",1,1},
 };
 static const size_t LUME_BUILTIN_SIG_COUNT =
     sizeof(LUME_BUILTIN_SIG) / sizeof(LUME_BUILTIN_SIG[0]);

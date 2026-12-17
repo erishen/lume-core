@@ -422,8 +422,10 @@ C entry **只跑 `L_top` 这一个函数**,按源码顺序;和解释器一样,
   (那是解释器 + bridge 的活儿),碰到就显式报错。
 - **interpreter-only 内建**（编译产物无 VM 策略可查,原生后端编译期干净拒绝,
   同 `spawn` P14 decision (a)）: `peer_send`/`peer_verify`/`peer_node`/
-  `peer_nonce`（2026-12-17,`tests/peer-native-gate.sh` 断言）、`spawn`/
-  `proc_*`、`http_stream_*`、`sse_*`。`http_get`/`http_post` 等出站 HTTP 是
+  `peer_nonce`（2026-12-17,`tests/peer-native-gate.sh` 断言）、
+  `delegate_submit`/`delegate_observe`/`delegate_status`（2026-12-17,
+  `tests/delegate-native-gate.sh` 断言）、`spawn`/`proc_*`、`http_stream_*`、
+  `sse_*`。`http_get`/`http_post` 等出站 HTTP 是
   唯一有 native 面的网络内建（`lume_bi_http_get`,经 `bridge_native.c`）。
 - 没有 `Result` / `?` 传播、函数字面量、模块 `import`
   的跨模块链接、错误与异常通道、包管理。

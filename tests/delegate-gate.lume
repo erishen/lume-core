@@ -1,0 +1,21 @@
+// tests/delegate-gate.lume — delegate_* 门禁（opt-IN）回归。
+//
+// 本文件**不带 --delegate / LUME_DELEGATE=1** 运行：未开闸时 delegate_* 必须
+// fail-closed 返回 {ok:false, err}, 不写文件、不开 socket、不报
+// undefined variable。对应设计文档 docs/LAN_AGENT_LANGUAGE.md §9.4。
+//
+// Output must be deterministic.
+let ok_all = true;
+
+let s = delegate_submit("executor", "task", {});
+if (get(s, "ok", false)) { ok_all = false; print("FAIL gate: submit not fail-closed", s); }
+if (len(str(get(s, "err", ""))) == 0) { ok_all = false; print("FAIL gate: submit err empty"); }
+
+let o = delegate_observe("deadbeef");
+if (get(o, "ok", false)) { ok_all = false; print("FAIL gate: observe not fail-closed", o); }
+
+let t = delegate_status("deadbeef");
+if (get(t, "ok", false)) { ok_all = false; print("FAIL gate: status not fail-closed", t); }
+
+if (ok_all) { print("PASS delegate gate (fail-closed)"); }
+else { print("FAIL delegate gate"); }

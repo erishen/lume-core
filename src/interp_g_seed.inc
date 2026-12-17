@@ -105,6 +105,13 @@ static Value b_peer_unavailable(VM *vm, int argc, Value *args) {
     return val_null();
 }
 #endif
+#if !LUME_HAS_DELEGATE
+static Value b_delegate_unavailable(VM *vm, int argc, Value *args) {
+    (void)argc; (void)args;
+    vm_set_error(vm, "delegate_* unavailable: this build was compiled without LUME_HAS_DELEGATE");
+    return val_null();
+}
+#endif
 #if !LUME_ZLIB
 static Value b_zlib_unavailable(VM *vm, int argc, Value *args) {
     (void)argc; (void)args;
@@ -281,6 +288,17 @@ void bridge_seed_builtins(VM *vm) {
         {"peer_verify", b_peer_unavailable},
         {"peer_node", b_peer_unavailable},
         {"peer_nonce", b_peer_unavailable},
+#endif
+        /* 任务委派观察 (builtins_delegate.c): 依赖 HTTP 出站, 与 LUME_HAS_HTTP
+         * 同门禁; 运行时 --delegate / LUME_DELEGATE=1 opt-IN。 */
+#if LUME_HAS_DELEGATE
+        {"delegate_submit", b_delegate_submit},
+        {"delegate_observe", b_delegate_observe},
+        {"delegate_status", b_delegate_status},
+#else
+        {"delegate_submit", b_delegate_unavailable},
+        {"delegate_observe", b_delegate_unavailable},
+        {"delegate_status", b_delegate_unavailable},
 #endif
         /* 数值内建 (2026-09-28, builtins_math.c) */
         {"abs", b_abs},
