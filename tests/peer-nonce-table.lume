@@ -1,0 +1,51 @@
+// tests/peer-nonce-table.lume — peer 已见 nonce 表（防重放加强）单测。
+//
+// 以 `--peer` + PEER_SHARED + PEER_NONCE_DIR 运行（见 Makefile peer-test）。
+// 断言表开启时: 首次 nonce 放行、窗内同 nonce 重用拒（重放）、新鲜 nonce
+// 放行、过期 nonce 可重用、非 hex nonce 拒（fail-closed）。对应设计文档
+// docs/LAN_AGENT_LANGUAGE.md §7.2。
+//
+// Output must be deterministic.
+let ok_all = true;
+let key = env("PEER_SHARED");
+let node = "unit-node";
+let ts = str(int(now()));
+let scope = "GET /peer/echo";
+
+// 1. 首次 nonce → 放行（并记录到表）
+let nonce = "aabbccddeeff00112233445566778899aa";
+let sig = hmac_sha256(key, node + "\n" + ts + "\n" + nonce + "\n" + scope);
+let req = { path: "/peer/echo", query_params: { node: node, ts: ts, nonce: nonce, sig: sig } };
+let r1 = peer_verify(req, "GET");
+if (!get(r1, "ok", false)) { ok_all = false; print("FAIL first verify rejected", r1); }
+
+// 2. 同 nonce 重用（同 ts/scope）→ 拒（窗内重放）
+let r2 = peer_verify(req, "GET");
+if (get(r2, "ok", false)) { ok_all = false; print("FAIL replay accepted", r2); }
+if (len(str(get(r2, "error", ""))) == 0) { ok_all = false; print("FAIL replay err empty", r2); }
+
+// 3. 新鲜 nonce → 放行
+let nonce2 = "bbccddeeff00112233445566778899aabb";
+let sig2 = hmac_sha256(key, node + "\n" + ts + "\n" + nonce2 + "\n" + scope);
+let req2 = { path: "/peer/echo", query_params: { node: node, ts: ts, nonce: nonce2, sig: sig2 } };
+let r3 = peer_verify(req2, "GET");
+if (!get(r3, "ok", false)) { ok_all = false; print("FAIL fresh nonce rejected", r3); }
+
+// 4. 过期 nonce（预写旧 ts 的 .seen 文件）→ 可重用（stale 放行并重写）
+let dir = env("PEER_NONCE_DIR");
+let stale = "ccddeeff00112233445566778899aabbcc";
+write_file(dir + "/" + stale + ".seen", str(int(now()) - 10000));
+let sig_s = hmac_sha256(key, node + "\n" + ts + "\n" + stale + "\n" + scope);
+let req_s = { path: "/peer/echo", query_params: { node: node, ts: ts, nonce: stale, sig: sig_s } };
+let r4 = peer_verify(req_s, "GET");
+if (!get(r4, "ok", false)) { ok_all = false; print("FAIL stale nonce not reusable", r4); }
+
+// 5. 非 hex nonce（表开启）→ fail-closed 拒
+let badnonce = "not-hex!";
+let sig_b = hmac_sha256(key, node + "\n" + ts + "\n" + badnonce + "\n" + scope);
+let req_b = { path: "/peer/echo", query_params: { node: node, ts: ts, nonce: badnonce, sig: sig_b } };
+let r5 = peer_verify(req_b, "GET");
+if (get(r5, "ok", false)) { ok_all = false; print("FAIL bad nonce accepted", r5); }
+
+if (ok_all) { print("PASS peer nonce-table"); }
+else { print("FAIL peer nonce-table"); }

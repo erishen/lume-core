@@ -1841,7 +1841,7 @@ spawn-test: all
 	echo "==> spawn all tests passed (locked + emptyallow + open + rooted + abspath + stream + badroot)"
 
 # P peer_* 内建（builtins_peer.c, 2026-12-17）：门禁 fail-closed + 单测 +
-# 双节点 e2e。三步各断言, 任何 FAIL / 非零退出即红。
+# 已见 nonce 表（§7.2 防重放加强）+ 双节点 e2e。各步断言, 任何 FAIL / 非零退出即红。
 peer-test: all
 	@env -u LUME_PEER ./$(TARGET) tests/peer-gate.lume > /tmp/lume-peer-gate.out 2>&1; \
 	rc=$$?; cat /tmp/lume-peer-gate.out; \
@@ -1851,11 +1851,17 @@ peer-test: all
 	rc=$$?; cat /tmp/lume-peer-unit.out; \
 	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-peer-unit.out; then \
 	  echo "==> peer unit test failed (rc=$$rc)"; exit 1; fi; \
+	NDIR=$$(mktemp -d); \
+	PEER_SHARED=unit-key PEER_NAME=unit-node PEER_NONCE_DIR=$$NDIR ./$(TARGET) --peer tests/peer-nonce-table.lume > /tmp/lume-peer-nonce.out 2>&1; \
+	rc=$$?; cat /tmp/lume-peer-nonce.out; \
+	rm -rf $$NDIR; \
+	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-peer-nonce.out; then \
+	  echo "==> peer nonce-table test failed (rc=$$rc)"; exit 1; fi; \
 	./tests/peer-e2e.sh > /tmp/lume-peer-e2e.out 2>&1; \
 	rc=$$?; cat /tmp/lume-peer-e2e.out; \
 	if [ $$rc -ne 0 ]; then \
 	  echo "==> peer e2e test failed (rc=$$rc)"; exit 1; fi; \
-	echo "==> peer all tests passed (gate + unit + e2e)"
+	echo "==> peer all tests passed (gate + unit + nonce-table + e2e)"
 
 # C delegate_* 内建（builtins_delegate.c, 2026-12-17）：门禁 fail-closed + 单测
 # + 假 executor 往返。三步各断言, 任何 FAIL / 非零退出即红。

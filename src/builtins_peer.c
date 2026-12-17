@@ -13,8 +13,10 @@
  *   4. 本 cut 只支持「共享 HMAC」模式。若配了 PEER_ROOT / PEER_PRIVKEY /
  *      PEER_PUBKEYS（identity 的 derived / ed25519 模式），**诚实拒绝**而非
  *      静默回退共享密钥——那会让「以为在跑非对称」的节点静默变弱。
- *   5. 防重放是**时间窗**级（PEER_SKEW_SECS，默认 ±120s）。已见 nonce 表
- *      （更强防重放）标注为待拍板（需持久化，见设计文档 §7）。
+ *   5. 防重放是**时间窗**级（PEER_SKEW_SECS，默认 ±120s）。**已见 nonce 表**
+ *      （PEER_NONCE_DIR, opt-IN）把窗内重放也挡掉（§7.2, 2026-12-17 落地）:
+ *      同一 nonce 在 2*skew+60s 内重用 → 拒。表开启后 nonce 非 hex / 写表失败
+ *      → fail-closed 拒（不静默降级回仅时间窗）。
  *
  * 签名串**不能改**：它已出现在所有在跑的 lume-a2a 节点之间，改一次 = 全网
  * 签名同时失效（见 lib/peer.lume 注释）。本实现逐字节复刻该串。
@@ -37,6 +39,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include "compat/sha256/sha256.h"
 
@@ -129,11 +134,17 @@ static void peer_signing(const char *node, const char *ts, const char *nonce,
     snprintf(buf, n, "%s\n%s\n%s\n%s", node, ts, nonce, scope);
 }
 
-/* nonce：前 32 hex 的 sha256(peer_name + label + ts*31)。 */
+/* nonce：前 32 hex 的 sha256(peer_name + label + ts*31 + counter + pid)。
+ * counter+pid 保证**每次调用唯一**（同一秒内多次调用不再撞）——这是已见
+ * nonce 表（PEER_NONCE_DIR）能正确区分「重放」与「合法重发」的前提：若 nonce
+ * 可重复，同一秒内两条合法请求会被误判为重放。签名串格式（node\nts\nnonce\n
+ * scope）不变，nonce 只是值，对端按收到的 nonce 重算签名，故不影响互通。 */
 static void peer_make_nonce(const char *name, const char *label, char out[PEER_NONCE_LEN + 1]) {
+    static unsigned long counter = 0;
+    counter++;
     char in[512];
-    snprintf(in, sizeof in, "%s%s%lld", name, label ? label : "",
-             (long long)time(NULL) * 31);
+    snprintf(in, sizeof in, "%s%s%lld:%lu:%d", name, label ? label : "",
+             (long long)time(NULL) * 31, counter, (int)getpid());
     char hex[PEER_HEX_LEN];
     peer_sha_hex(in, hex);
     memcpy(out, hex, PEER_NONCE_LEN);
@@ -310,6 +321,92 @@ void native_peer_send(VM *vm, int argc, Value *args, Value *out) {
     *out = resv;
 }
 
+/* ── 已见 nonce 表（防重放加强，§7.2，opt-IN via PEER_NONCE_DIR）──────────
+ *
+ * 时间窗级防重放只挡「窗外」重放（ts 过期）。窗内（±PEER_SKEW_SECS）捕获的
+ * 请求若被原样重发，签名仍有效——加一张持久化「已见 nonce」表挡窗内重放。
+ *
+ * 表 = {PEER_NONCE_DIR}/{nonce}.seen（内容=首次见到的 ts）。verify 通过签名
+ * 校验后：若该 nonce 在 window 内已见 → 拒（replay）；未见过或已过期 → 记录
+ * 并放行。window = 2*skew + 60（覆盖过去+未来 skew，含余量）。
+ *
+ * 语义（与门禁一致）：
+ *   - opt-IN：未设 PEER_NONCE_DIR → 表关闭，行为同旧（仅时间窗）。
+ *   - fail-closed：表开启后，nonce 非 hex（无法寻址 → 无法防重放）或写表失败
+ *     → 拒。宁可拒绝也不静默降级回「只靠时间窗」。
+ *   - 清理：懒扫（每 verify 至多 64 项）删过期文件，收敛、有界。
+ *
+ * 返回 1 = 新 nonce（已记录）; 0 = 重放; -1 = 表错误（fail-closed）。 */
+
+/* nonce 必须是 hex（表按 nonce 命名文件, 防路径穿越）。 */
+static bool peer_is_hex(const char *s) {
+    if (!s[0] || strlen(s) > 128) return false;
+    for (const char *p = s; *p; p++)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') ||
+              (*p >= 'A' && *p <= 'F')))
+            return false;
+    return true;
+}
+
+static int peer_nonce_check(const char *dir, const char *nonce, long long now,
+                            long long window, char *err, size_t errn) {
+    mkdir(dir, 0755); /* 已存在则忽略 */
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.seen", dir, nonce);
+
+    /* 读已见 ts。 */
+    long long stored = -1;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        char buf[32] = {0};
+        if (fgets(buf, sizeof buf, f)) stored = strtoll(buf, NULL, 10);
+        fclose(f);
+    }
+    if (stored >= 0) {
+        long long d = now - stored; if (d < 0) d = -d;
+        if (d <= window) {
+            snprintf(err, errn, "replay: nonce already seen within the window");
+            return 0;
+        }
+    }
+
+    /* 记录（新 nonce 或过期重写）。写失败 → fail-closed。 */
+    f = fopen(path, "wb");
+    if (!f) { snprintf(err, errn, "replay table unwritable: %s", path); return -1; }
+    char tsbuf[32];
+    snprintf(tsbuf, sizeof tsbuf, "%lld\n", now);
+    bool wrote = fputs(tsbuf, f) != EOF;
+    if (fclose(f) != 0) wrote = false;
+    if (!wrote) { snprintf(err, errn, "replay table write failed: %s", path); return -1; }
+
+    /* 懒清理：扫至多 64 项, 删过期（有界, 收敛）。 */
+    DIR *d = opendir(dir);
+    if (d) {
+        int cleaned = 0;
+        struct dirent *e;
+        while ((e = readdir(d)) && cleaned < 64) {
+            if (e->d_name[0] == '.') continue;
+            size_t l = strlen(e->d_name);
+            if (l < 5 || strcmp(e->d_name + l - 5, ".seen") != 0) continue;
+            char fp[1024];
+            snprintf(fp, sizeof fp, "%s/%s", dir, e->d_name);
+            FILE *tf = fopen(fp, "rb");
+            if (tf) {
+                char b[32] = {0};
+                long long ts2 = -1;
+                if (fgets(b, sizeof b, tf)) ts2 = strtoll(b, NULL, 10);
+                fclose(tf);
+                if (ts2 >= 0) {
+                    long long dd = now - ts2; if (dd < 0) dd = -dd;
+                    if (dd > window) { unlink(fp); cleaned++; }
+                }
+            }
+        }
+        closedir(d);
+    }
+    return 1;
+}
+
 /* ── peer_verify(req, method, scope?) ───────────────────────────────── */
 void native_peer_verify(VM *vm, int argc, Value *args, Value *out) {
     if (!peer_gate_open(vm, out)) return;
@@ -379,6 +476,24 @@ void native_peer_verify(VM *vm, int argc, Value *args, Value *out) {
         *out = peer_verify_result(vm, false, "bad signature", node);
         return;
     }
+
+    /* 已见 nonce 表（opt-IN via PEER_NONCE_DIR）：签名有效后再查重放。
+     * 表开启且 nonce 非 hex / 写表失败 → fail-closed 拒（不静默降级）。 */
+    const char *ndir = getenv("PEER_NONCE_DIR");
+    if (ndir && ndir[0]) {
+        if (!peer_is_hex(nonce)) {
+            *out = peer_verify_result(vm, false, "replay table: bad nonce", node);
+            return;
+        }
+        long long window = 2 * skew + 60; /* 覆盖过去+未来 skew, 含余量 */
+        char nerr[128] = {0};
+        int nr = peer_nonce_check(ndir, nonce, now, window, nerr, sizeof nerr);
+        if (nr <= 0) {
+            *out = peer_verify_result(vm, false, nerr, node);
+            return;
+        }
+    }
+
     *out = peer_verify_result(vm, true, "", node);
 }
 
