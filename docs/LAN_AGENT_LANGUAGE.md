@@ -185,6 +185,7 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
 | `DELEGATE_EXECUTOR_SUBMIT` | 提交路径（默认 `/exec/submit`） |
 | `DELEGATE_EXECUTOR_STATUS` | 状态路径（默认 `/exec/status`） |
 | `DELEGATE_TASK_DIR` | 任务记录目录（默认 `.delegate/`） |
+| `DELEGATE_TOKEN` | 可选共享令牌（opt-IN）: submit/observe 的 URL 都带 `token=<值>` query 参数（URL 编码）。走 query 而非 header——lume server 的 `req` 不暴露自定义头, executor 若也是 lume 只能读 `query_params`（同 peer 签名先例）。仅「附上」token, 鉴权须由 executor 侧主动校验才成立 |
 
 **协议**（JSON, POST 提交 / GET 查询）:
 - 提交: `POST {submit} {executor, task, payload}` → `{job_id, ok}`
@@ -215,13 +216,18 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
   或后续加可选加密, 参照 `lume-fastapi-web` 的列加密先例）。
 - executor 不可达时静默保留 working（幂等观察）, 不抛——重试幂等由调用方
   控制。
+- `DELEGATE_TOKEN`（opt-IN, 2026-12-17 落地）: submit/observe 的 query 附
+  `token=<值>`。**默认无鉴权**（内网, 同 peer 明文字段边界）——设置后 executor
+  侧须校验该 token 才构成鉴权, 否则只是「附带一个参数」。
 
 ### 9.5 待拍板（实施前）
 
 1. **任务记录格式**：JSON 文件 vs SQLite（`sql_*` 已有; JSON 更简单, SQLite 更
    强一致——默认 JSON, 视需要升级）。
-2. **executor 鉴权**：无鉴权 vs `DELEGATE_TOKEN` 头 vs peer HMAC——默认无鉴权
-   （内网）+ 文档警告, 与 peer 明文字段一致。
+2. **executor 鉴权**：无鉴权 vs `DELEGATE_TOKEN` 头 vs peer HMAC——~~默认无鉴权
+   （内网）+ 文档警告~~ **已落地**（2026-12-17）: `DELEGATE_TOKEN` opt-IN,
+   submit/observe 的 query 附 `token=<值>`（lume 读不了自定义头, 同 peer 签名
+   先例; executor 侧须校验才构成鉴权）。
 3. **`delegate_status` 是否需要**：只读查本地, 与 `observe` 的差别是**不查
    executor**; 若调用方只需 `observe` 则可省。
 
@@ -231,7 +237,8 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
 > `--delegate` opt-IN）。§9.5 待拍板三项的落地选择：
 > 1. 记录格式 = **JSON 文件**（每 task_id 一个, 与 A2A 任务文件同构; SQLite
 >    升级留作后续）。
-> 2. executor 鉴权 = **无鉴权**（内网, 文档警告; 后续可加 `DELEGATE_TOKEN`）。
+> 2. executor 鉴权 = **`DELEGATE_TOKEN`（opt-IN, query 附 token）**（2026-12-17
+>    落地; 未设=无鉴权, 内网, 文档警告; executor 侧须校验才构成鉴权）。
 > 3. `delegate_status` = **保留**（只读本地, 不查 executor——调用方常用它
 >    区分「要不要查」）。
 

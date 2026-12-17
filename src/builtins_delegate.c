@@ -14,6 +14,12 @@
  *   DELEGATE_EXECUTOR_SUBMIT   提交路径（默认 /exec/submit）
  *   DELEGATE_EXECUTOR_STATUS   状态路径（默认 /exec/status）
  *   DELEGATE_TASK_DIR          任务记录目录（默认 .delegate/）
+ *   DELEGATE_TOKEN             可选共享令牌（opt-IN）: submit/observe 的
+ *                              URL 都带 token=<值> query 参数（URL 编码）。
+ *                              走 query 而非 header——lume server 的 req 不
+ *                              暴露自定义头, executor 若也是 lume 只能读
+ *                              query_params（同 peer 签名先例）。仅「附上」
+ *                              token, 鉴权须由 executor 侧主动校验才成立。
  *
  * 协议（JSON, POST 提交 / GET 查询）:
  *   提交: POST {submit} {executor, task, payload} -> {job_id, ok}
@@ -31,6 +37,9 @@
  *   - 明文记录（任务文本/结果落盘）——敏感任务不应经此通道落盘明文
  *     （调用方自行判断; 后续可加可选加密, 参照 lume-fastapi-web 列加密）。
  *   - executor URL 走 http_* 出站，强制 allow_private（内网 executor 常态）。
+ *   - DELEGATE_TOKEN（opt-IN）: 附到 submit/observe 的 query（URL 编码）。
+ *     默认无鉴权（内网, 文档警告）——设置后 executor 侧须校验 token 才构成
+ *     鉴权, 否则只是「附带一个参数」。
  *   - task_id 是生成的 hex，只作文件名（无路径穿越）; observe/status 的
  *     task_id 参数强制 hex-only 校验。
  *   - submit 返回 task_id（字符串），executor 不可达/拒绝时记录落 failed
@@ -127,6 +136,39 @@ static void delegate_join_url(const char *base, const char *path, char *out, siz
     const char *p = path;
     while (*p == '/') p++;
     snprintf(out, n, "%.*s/%s", (int)bl, base, p);
+}
+
+/* URL 编码 query 值（RFC 3986 未保留集直写, 其余 %XX）。 */
+static void delegate_url_encode(const char *in, char *out, size_t n) {
+    static const char *H = "0123456789ABCDEF";
+    size_t o = 0;
+    for (const char *p = in; *p && o + 3 < n; p++) {
+        unsigned char c = (unsigned char)*p;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out[o++] = (char)c;
+        } else {
+            out[o++] = '%'; out[o++] = H[c >> 4]; out[o++] = H[c & 0xF];
+        }
+    }
+    out[o] = '\0';
+}
+
+/* DELEGATE_TOKEN（opt-IN）→ URL query 追加 token=<url-encoded>。
+ * 已有 query（?...）用 & 续; 未设 token 则 URL 不动。
+ * 走 query 而非 header：lume server 的 req 不暴露自定义头（bridge_serve_c_req.inc
+ * make_req_map 只有 method/path/query/query_params/params/body 等）, 若 executor
+ * 也是 lume 只能读 query_params——同 peer 签名先例（签名也在 query）。 */
+static void delegate_add_token(char *url, size_t n) {
+    const char *tok = getenv("DELEGATE_TOKEN");
+    if (!(tok && tok[0])) return;
+    char enc[512];
+    delegate_url_encode(tok, enc, sizeof enc);
+    size_t ul = strlen(url);
+    const char *sep = strchr(url, '?') ? "&" : "?";
+    size_t need = strlen(sep) + 6 + strlen(enc); /* sep + "token=" + 值 */
+    if (ul + need + 1 > n) return;               /* +1 NUL; 放不下则保持原 URL */
+    snprintf(url + ul, n - ul, "%stoken=%s", sep, enc);
 }
 
 /* ── 记录读写（JSON 文件，每 task_id 一个）────────────────────────── */
@@ -293,6 +335,7 @@ void native_delegate_submit(VM *vm, int argc, Value *args, Value *out) {
 
     char url[DELEGATE_URL_MAX];
     delegate_join_url(base, submit_path, url, sizeof url);
+    delegate_add_token(url, sizeof url); /* DELEGATE_TOKEN opt-IN → query */
 
     Obj *opts = AS_OBJ(make_map(vm));
     vm_push(vm, val_obj(opts));
@@ -402,6 +445,7 @@ void native_delegate_observe(VM *vm, int argc, Value *args, Value *out) {
             delegate_join_url(base, status_path, url, sizeof url);
             size_t ul = strlen(url);
             snprintf(url + ul, sizeof url - ul, "?job_id=%s", job);
+            delegate_add_token(url, sizeof url); /* DELEGATE_TOKEN opt-IN → query */
 
             Obj *opts = AS_OBJ(make_map(vm));
             vm_push(vm, val_obj(opts));
