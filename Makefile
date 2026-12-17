@@ -2129,8 +2129,15 @@ letpat-test: all
 # 于是「for-in 的 GC 根」这个回归只有一条腿在看着。print 补好、bool 读修好之后
 # 两腿都能编能跑，这里把它们一并钉住——夹具自己的 PASS 行是判据，两腿都要打出来。
 for-in-gc-test: all
-	@ok=1; \
-	for leg in interp text llvm; do \
+	@legs="interp text llvm"; \
+	if ! ./$(TARGET) --compile-llvm /dev/null -o /tmp/lume-for-in-gc-probe.bin >/dev/null 2>&1; then \
+	  if ./$(TARGET) --compile-llvm /dev/null -o /tmp/lume-for-in-gc-probe.bin 2>&1 \
+	      | grep -q "needs a build with libLLVM"; then \
+	    legs="interp text"; echo "note for-in GC: no libLLVM, llvm leg skipped"; \
+	  fi; \
+	fi; \
+	ok=1; \
+	for leg in $$legs; do \
 	  if [ "$$leg" = interp ]; then \
 	    ./$(TARGET) tests/for-in-gc.lume > /tmp/lume-for-in-gc-$$leg.out 2>&1; rc=$$?; \
 	  else \
@@ -2145,7 +2152,7 @@ for-in-gc-test: all
 	  fi; \
 	done; \
 	[ $$ok -eq 1 ] || exit 1; \
-	echo "==> for-in GC root regression passed (interp + text + llvm)"
+	echo "==> for-in GC root regression passed ($$legs)"
 
 
 # NO_PROXY 绕过代理、直连内网地址。起一个本地 server(127.0.0.1:18891),
