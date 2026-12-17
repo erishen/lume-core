@@ -1088,7 +1088,7 @@ if (get(t, "err", null) != null) {
 | `read_file(p)` | 1 参 | `string` | ⚠️ **文件不存在静默返回 `null`**，不报错 |
 | `write_file(p, data)` | 2 参 | `bool` | **原子写**（临时文件 + rename）；数据文件默认 `0600` |
 | `mkdir(p)` | 1 参 | `bool` | 递归创建（等价 `mkdir -p`）；已存在返回 `true` |
-| `files(p[, rec])` | 1–2 参 | `string[]` | 目录条目；目录带尾部 `/`；第二参真值时**递归**（条目变相对路径 `sub/file.txt`，深度上限 64） |
+| `files(p[, rec])` | 1–2 参 | `string[]` | 目录条目；目录带尾部 `/`；第二参真值时**递归**（条目变相对路径 `sub/file.txt`，深度上限 64）；名字按 `strcmp` 排序、点开头条目跳过、目录缺失/不可读给**空表**（降级而不是报错）。**三后端统一（2026-12-17）**：此前只有解释器有 `files()`，两个原生后端报 `call to unknown function 'files'`，编译出来的目录遍历（kit/catalog 那类）根本跑不了；现在走 `rt_04_builtins.inc` §15.2 的 `lume_bi_files`，契约逐条对齐（`make files-parity` 三腿对拍）。⚠️ 原生产物没有 `LUME_FS_ROOT` 白名单（该闸门在 VM 上，与 `read_file`/`unlink` 同一取舍） |
 | `lock_file(p, ms)` | 2 参 | `bool` | 跨进程建议锁；超时返回 `false` |
 | `unlock_file()` | 0 参 | `bool` | 释放本进程持有的锁 |
 

@@ -1,0 +1,29 @@
+// lume —— files() 三后端等价夹具（tests/files_backends.sh 驱动）
+//
+// 前置：脚本在每腿之前重建 out/files-tmp/{a.txt,b.txt,sub/x.txt,sub/deep/y.txt}。
+// 断言：单层列名（目录带尾 "/"）、递归的相对路径、缺目录给空表、第二参数按
+// 解释器 truthiness 判（空串为假、非零数为真）。输出必须是纯确定性的 ——
+// 条目顺序由 files() 自己排序，不依赖文件系统的 readdir 顺序。
+
+let dir = "out/files-tmp";
+
+let top = files(dir);
+print("top " + str(len(top)));
+for (i in range(0, len(top))) { print(top[i]); }
+
+let all = files(dir, 1);
+print("rec " + str(len(all)));
+for (i in range(0, len(all))) { print(all[i]); }
+
+print("missing " + str(len(files(dir + "-nope"))));
+
+// 第二参数：空串是假（单层），非零数是真（递归），0 是假。
+print("empty-str " + str(len(files(dir, ""))));
+print("zero " + str(len(files(dir, 0))));
+let flag = 1;
+print("var " + str(len(files(dir, flag))));
+
+// 结果确实当字符串列表用（拼路径、进 map 键）。
+let joined = "";
+for (i in range(0, len(top))) { joined = joined + "|" + top[i]; }
+print("joined " + joined);

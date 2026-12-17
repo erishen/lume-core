@@ -76,7 +76,9 @@ lume-core/
 │   ├── native_backends.sh   # interp / text / llvm 三腿互比
 │   ├── native-consistency.lume + .expected
 │   ├── native-bench.expected
+│   ├── sweep-expected.txt   # make sweep 的已知分叉清单（一行：「路径 原因」）
 │   └── lsan-suppressions.txt
+├── tools/backend-sweep.py   # 广谱三腿对拍（make sweep），见「测试约定」
 ├── scripts/check-backend-parity.sh   # 两侧后端的 AST 标签覆盖一致性
 ├── Makefile                # make / check / dump / test / asan / native*
 └── bin/lume-core            # 编译产物
@@ -433,6 +435,20 @@ React 客户端（`frontend/` + `www/` docroot + pnpm）**本树没有**。
   这不是"能过就行"——`type` 树共享引用、`jmp_buf` 长跳、GC 悬空值都靠它。
 - `tests/native_backends.sh` 三腿互比是**防漂移的 Main net**：任一侧后端少写
   一个 `case N_X`，输出就会和另外两条腿分叉。
+- `make sweep` 是那张网下面的**广谱兜底**（手动，不在 `make test` 里）：
+  `tools/backend-sweep.py` 把 `examples/` 与 `tests/` 下每个 `.lume` 都过三腿
+  （interp / text / llvm），只要求 stdout 逐字节一致、且「是否非零退出」一致
+  ——它不知道文件本来该输出什么，所以不需要为每个构造写断言。上面那些
+  `*-parity` 目标钉的是写的时候想到的情形，这条扫的是没想到的：print 变参、
+  llvm 缺 `<<`/`>>`、`string + null`、`get()` 读错槽、http 私网闸门、编译产物
+  的 body 悬垂，都是它扫出来的。
+  - 迭代常用 `--only <regex>` 收窄（例：`python3 tools/backend-sweep.py
+    --only 'http|ssrf'`）；`--timeout` 默认 90 秒/腿（编译出来的 server 夹具
+    会一直阻塞）。
+  - 已知分叉登记在 `tests/sweep-expected.txt`，一行一个 `<路径> <原因>`。
+    新增分叉即红；登记过的文件**不再**分叉也红——清单要跟着代码一起删。
+  - 故意不进 `make test`：会真发网络请求、单跑几十分钟，而且 `fs` 夹具用固定
+    临时目录，与 `make test` 并行会互相清目录（`--jobs` 因此只支持 1）。
 
 ---
 

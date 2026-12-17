@@ -31,6 +31,50 @@ static Val lvcg_bi_io(CG *g, Node *n)
                                         (LLVMValueRef[]){ pv0 }, 1, "rf");
         return val_make(type_prim(TY_STRING), r);
     }
+    /* files(dir[, recurse]) -> string list. Mirrors the text backend: the
+     * interpreter's truthiness for the second argument (len > 0 for strings,
+     * != 0 for numbers), lowered to the i64 the runtime takes. */
+    if (strcmp(bname, "files") == 0) {
+        if (argc < 1 || argc > 2)
+            ERRV(g, "line %zu: files() takes a path and an optional recurse",
+                 n->line);
+        LLVMValueRef pv0 = cg_crypt_arg(g, n->as.call.args[0],
+                                        "files() needs a directory path");
+        LLVMValueRef rec = LLVMConstInt(g->i64, 0, 0);
+        if (argc == 2) {
+            Val a = cg_expr(g, n->as.call.args[1]);
+            if (!a.v) ERRV(g, "line %zu: files() recurse", n->line);
+            if (a.ty && a.ty->kind == TY_BOOL)
+                rec = LLVMBuildZExt(g->ab, a.v, g->i64, "flsb");
+            else if (a.ty && a.ty->kind == TY_INT)
+                rec = a.v;
+            else if (a.ty && a.ty->kind == TY_FLOAT)
+                rec = LLVMBuildFPToSI(g->ab, a.v, g->i64, "flsf");
+            else if (a.ty && a.ty->kind == TY_STRING) {
+                /* value_truthy(string) is len > 0; the length is in the
+                 * string header, so ask the runtime. */
+                LLVMTypeRef sp[1] = { g->i8ptr };
+                LLVMValueRef len = LLVMBuildCall2(g->ab,
+                                                  LLVMFunctionType(g->i64, sp, 1, 0),
+                                                  rt_decl(g, "lume_bi_str_len",
+                                                          g->i64, sp, 1),
+                                                  (LLVMValueRef[]){ a.v }, 1, "flsl");
+                LLVMValueRef nz = LLVMBuildICmp(g->ab, LLVMIntNE, len,
+                                                LLVMConstInt(g->i64, 0, 0),
+                                                "flsnz");
+                rec = LLVMBuildZExt(g->ab, nz, g->i64, "flsb");
+            } else if (!(a.ty && a.ty->kind == TY_NULL)) {
+                /* list/map/any: assume present, same as the text backend. */
+                rec = LLVMConstInt(g->i64, 1, 0);
+            }
+        }
+        LLVMTypeRef pp[2] = { g->i8ptr, g->i64 };
+        LLVMValueRef r = LLVMBuildCall2(g->ab,
+                                        LLVMFunctionType(g->i8ptr, pp, 2, 0),
+                                        rt_decl(g, "lume_bi_files", g->i8ptr, pp, 2),
+                                        (LLVMValueRef[]){ pv0, rec }, 2, "fls");
+        return val_make(type_list(type_prim(TY_STRING)), r);
+    }
     if (strcmp(bname, "write_file") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: write_file() takes exactly two arguments", n->line);

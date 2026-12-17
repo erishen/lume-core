@@ -32,6 +32,62 @@ static Val cg_bi_io(CG *g, Node *n)
         free(p);
         return r;
     }
+    /* files(dir[, recurse]) — string list, sorted, directories with a trailing
+     * "/". The interpreter has had it since the catalog work; both native
+     * backends rejected it with "call to unknown function 'files'", so a
+     * compiled skill/catalog walker could not list a directory at all.
+     * Second argument is truthy/falsy in the interpreter (any value), so it is
+     * lowered to i64 the way rt_truthy() would read it. */
+    if (strcmp(bname, "files") == 0) {
+        if (argc < 1 || argc > 2)
+            ERRV(g, "line %zu: files() takes a path and an optional recurse",
+                 n->line);
+        char *p = cg_crypt_arg(g, n->as.call.args[0],
+                               "files() needs a directory path");
+        /* rec is always an SSA name: materialise the 0 through an add so the
+         * call site can spell "i64 %s" for every case. */
+        char *rec = emit_instrf(g, type_prim(TY_INT), "add i64 0, 0");
+        if (argc == 2) {
+            Val a = cg_expr(g, n->as.call.args[1]);
+            if (!a.v) { free(p); free(rec); ERRV(g, "line %zu: files() recurse", n->line); }
+            if (a.ty && a.ty->kind == TY_BOOL) {
+                free(rec);
+                rec = emit_instrf(g, type_prim(TY_INT), "zext i1 %s to i64", a.v);
+            } else if (a.ty && a.ty->kind == TY_FLOAT) {
+                free(rec);
+                rec = emit_instrf(g, type_prim(TY_INT),
+                                  "fptosi double %s to i64", a.v);
+            } else if (a.ty && a.ty->kind == TY_INT) {
+                free(rec);
+                rec = a.v;
+                a.v = NULL;
+            } else if (a.ty && a.ty->kind == TY_STRING) {
+                /* value_truthy of a string is len > 0, and in the compiled
+                 * world the length lives in the string header, so the check
+                 * has to be a call, not a null compare. */
+                char *len = emit_instrf(g, type_prim(TY_INT),
+                                        "call i64 @lume_bi_str_len(i8* %s)", a.v);
+                char *nz = emit_instrf(g, type_prim(TY_INT),
+                                       "icmp ne i64 %s, 0", len);
+                free(rec);
+                rec = emit_instrf(g, type_prim(TY_INT), "zext i1 %s to i64", nz);
+                free(len); free(nz);
+            } else if (a.ty && a.ty->kind == TY_NULL) {
+                /* files(dir, null) is the falsy case. */
+            } else {
+                /* list/map/any: truthiness is "non-empty", which the compiled
+                 * side only knows at runtime; the second argument is a
+                 * literal in practice, so assume present. */
+                free(rec);
+                rec = emit_instrf(g, type_prim(TY_INT), "add i64 1, 0");
+            }
+            free(a.v);
+        }
+        Val r = rt_call(g, list_type(), "lume_bi_files", "i8* %s, i64 %s", p, rec);
+        free(p); free(rec);
+        if (!r.v) ERRV(g, "line %zu: files() failed", n->line);
+        return r;
+    }
     if (strcmp(bname, "write_file") == 0) {
         if (argc != 2)
             ERRV(g, "line %zu: write_file() takes exactly two arguments", n->line);

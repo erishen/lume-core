@@ -28,8 +28,13 @@ static Val cg_bi_random(CG *g, Node *n)
     if (strcmp(bname, "argv") == 0) {
         if (argc != 0)
             ERRV(g, "line %zu: argv() takes no arguments", n->line);
-        return val_take(list_type(),
-                        emit_instrf(g, list_type(),
+        /* string[] (not list<any>): argv() carries strings, and the scan
+         * table already says so. Typing it any made `let root = argv()[0]`
+         * store a boxed slot into a local the checker had typed string, and
+         * every later read of it printed "" (the index emitter only falls
+         * back to lume_index_slot when the element type is any). */
+        return val_take(type_list(type_prim(TY_STRING)),
+                        emit_instrf(g, type_list(type_prim(TY_STRING)),
                                     "call i8* @lume_bi_argv()"));
     }
     /* env(name): a host environment variable as a string; unset or masked

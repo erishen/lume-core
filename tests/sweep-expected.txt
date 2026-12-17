@@ -1,0 +1,48 @@
+# Files the broad three-backend sweep (tools/backend-sweep.py, `make sweep`)
+# is expected to find divergent, and why. A file that diverges without being
+# listed here fails the sweep; so does a listed file that has stopped
+# diverging (that means the list rotted). One line per file:
+#
+#   <path>  <reason>
+#
+# Please keep the reasons concrete: "expected" is not a reason, the next person
+# needs to know whether a line should be deleted or a backend fixed.
+
+# --- interpreter-only constructs: the native backends refuse at compile time
+examples/mcp_fs.lume           tool 构造为解释器专属（SPEC §8）；原生报 "tool ... not supported by the native backend yet"
+examples/mcp_math.lume         同上
+tests/spawn-native-denied.lume spawn 为解释器专属（P14：原生没有 VM 字段，故意不实现）；原生报 unknown function 'spawn'
+tests/spawn-native-gate.lume   spawn 门禁夹具，原生拿不到 spawn 的返回类型
+tests/sse-native-denied.lume   sse_* 为解释器专属；原生报 unknown function 'sse_open'
+tests/stream-native-denied.lume http_stream_* 为解释器专属；原生报 unknown function 'http_stream_open'
+tests/multipart.lume           multipart() 只在解释器侧实现
+tests/test-zlib.lume           zlib 五个内建只在解释器侧（LUME_ZLIB 开关），原生没有同名桥
+tests/interp2.lume             夹具按解释器语义写（首行即引用只有解释器认识的绑定）
+
+# --- the fixture is a library or a negative case: "compiling it alone" is
+#     meaningless, the divergence is about which phase rejects the input
+tests/ns-lib.lume              被 import 的库夹具，单文件编译时参数类型无从推断（解释器只在调用点检查）
+tests/ns-chain-b.lume          同上
+tests/builtins-sort-regex.lume 解释器运行期才判的错，两个原生后端在编译期静态拒绝（既有边界，见 SPEC §6.2）
+tests/map-get-default-bad.lume 故意的负例：get() 的默认值类型与已知键类型相悖，原生编译期拒绝、解释器运行期回默认值
+tests/map-index-scalar-bad.lume 故意的负例：标量值不能按 m["k"] 取；解释器打 7 后继续，原生直接运行期报错
+tests/trailing-closure.lume    「一个函数名一个签名」，夹具要多次实例化 apply，原生在这一条上静态拒绝
+
+# --- live network / TLS: the difference is the environment, not the language
+examples/http-get.lume         解释器侧有 OpenSSL 能取 https，原生桥没有 TLS（同一文件还依赖外网内容）
+
+# --- result-shaped get() with a null default
+tests/sqlite.lume              get(r, "ok", null) 在键的静态类型为 string 时被原生编译期拒绝（解释器回 null）
+
+# --- interpreter-only server / process fixtures: the construct or the gate
+#     only exists on the interpreter side
+tests/docroot-srv.lume         解释器服务端夹具；原生服务的 req 只允许 get(req.query_params, …)，`get(req.params, …)` 编译期拒绝
+tests/spawn-smoke.lume         spawn 五轮门禁夹具，spawn 解释器专属
+tests/http-stream-smoke.lume   http_stream_* 解释器专属
+tests/sse-stream.lume          sse_* 解释器专属
+
+# --- negative fixtures: rejected at a different phase on purpose
+tests/p1-3-shadow-reject.lume  负例：for-init 遮蔽，解释器跑到运行期，原生编译期就报 "shadows an outer local"（p1-3_backends.sh 断言的是后者）
+
+# --- LUME_FS_ROOT: the allowlist lives on the VM, a compiled binary has none
+tests/test-fs-root.lume        原生没有 LUME_FS_ROOT 闸门（既有取舍，与 read_file/unlink 一致）；同一文件还撞上 `get(r,"err",null) == null` 的装箱比较边界（SPEC §6.3）
