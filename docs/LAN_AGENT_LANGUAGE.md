@@ -122,17 +122,23 @@ resolve-lume），25 个 agent 工具。两条主流程：
   传密码/密钥/证件号**（沿用 peer.lume 边界）。
 - `peer_*` 门禁 opt-IN + fail-closed（同 spawn 先例），错误不回显被拒命令。
 - 签名 scope 绑动作（GET `"GET "+path_only`，POST `"POST "+path_only+"\n"+body`）。
-- 已见 nonce 表（防重放加强）标注为**待拍板**（需持久化，与纯函数定位冲突）。
+- **已见 nonce 表（§7.2，2026-12-17 落地）**：opt-IN `PEER_NONCE_DIR`；同一
+  nonce 在 `2*PEER_SKEW_SECS+60s` 内重用 → 拒。表开启后 nonce 非 hex / 写表
+  失败 → fail-closed 拒（不静默降级回仅时间窗）。`peer_nonce` 已改为**每次
+  调用唯一**（counter+pid），否则同一秒内合法重发会被误判重放——签名串格式
+  不变，nonce 只是值，不影响互通。
 
 ## 7. 待拍板 / 风险
 
 1. **B（进程内 message bus）是否纳入**：跨节点仍走 HTTP，进程内 bus 价值有限。
-2. **已见 nonce 表**：时间窗级 → 更强防重放，需服务端持久化（成本 vs 收益）。
+2. **已见 nonce 表**：~~时间窗级 → 更强防重放~~ **已实现**（2026-12-17）：opt-IN
+   `PEER_NONCE_DIR`，窗内同 nonce 重用拒；表开启后非 hex/写表失败 fail-closed。
 3. **与 `lib/peer.lume` 的兼容**：下沉后保留库作 shim（已有部署依赖它）。
 4. **scope 是否扩展**：目前 GET/POST；`delegate_*` 需新 scope 前缀（如
    `"DELEGATE "+task_id`），避免挪用。
 5. **执行器边界**：handoff 的 `delegate_*` 需定义「宿主侧执行器」契约（在
-   lume-core 内 vs 外），是 C 项的最大不确定点。
+   lume-core 内 vs 外），是 C 项的最大不确定点。**已落地**（§9/§10：外部 HTTP
+   executor）。
 
 ## 8. 结论
 
@@ -143,13 +149,15 @@ resolve-lume），25 个 agent 工具。两条主流程：
   侧，`--peer` opt-IN + 共享 HMAC，`tests/peer-e2e.sh` 双节点往返验证）。
   C（`delegate_*` handoff）**也已实现**（`--delegate` opt-IN + 外部 HTTP
   executor 契约，`tests/delegate-e2e.sh` 假 executor 往返验证）。
+  **已见 nonce 表**（§7.2）也已实现（opt-IN `PEER_NONCE_DIR`，窗内同 nonce
+  重用拒）。
   B（进程内 bus）待定。D 不采纳。
 - **边界**：peer_* 与 delegate_* 均 **interpreter-only**（同 spawn 先例，
   P14 decision (a)）——两个原生后端编译期干净拒绝（`call to unknown
   function`），`rt.c` 无 token。这是刻意的 fail-closed 默认（编译产物无 VM
   策略可查）。
-- 下一具体步骤：**B（进程内 message bus）待定**；或按 §7 补强（已见 nonce 表、
-  executor 鉴权、记录加密）。
+- 下一具体步骤：**B（进程内 message bus）待定**；或按 §7 补强（executor
+  鉴权、记录加密）。
 
 ## 9. C（handoff）契约设计——落地 §7.5 的最大不确定点
 
