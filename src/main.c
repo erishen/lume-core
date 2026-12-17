@@ -144,6 +144,13 @@ static void usage(const char *prog) {
 "            explicit absolute paths in the allowlist. Optional\n"
 "            spawn(argv,{input?,env?}) env is a string map; LD_/DYLD_/\n"
 "            PATH overrides are refused.\n"
+"  --peer   allow peer-to-peer node messaging (peer_send/peer_verify/\n"
+"            peer_node/peer_nonce); OFF by default. Also LUME_PEER=1.\n"
+"            Shared-HMAC mode: set PEER_SHARED (and optionally\n"
+"            PEER_NAME, PEER_SKEW_SECS). Identity modes\n"
+"            (PEER_ROOT/PEER_PRIVKEY) are not yet supported in the\n"
+"            builtins — use lib/peer.lume for those. The channel is\n"
+"            signed but NOT encrypted (lume http_* has no custom CA).\n"
 "  --version print version and exit\n"
 "  --dump    parse and dump the AST, then exit\n"
 #ifdef HAVE_LIBLLVM
@@ -532,6 +539,9 @@ int main(int argc, char **argv) {
      * the surface on. See VM.spawn_enabled in lume.h. */
     bool spawn_enabled = false;
     const char *spawn_allow = NULL;
+    /* P: 节点间点对点通讯 -- peer 面 opt-IN, 同 spawn(仅显式 --peer / 真值
+     * LUME_PEER 打开)。未配 PEER_SHARED 时 builtins_peer.c 仍整面 fail-closed。 */
+    bool peer_enabled = false;
     /* Accepted in both builds: --no-pass is a no-op without libLLVM, and
      * refusing the flag there would only break scripts that pass it. It is
      * read on the text path too (as a note), so neither build sees it unused. */
@@ -544,6 +554,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--no-fs") == 0) no_fs = true;
         else if (strcmp(argv[i], "--no-net") == 0) no_net = true;
         else if (strcmp(argv[i], "--spawn") == 0) spawn_enabled = true;
+        else if (strcmp(argv[i], "--peer") == 0) peer_enabled = true;
         else if (strcmp(argv[i], "--dump") == 0) do_dump = true;
         else if (strcmp(argv[i], "--watch") == 0) do_watch = true;
         else if (strcmp(argv[i], "--compile") == 0) do_compile = true;
@@ -606,6 +617,14 @@ int main(int argc, char **argv) {
     }
     const char *allow_env = getenv("LUME_SPAWN_ALLOW");
     if (allow_env && allow_env[0]) spawn_allow = allow_env;
+
+    /* P peer gate — opt-IN, 同 spawn: 只有显式真值 LUME_PEER 打开表面; 空值
+     * 视为未设(游离 export 不得解锁节点互调)。 */
+    const char *peer_env = getenv("LUME_PEER");
+    if (peer_env && peer_env[0] && strcmp(peer_env, "0") != 0 &&
+        strcmp(peer_env, "off") != 0 && strcmp(peer_env, "false") != 0) {
+        peer_enabled = true;
+    }
 
     /* P14 step 2: LUME_SPAWN_ROOT is a colon-separated set of trusted
      * executable directories — NOT a command list (that is SPAWN_ALLOW).
@@ -713,6 +732,7 @@ int main(int argc, char **argv) {
     vm.spawn_enabled = spawn_enabled;
     vm.spawn_allow = spawn_allow;
     vm.spawn_root = spawn_root;
+    vm.peer_enabled = peer_enabled;
     bridge_init(&vm);
 
     /* Seed argv() with the script's trailing CLI arguments (after the script

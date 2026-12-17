@@ -65,6 +65,9 @@ LUME_HAS_HTTP := 1
 # Windows port excludes it and compiles the stubs in builtins.c; declaring
 # the flag globally keeps interp.c and builtins.c in agreement.
 LUME_HAS_SPAWN := 1
+# 节点间点对点通讯 (builtins_peer.c): 依赖 HTTP 出站/入站, 所以与 LUME_HAS_HTTP
+# 同门禁(HTTP opt-out 时 peer 也一并关闭, 名字由 interp.c 的 stub 顶上)。
+LUME_HAS_PEER := $(LUME_HAS_HTTP)
 # zlib (DEFLATE/zlib/gzip 内建, src/builtins_zlib.c, 2026-12-05): xlsx/zip 纯
 # Lume 解包, 之前只能借外部 Node 旁路。它要 -lz, 而 mingw 侧的 zlib 不保证在,
 # 所以 Windows 默认关掉, 名字由 interp.c 的 stub 顶上(先例: LUME_HAS_HTTP)。
@@ -192,7 +195,7 @@ SRCS     := src/main.c src/lexer.c src/parser.c src/parser_stmt.c src/parser_exp
             src/value.c src/typecheck.c src/typecheck_expr.c src/typecheck_stmt.c \
             src/interp.c src/builtins.c src/builtins_fs.c src/os_win32.c \
             src/builtins_catalog.c src/builtins_hof.c src/builtins_str.c src/builtins_math.c src/builtins_crypt.c src/builtins_zlib.c src/loader.c src/vdom.c \
-            src/token.c src/bridge_stub.c src/bridge_serve.c src/bridge_mcp.c src/bridge_lsp.c src/bridge_native.c src/builtins_http.c src/builtins_spawn.c \
+            src/token.c src/bridge_stub.c src/bridge_serve.c src/bridge_mcp.c src/bridge_lsp.c src/bridge_native.c src/builtins_http.c src/builtins_spawn.c src/builtins_peer.c \
             src/codegen.c src/codegen_types.c src/codegen_expr.c src/codegen_scan.c src/codegen_sig.c src/codegen_stmt.c src/codegen_lit.c src/codegen_call.c src/codegen_match.c src/codegen_print.c src/irbuf.c src/backend.c \
             src/compat/sha256/sha256.c src/compat/sha512/sha512.c \
             src/compat/ed25519/ed25519.c
@@ -274,10 +277,11 @@ CFLAGS += -DLUME_HAS_SQLITE=$(HAVE_SQLITE)
 # with shims in the source, so a plain `make` in an MSYS2 mingw64 shell
 # builds bin/lume-core.exe.
 ifeq ($(IS_WINDOWS),1)
-    SRCS := $(filter-out src/builtins_http.c src/builtins_spawn.c,$(SRCS))
+    SRCS := $(filter-out src/builtins_http.c src/builtins_spawn.c src/builtins_peer.c,$(SRCS))
     HAVE_OPENSSL := 0
     LUME_HAS_HTTP := 0
     LUME_HAS_SPAWN := 0
+    LUME_HAS_PEER := 0
     # bridge_serve.c / bridge_native.c link against winsock (winsock2.h).
     LDFLAGS_EXTRA += -lws2_32
     # builtins_crypt.c 的 ed25519_keypair() 在 Windows 走 BCryptGenRandom。
@@ -293,6 +297,7 @@ endif
 # stubs exactly when builtins_http.c is excluded (Windows) and not otherwise.
 CFLAGS += -DLUME_HAS_HTTP=$(LUME_HAS_HTTP)
 CFLAGS += -DLUME_HAS_SPAWN=$(LUME_HAS_SPAWN)
+CFLAGS += -DLUME_HAS_PEER=$(LUME_HAS_PEER)
 
 # zlib 的开关按值走, 不按平台走: Windows 在上面已经由 auto 解成 0, 而本机
 # `make LUME_ZLIB=0` 会走完全相同的一条 opt-out lane —— 同一段 SRCS 滤除、
@@ -564,7 +569,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1120,6 +1125,14 @@ else
 SPAWN_TEST := spawn-test
 endif
 
+# P peer_* 是 POSIX-only（依赖 HTTP 出站 + 真实 socket server 做双节点往返）；
+# 与 spawn-test 同理，Windows 的 check/test lane 不应把它塞进去。
+ifeq ($(IS_WINDOWS),1)
+PEER_TEST :=
+else
+PEER_TEST := peer-test
+endif
+
 # P17 http_stream 是 POSIX-only（python3 SSE server + localhost 连接），
 # 与 spawn-test 同理：Windows 的 check lane 不应把它塞进 make test。
 ifeq ($(IS_WINDOWS),1)
@@ -1156,7 +1169,7 @@ ZLIB_TEST := zlib-test
 endif
 
 test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity ssrf-parity \
-      native native-text treecheck sci-test $(SPAWN_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
+      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
 # (CI 无 0.12 二进制时是唯一权威), 动态腿在本机找到「仍会拒绝重复
@@ -1704,6 +1717,11 @@ stream-native-gate: all
 sse-native-gate: all
 	@sh tests/sse-native-gate.sh
 
+# P peer 内建 emitter gate（2026-12-17）：peer_* 是 interpreter-only,
+# 两个原生后端必须无 peer token 且编译期干净拒绝（call to unknown function）。
+peer-native-gate: all
+	@sh tests/peer-native-gate.sh
+
 # Windows lane regression (2026-11-09): when LUME_HAS_HTTP / LUME_HAS_SPAWN
 # are off, the names must still be seeded and fail with the clear "unavailable"
 # error instead of `undefined variable`. See TODO.md P17 and
@@ -1782,6 +1800,23 @@ spawn-test: all
 	  echo "==> spawn invalid LUME_SPAWN_ROOT not rejected at startup"; cat /tmp/lume-spawn-badroot.out; exit 1; fi; \
 	echo "ok   spawn: invalid LUME_SPAWN_ROOT fails at startup"; \
 	echo "==> spawn all tests passed (locked + emptyallow + open + rooted + abspath + stream + badroot)"
+
+# P peer_* 内建（builtins_peer.c, 2026-12-17）：门禁 fail-closed + 单测 +
+# 双节点 e2e。三步各断言, 任何 FAIL / 非零退出即红。
+peer-test: all
+	@env -u LUME_PEER ./$(TARGET) tests/peer-gate.lume > /tmp/lume-peer-gate.out 2>&1; \
+	rc=$$?; cat /tmp/lume-peer-gate.out; \
+	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-peer-gate.out; then \
+	  echo "==> peer gate test failed (rc=$$rc)"; exit 1; fi; \
+	PEER_SHARED=unit-key PEER_NAME=unit-node ./$(TARGET) --peer tests/peer.lume > /tmp/lume-peer-unit.out 2>&1; \
+	rc=$$?; cat /tmp/lume-peer-unit.out; \
+	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-peer-unit.out; then \
+	  echo "==> peer unit test failed (rc=$$rc)"; exit 1; fi; \
+	./tests/peer-e2e.sh > /tmp/lume-peer-e2e.out 2>&1; \
+	rc=$$?; cat /tmp/lume-peer-e2e.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "==> peer e2e test failed (rc=$$rc)"; exit 1; fi; \
+	echo "==> peer all tests passed (gate + unit + e2e)"
 
 # 编译期 arity 闸门回归（2026-10-21）：builtin 参数个数契约在 typecheck 阶段
 # 闭环，三后端一致。tests/arity-bad/*.lume 按分支故意少参，必须被 --check 拒绝

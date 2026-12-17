@@ -149,5 +149,9 @@ void native_spawn(VM *vm, int argc, Value *args, Value *out);
 void native_proc_read(VM *vm, int argc, Value *args, Value *out);
 void native_proc_wait(VM *vm, int argc, Value *args, Value *out);
 void native_proc_kill(VM *vm, int argc, Value *args, Value *out);
+void native_peer_send(VM *vm, int argc, Value *args, Value *out);
+void native_peer_verify(VM *vm, int argc, Value *args, Value *out);
+void native_peer_node(VM *vm, int argc, Value *args, Value *out);
+void native_peer_nonce(VM *vm, int argc, Value *args, Value *out);
 
 #endif /* LUME_BUILTINS_INTERNAL_H */

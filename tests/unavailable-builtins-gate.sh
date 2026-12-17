@@ -63,6 +63,9 @@ check_unavailable() {
 
 HTTP_MSG='unavailable: this build was compiled without LUME_HAS_HTTP'
 SPAWN_MSG='unavailable: this build has no POSIX process support'
+# peer (builtins_peer.c, 2026-12-17): 与 HTTP 同门禁 —— Windows 强制
+# LUME_HAS_HTTP=0 → LUME_HAS_PEER=0, peer_* 走 native_peer_unavailable 桩。
+PEER_MSG='unavailable: this build was compiled without LUME_HAS_PEER'
 # zlib (builtins_zlib.c, 2026-12-05): Windows 默认 LUME_ZLIB=0。同一条 lane
 # 在 Linux/macOS 上可以用 `make LUME_ZLIB=0` 复现, 所以这几行不必等 mingw。
 ZLIB_MSG='unavailable: this build was compiled without LUME_ZLIB'
@@ -71,6 +74,8 @@ check_unavailable http_get    'http_get("http://127.0.0.1:1/")'            "${HT
 check_unavailable http_stream 'http_stream_open("http://127.0.0.1:1/sse")' "${HTTP_MSG}"
 check_unavailable http_post   'http_post("http://127.0.0.1:1/", "x")'      "${HTTP_MSG}"
 check_unavailable spawn       'spawn(["/bin/echo", "x"])'                   "${SPAWN_MSG}"
+check_unavailable peer_send   'peer_send("127.0.0.1:1", "/p")'             "${PEER_MSG}"
+check_unavailable peer_verify 'peer_verify({}, "GET")'                     "${PEER_MSG}"
 check_unavailable inflate_raw 'inflate_raw("x")'                            "${ZLIB_MSG}"
 check_unavailable inflate     'inflate(base64_decode("eJzj4uvg4gAA"))'      "${ZLIB_MSG}"
 check_unavailable deflate_raw 'deflate_raw("x")'                            "${ZLIB_MSG}"

@@ -1,0 +1,14 @@
+// P peer emitter-gate POSITIVE control (tests/peer-native-gate.sh).
+//
+// Runs on the interpreter leg with --peer + PEER_SHARED. Proves the
+// interpreter can still call peer_* when the VM gate is opened, so the
+// emitter gate (which keeps peer out of the native backends) was not
+// achieved by removing peer_* from the language entirely.
+//
+// Output must be deterministic.
+let n = peer_node();
+if (str(get(n, "name", "")) == "peer-ctrl" && int(get(n, "ts", 0)) > 0) {
+    print("PASS interpreter peer available");
+} else {
+    print("FAIL interpreter peer unavailable", n);
+}
