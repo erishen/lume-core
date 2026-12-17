@@ -1214,8 +1214,12 @@ bitops-parity: all
 # 且 fs 夹具用固定临时目录，与 make test 并行会互相清目录。
 # 已知会分叉的文件及其原因登记在 tests/sweep-expected.txt；新增分叉即红，
 # 登记过的文件不再分叉也红（防止清单烂掉）。
+#
+# `--reset out/fs-fileops-tmp`：该夹具往固定目录里写，三条腿跑在同一个目录上，
+# 后一腿看到的是前一腿留下的树 —— 不清就会报一条不存在的分叉（tests/
+# fs_fileops_backends.sh 本来就是每腿前清一次才一致）。
 sweep: all
-	@python3 tools/backend-sweep.py
+	@python3 tools/backend-sweep.py --reset out/fs-fileops-tmp
 
 # files() 三后端等价（单层/递归/缺目录/第二参数 truthiness）。此前只有解释器
 # 有 files()，两个原生后端报 "call to unknown function 'files'"。

@@ -8,6 +8,17 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`make sweep` 支持每腿前清理固定临时目录（`--reset <dir>`）。** `tests/fs-fileops.lume`
+  往 `out/fs-fileops-tmp` 写，三腿共用一个目录：解释器先建好树，文本腿的第二条 `mkdir`
+  就回 `false`，对拍因此报一条**并不存在**的分叉（`tests/fs_fileops_backends.sh` 本来就是
+  每腿清一次才一致）。`make sweep` 现在带 `--reset out/fs-fileops-tmp`，该夹具三腿一致；
+  `tests/sweep-expected.txt` 同步删掉 `tests/test-fs-root.lume`（`argv()` 元素类型修好后已
+  不再分叉，留着只会让清单烂掉），并登记 `tests/peer*.lume` 四条。
+- **`docs/SPEC.md` 补 §6.11「节点间通讯（peer，解释器专属）」**（原 §6.11 顺延为 §6.12）。
+  四个 `peer_*` 的形状、`--peer` / `LUME_PEER` 的 opt-IN 门禁与 fail-closed 口径、明文传输
+  与共享 HMAC 的安全边界、依赖 `PEER_SKEW_SECS` 的时间窗防重放，以及**原生后端为什么在
+  编译期就拒**（`peer_send` 报 unknown function，`peer_node`/`peer_nonce` 连返回类型都
+  没有）——此前这套内建整个没进 SPEC，只有 `docs/LAN_AGENT_LANGUAGE.md` 的设计稿。
 - **`files()` 补上原生桥（两个后端都是 `call to unknown function 'files'`）。** 目录遍历一直只有解释器有，所以任何编译过的 kit/catalog 式子命令都列不了目录——`tests/test-fs-root.lume` 就是撞在这上面（编译期直接拒绝）。实现在 `rt_04_builtins.inc` §15.2：`lume_bi_files(dir, recurse)` 与解释器 `native_files` 同契约——名字 `strcmp` 排序、目录带尾部 `/`、点条目跳过、目录缺失/不可读给空表、递归给相对路径（深度 64 / 每目录 1024 上限）。第二参数按解释器 truthiness 判（空串为假，走 `lume_bi_str_len`），两个后端的发射分支与 `infer_node_type` 同步补齐；新增 `tests/files_backends.sh`（`make files-parity`，已挂进 `make test`）三腿对拍单层/递归/缺目录/truthiness。
 - **宽谱三腿对拍进仓（`make sweep`）。** 此前用来找 bug 的对拍脚本只活在 `/tmp`：跑了
   就丢，别人没法复跑，也挡不住回归。现在是 `tools/backend-sweep.py` + `tests/sweep-expected.txt`：

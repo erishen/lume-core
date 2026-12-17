@@ -19,6 +19,12 @@ tests/multipart.lume           multipart() 只在解释器侧实现
 tests/test-zlib.lume           zlib 五个内建只在解释器侧（LUME_ZLIB 开关），原生没有同名桥
 tests/interp2.lume             夹具按解释器语义写（首行即引用只有解释器认识的绑定）
 
+# --- LAN peer builtins (--peer / LUME_PEER): interpreter-only, gated
+tests/peer.lume                peer_* 只在解释器侧实现（builtins_peer.c），且要 --peer + PEER_SHARED；原生没有桥，`peer_send` 报 unknown function，`peer_nonce`/`peer_node` 连返回类型都没有
+tests/peer-gate.lume           同上：门禁夹具，原生拿不到 peer_node 的返回类型（与 spawn-native-gate 同一形状）
+tests/peer-native-denied.lume  负例：未开 --peer 时的诚实拒绝文案只有解释器有，原生在编译期就拒
+tests/peer-native-gate.lume    同上（门禁夹具）
+
 # --- the fixture is a library or a negative case: "compiling it alone" is
 #     meaningless, the divergence is about which phase rejects the input
 tests/ns-lib.lume              被 import 的库夹具，单文件编译时参数类型无从推断（解释器只在调用点检查）
@@ -43,6 +49,3 @@ tests/sse-stream.lume          sse_* 解释器专属
 
 # --- negative fixtures: rejected at a different phase on purpose
 tests/p1-3-shadow-reject.lume  负例：for-init 遮蔽，解释器跑到运行期，原生编译期就报 "shadows an outer local"（p1-3_backends.sh 断言的是后者）
-
-# --- LUME_FS_ROOT: the allowlist lives on the VM, a compiled binary has none
-tests/test-fs-root.lume        原生没有 LUME_FS_ROOT 闸门（既有取舍，与 read_file/unlink 一致）；同一文件还撞上 `get(r,"err",null) == null` 的装箱比较边界（SPEC §6.3）
