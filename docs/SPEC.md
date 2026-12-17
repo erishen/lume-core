@@ -1414,7 +1414,37 @@ sql_write(db, "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)");
 `sql_tx_begin` 拿到的是事务句柄：GC 回收未提交句柄会自动 ROLLBACK（P6），
 所以建库后立即 `sql_tx_commit` 是必须的，不要依赖句柄自然销毁。
 
-### 6.11 名字在表里但不可调用
+### 6.11 节点间通讯（peer，解释器专属）
+
+`builtins_peer.c` 把 `lib/peer.lume` 的「共享 HMAC」协议下沉成四个内建，让任意 lume
+程序直接表达「两个节点互信互调」，不必各自 import 库再拼：
+
+```lume
+peer_send(host, path, body?, opts?) -> { ok, status, body, err, json }
+peer_verify(req, method, scope?)    -> { ok, error, node }
+peer_node()                         -> { name, ts }
+peer_nonce(label?)                  -> 32 位十六进制
+```
+
+要点：
+
+- **opt-IN 门禁**：`--peer` 或 `LUME_PEER=1` 才打开这一面（同 P14 `spawn` 的先例）。
+  没开时四个名字仍**存在但调用即拒**，返回 `{ok:false, err}`（`peer_nonce` 回空串），
+  一个 socket 都不开。没配 `PEER_SHARED` 同样整面关闭 —— 这是 fail-closed，不是放行。
+- **明文传输**：`http_*` 不支持自定义 CA，内网自签证书走不通，所以签名只保证不可伪造 /
+  篡改 / 重放，**不加密**。不要经这个通道传密码、密钥、证件号。
+- **只支持共享 HMAC 模式**：配了 `PEER_ROOT` / `PEER_PRIVKEY`（非对称模式）时诚实拒绝，
+  不会静默回退成共享密钥 —— 那会让「以为在跑非对称」的节点静默变弱。
+- 防重放是**时间窗**级（`PEER_SKEW_SECS`，默认 ±120s），不是已见 nonce 表。
+- 签名串与 `lib/peer.lume` 逐字节一致，**不能改**：改动一次等于所有在跑节点同时失效。
+- **原生后端没有桥**：`--compile-text` / `--compile-llvm` 下 `peer_send(...)` 报
+  `call to unknown function 'peer_send'`；`let n = peer_node()` 这类带赋值的调用会更早停在
+  类型推断（`cannot infer a type for 'n' (the return type of 'peer_node' is …)`），因为原生
+  没有这几个名字的返回类型表。与 `spawn` / `sse_*` 同一口径：**解释器专属，编译期拒绝**。
+  `tests/sweep-expected.txt` 里 `tests/peer*.lume` 四条登记了这个差异。
+- 建这套能力的原始范围梳理见 `docs/LAN_AGENT_LANGUAGE.md`（message bus / handoff）。
+
+### 6.12 名字在表里但不可调用
 
 `typecheck.c` 的 `LUME_BUILTIN_NAMES` 里有四个名字**没有对应实现**，写出来会得到
 `undefined variable`：类型词 `type`、`Result`（用于标注而非调用）、常量 `pi`/`e` 是

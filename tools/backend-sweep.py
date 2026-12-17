@@ -37,6 +37,7 @@ import argparse
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -124,6 +125,9 @@ def main():
                     help="per leg, seconds (a compiled server fixture blocks)")
     ap.add_argument("--only", default=None,
                     help="regex: run only files whose path matches")
+    ap.add_argument("--reset", action="append", default=[], metavar="DIR",
+                    help="rm -rf DIR (relative to the tree) before every leg; "
+                         "for fixtures that assume an empty fixed temp dir")
     ap.add_argument("--jobs", type=int, default=1,
                     help="1 is the only safe value: some fixtures use a fixed "
                          "temp directory and clean it at start")
@@ -147,16 +151,26 @@ def main():
     if "llvm" not in legs:
         print("note sweep: no libLLVM, llvm leg skipped")
 
+    resets = [os.path.join(ROOT, d) for d in args.reset]
+
+    def run_leg(which, path):
+        # A fixture that writes into a fixed directory sees the leftovers of
+        # the previous leg otherwise: fs-fileops prints `false` for its second
+        # mkdir once the first leg created the tree. tests/fs_fileops_backends.sh
+        # clears the directory between legs for exactly this reason; the sweep
+        # has to do the same or it reports a divergence that is not one.
+        for d in resets:
+            shutil.rmtree(d, ignore_errors=True)
+        return leg_run(bin_path, which, path, work, args.timeout, ROOT)
+
     work = tempfile.mkdtemp(prefix="lume-sweep-")
     divergent = []
     for path in files:
         rel = os.path.relpath(path, ROOT)
-        base_out, base_err, base_rc, _ = leg_run(
-            bin_path, "interp", path, work, args.timeout, ROOT)
+        base_out, base_err, base_rc, _ = run_leg("interp", path)
         bad = ""
         for leg in legs[1:]:
-            out, err, rc, cerr = leg_run(bin_path, leg, path, work,
-                                         args.timeout, ROOT)
+            out, err, rc, cerr = run_leg(leg, path)
             if cerr:
                 bad = "%s refused to compile: %s" % (
                     leg, cerr.strip().split("\n")[-1][:160])
