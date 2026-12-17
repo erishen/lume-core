@@ -1271,6 +1271,15 @@ Steps:
       clean post-fix; the CI asan job replays `tests/for-in-gc.lume`
       under ASan on every push. (Host-side replay of the actual
       chinese/server.lume remains for a Linux container.)
+      **Host-side replay closed 2026-12-17** (macOS arm64, matching the
+      original repro env): built `bin/lume-asan` (`make asan`, 137 tests
+      0 fail) and replayed the `c10f23d^` server.lume — 10 data endpoints +
+      `/api/analyze` ×10 (exercises the `idiom_list`/`xuci_char_list`
+      inline-temp for-in loops) + 15-round stress → all 200, **no crash,
+      no ASan report**. The crash does not reproduce on the fixed
+      interpreter (pre-fix crash separately proven by the
+      `for-in-gc.lume` fixture). A Linux-container cross-check remains
+      optional (the macOS replay matches the original evidence env).
 - [x] Shrink to a minimal server.lume (one route, one inline-temp
       loop, one loader) — keep it as a regression fixture if it fits
       the agent-httpd test layout. (Core fixture already exists as
