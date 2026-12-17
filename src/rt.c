@@ -42,6 +42,8 @@
 
 #include <math.h>
 #include <regex.h>
+#include <dirent.h>  /* files(): directory walking, like builtins_fs.c */
+#include <sys/stat.h>   /* stat()/S_ISDIR for files(), like builtins_fs.c */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>

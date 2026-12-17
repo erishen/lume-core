@@ -275,12 +275,30 @@ static Type *infer_node_type(CG *g, Node *n)
             return type_anon_struct();
         if (strcmp(name, "read_file") == 0 && n->as.call.argc == 1)
             return type_prim(TY_STRING);
+        /* write_file/mkdir/unlink/rename/lock_file/unlock_file answer bool
+         * (the interpreter returns val_bool and both native emitters narrow
+         * the runtime's i64 to i1, so print() says "true"). They used to be
+         * typed int here -- and mkdir/unlink/rename/lock_file had no entry at
+         * all -- so `let w = write_file(...)` inside a lambda declared the
+         * closure i64 while its body produced i1, and clang rejected the
+         * whole module ("i1 but expected i64"). */
         if (strcmp(name, "write_file") == 0 && n->as.call.argc == 2)
-            return type_prim(TY_INT);
+            return type_prim(TY_BOOL);
+        if (strcmp(name, "mkdir") == 0 && n->as.call.argc == 1)
+            return type_prim(TY_BOOL);
+        if (strcmp(name, "unlink") == 0 && n->as.call.argc == 1)
+            return type_prim(TY_BOOL);
+        if (strcmp(name, "rename") == 0 && n->as.call.argc == 2)
+            return type_prim(TY_BOOL);
         if (strcmp(name, "lock_file") == 0 && n->as.call.argc == 2)
-            return type_prim(TY_INT);
+            return type_prim(TY_BOOL);
         if (strcmp(name, "unlock_file") == 0 && n->as.call.argc == 0)
-            return type_prim(TY_INT);
+            return type_prim(TY_BOOL);
+        /* files(dir[, recurse]) -> string list; kept in step with
+         * codegen_scan_c_call.inc. */
+        if (strcmp(name, "files") == 0 &&
+            n->as.call.argc >= 1 && n->as.call.argc <= 2)
+            return type_list(type_prim(TY_STRING));
 
         /* SQLite (SPEC 6.4 / P6): sql_write answers the affected-row count,
          * sql_query a row list whose cell shape only exists at runtime — the

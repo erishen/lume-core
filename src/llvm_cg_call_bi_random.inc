@@ -25,7 +25,10 @@ static Val lvcg_bi_random(CG *g, Node *n)
         LLVMValueRef r = LLVMBuildCall2(g->ab, av_ft,
                                         rt_decl(g, "lume_bi_argv", g->i8ptr, NULL, 0),
                                         NULL, 0, "b");
-        return val_make(list_type(), r);
+        /* string[], kept in step with the text backend (see
+         * codegen_call.c): an any-typed argv() hid its elements behind boxed
+         * slots, so `let root = argv()[0]` was typed string but held a box. */
+        return val_make(type_list(type_prim(TY_STRING)), r);
     }
 
     if (b) {

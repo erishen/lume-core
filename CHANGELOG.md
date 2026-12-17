@@ -8,6 +8,16 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`files()` 补上原生桥（两个后端都是 `call to unknown function 'files'`）。** 目录遍历一直只有解释器有，所以任何编译过的 kit/catalog 式子命令都列不了目录——`tests/test-fs-root.lume` 就是撞在这上面（编译期直接拒绝）。实现在 `rt_04_builtins.inc` §15.2：`lume_bi_files(dir, recurse)` 与解释器 `native_files` 同契约——名字 `strcmp` 排序、目录带尾部 `/`、点条目跳过、目录缺失/不可读给空表、递归给相对路径（深度 64 / 每目录 1024 上限）。第二参数按解释器 truthiness 判（空串为假，走 `lume_bi_str_len`），两个后端的发射分支与 `infer_node_type` 同步补齐；新增 `tests/files_backends.sh`（`make files-parity`，已挂进 `make test`）三腿对拍单层/递归/缺目录/truthiness。
+- **宽谱三腿对拍进仓（`make sweep`）。** 此前用来找 bug 的对拍脚本只活在 `/tmp`：跑了
+  就丢，别人没法复跑，也挡不住回归。现在是 `tools/backend-sweep.py` + `tests/sweep-expected.txt`：
+  把 `examples/` 与 `tests/` 下每个 `.lume` 都过三腿（interp / text / llvm），只断言
+  「stdout 逐字节一致 + 是否非零退出一致」——不写每例期望值，因此新夹具自动纳入。
+  已知分叉逐条登记原因（解释器专属构造、库夹具、故意负例、无 TLS 等）；**新增分叉即失败，
+  登记过的文件不再分叉也失败**（清单一烂就会被抓住）。手动目标，不进 `make test`：
+  它会真发网络请求、单跑几十分钟，且 `fs` 夹具用固定临时目录，与 `make test` 并行会互相清目录。
+  `--only <regex>` 收窄、`--timeout` 调每腿上限。
+
 - **四个解释器内建补上原生桥**：`num_str`（2026-12-03 的全精度往返格式化）也一起补了 ——
   缺失时两个原生后端在 `call to unknown function` 上直接拒绝，把数字交给 JSON 管道或
   另一个宿主就只能跑解释器。`num_str(i)` 精确十进制、`num_str(f)` 走
@@ -23,6 +33,8 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`let root = argv()[0]` 绑定到的是空串。** `argv()` 在两侧原生后端被定型成 `list<any>`（运行时给的是 `string[]`），于是下标读走 `lume_index_slot` 回一个**装箱槽**，而类型检查器早把局部变量定成 `string`，`store` 就把槽指针当字符串存了下去——`print(root)` 打空串、`root + "/sub"` 拼出 `"/sub"`，`tests/test-fs-root.lume` 因此整份断言失败；同一个坑也让 `get(r, "ok", [])`（`r` 来自 `try(() => files(...))`）读回空表。改成 `string[]` 后下标走 `lume_index_ptr`，三腿一致。
+- **fs 系列内建的静态返回类型与发射值不符（`write_file` 是 `int`；`mkdir`/`unlink`/`rename`/`lock_file`/`unlock_file` 干脆没有条目）。**发射端把运行时的 `i64` 收窄成 `i1`（这样 `print()` 才打 `true`），闭包却按 `int` 声明成 `i64`，于是 `try(() => write_file(...))` 生成 `ret i64 %i1`，clang 直接拒编整个模块；没有条目的那几个连 `let ok = mkdir(p)` 都过不了推断。六个名字统一成 `bool`，与解释器的 `val_bool` 对齐。
 - **编译出来的 `http_get` 没有 SSRF 闸门（安全边界分裂）。** 原生桥读了
   `allow_private` 之后 `(void)allow_private;` 就丢掉了 —— 同一份脚本在解释器下被拒
   （`http_get(): refused — 127.0.0.1 resolves to a private/reserved address`），

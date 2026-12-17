@@ -321,6 +321,11 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i64 @lume_bi_rename(i8*, i8*)\n");
     EMIT(g, "declare i64 @lume_bi_lock_file(i8*, i64)\n");
     EMIT(g, "declare i64 @lume_bi_unlock_file()\n");
+    /* files(dir, recurse) and the length read its truthy second argument
+     * needs (value_truthy of a string is len > 0, and the length only lives
+     * in the string header). */
+    EMIT(g, "declare i8* @lume_bi_files(i8*, i64)\n");
+    EMIT(g, "declare i64 @lume_bi_str_len(i8*)\n");
     EMIT(g, "%%struct.SrvReq = type { i8*, i8*, i8*, i8*, i64, i8* }\n");
     EMIT(g, "declare void @lume_srv_init(i8*, i64)\n");
     EMIT(g, "declare void @lume_srv_route(i8*, i8*, void (%%struct.SrvReq*, i8**, i64*, i32*)*)\n");

@@ -850,3 +850,91 @@ char *lume_bi_strftime(const char *fmt, int64_t ts)
     if (strftime(buf, sizeof buf, fmt, &tm) <= 0) return dup_str("");
     return dup_str(buf);
 }
+
+/* ------------------------------------------------------------------ *
+ * 15.2 files(dir[, recurse]) — sorted directory listing
+ *
+ * The interpreter has had files() since the catalog work (builtins_fs.c
+ * native_files), and SPEC §6.2 documents it as a plain builtin with no
+ * interpreter-only caveat. Both native backends nevertheless refused it with
+ * "call to unknown function 'files'", so a compiled skill/catalog walker
+ * could not list a directory at all — the sweep over examples/ and tests/
+ * caught it on tests/test-fs-root.lume.
+ *
+ * Same contract as the interpreter, byte for byte: names sorted by strcmp,
+ * directories carry a trailing "/", dot entries skipped, and a missing or
+ * unreadable directory answers an empty list (a discovery page must degrade,
+ * not fail). files(dir, 1) walks depth-first and answers paths relative to
+ * dir ("sub/a.txt", "sub/dir/"), capped at 64 levels and 1024 entries per
+ * directory so a hostile tree cannot blow the stack or the list.
+ *
+ * Deliberately absent: the interpreter's LUME_FS_ROOT allowlist (it lives on
+ * the VM; a compiled binary has none — the same trade-off lume_bi_read_file
+ * and lume_bi_unlink already make). Entries are allocated with lume_alloc_str
+ * because lume_list_push_s stores the pointer as-is and print()/str() read the
+ * length out of that header.
+ * ------------------------------------------------------------------ */
+
+static int rt_files_cmp(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void rt_files_walk(LumeList *list, const char *dir, const char *prefix,
+                          int depth, int recurse)
+{
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char *names[1024];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && n < 1024) {
+        size_t len;
+        if (e->d_name[0] == '.') continue;
+        len = strlen(e->d_name);
+        names[n] = (char *)malloc(len + 1);
+        if (!names[n]) break;
+        memcpy(names[n], e->d_name, len + 1);
+        n++;
+    }
+    closedir(d);
+    qsort(names, (size_t)n, sizeof names[0], rt_files_cmp);
+    for (int i = 0; i < n; i++) {
+        char full[4096];
+        size_t pl = strlen(prefix), nl = strlen(names[i]);
+        int is_dir = 0;
+        struct stat st;
+        if (snprintf(full, sizeof full, "%s/%s", dir, names[i]) <
+            (int)sizeof full)
+            is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+        char *entry = (char *)malloc(pl + nl + 2);
+        if (entry) {
+            memcpy(entry, prefix, pl);
+            memcpy(entry + pl, names[i], nl);
+            if (is_dir) entry[pl + nl] = '/';
+            entry[pl + nl + (is_dir ? 1 : 0)] = '\0';
+            lume_list_push_s(list, lume_alloc_str(entry,
+                                                 pl + nl + (is_dir ? 1u : 0u)));
+            if (recurse && is_dir && depth < 64)
+                rt_files_walk(list, full, entry, depth + 1, recurse);
+            free(entry);
+        }
+        free(names[i]);
+    }
+}
+
+void *lume_bi_files(const char *dir, long long recurse)
+{
+    LumeList *list = lume_list_new();
+    if (!list || !dir) return list;
+    rt_files_walk(list, dir, "", 0, recurse != 0);
+    return list;
+}
+
+/* Length of a header-carrying lume string, exported because the emit sites
+ * cannot call the static inline lume_str_len directly. files() is the one
+ * builtin whose truthy argument is a string ("len > 0" in value_truthy). */
+long long lume_bi_str_len(const char *s)
+{
+    return (long long)lume_str_len(s);
+}
