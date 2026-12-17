@@ -147,3 +147,69 @@ resolve-lume），25 个 agent 工具。两条主流程：
   token。这是刻意的 fail-closed 默认（编译产物无 VM 策略可查）。
 - 下一具体步骤：**C（handoff）**——`delegate_submit` / `delegate_observe` /
   `delegate_status` 落 C，最大不确定点是「宿主侧执行器」边界契约（§7.5）。
+
+## 9. C（handoff）契约设计——落地 §7.5 的最大不确定点
+
+> 状态：**设计提议**（2026-12-17）。把 lume-a2a 的 `task.delegate` +
+> `observe_delegate` 语义（node.lume:304-321, 514-516, 608-609）做成语言级
+> `delegate_*`。执行器边界按「**外部 HTTP executor**」定（lume-lan 已注明
+> 「lume 无 spawn/exec, http_* 同步阻塞, 异步执行不在这里」——执行器必须是
+> 宿主侧常驻服务, 如 resolve-lume）。
+
+### 9.1 目标内建（语义）
+
+| 内建 | 签名 | 语义 |
+|------|------|------|
+| `delegate_submit` | `(executor, task, payload) -> task_id` | 把任务交给 executor 异步执行, 返回本地 task_id（A2A `payload.job` 回填） |
+| `delegate_observe` | `(task_id) -> state` | **懒推进**: 查 executor 的 job 态, 能落终态就落, 否则原样返回（executor 不可达 → working 原样, 不抛） |
+| `delegate_status` | `(task_id) -> map` | 只读查本地任务记录（不查 executor） |
+
+### 9.2 执行器契约（外部 HTTP executor）
+
+delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进代码）:
+
+| env | 含义 |
+|-----|------|
+| `DELEGATE_EXECUTOR_URL` | executor 根 URL（如 `http://127.0.0.1:3000`） |
+| `DELEGATE_EXECUTOR_SUBMIT` | 提交路径（默认 `/exec/submit`） |
+| `DELEGATE_EXECUTOR_STATUS` | 状态路径（默认 `/exec/status`） |
+| `DELEGATE_TASK_DIR` | 任务记录目录（默认 `.delegate/`） |
+
+**协议**（JSON, POST 提交 / GET 查询）:
+- 提交: `POST {submit} {executor, task, payload}` → `{job_id, ok}`
+- 状态: `GET {status}?job_id={id}` → `{state, result?, error?}`
+  - `state`: `working` | `completed` | `failed` | `canceled`（A2A TaskState 值域）
+
+**懒推进语义**（与 lume-a2a observe_delegate 一致）:
+- 只有带 `payload.executor` 的记录被推进; 无 executor 的原样返回（不查）。
+- `delegate_observe` 读到终态时把任务记录写终态并返回; executor 不可达时
+  原样返回 `working`, **不抛、不删记录**（下次再试）。
+- 任务记录持久化在 `DELEGATE_TASK_DIR`（JSON 文件, 每 task_id 一个）——
+  跨重启可恢复, 与 A2A 任务文件同构。
+
+### 9.3 与 A2A 的映射
+
+- `delegate_submit(executor, task, payload)` ≡ A2A `task.delegate` 的本地侧
+  （写记录 + 返回 task_id, 不阻塞）。
+- `delegate_observe(task_id)` ≡ A2A `observe_delegate`（懒推进, executor 查询）。
+- 落地时 `payload` 应含 `executor`（哪个执行器）+ `job`（executor 返回的
+  job_id）——与 lume-a2a node.lume:457 的「task.delegate 带 job」一致。
+
+### 9.4 安全
+
+- `delegate_*` 同 `--peer` opt-IN（`--delegate` / `LUME_DELEGATE=1`）, fail-closed。
+- executor URL 走 `http_*` 出站（默认拒私网——**delegate 需 `allow_private`**,
+  与 peer_send 同理, 内网 executor 是常态）。
+- 任务记录含任务文本/结果——**敏感任务不应落盘明文**（调用方需自行判断;
+  或后续加可选加密, 参照 `lume-fastapi-web` 的列加密先例）。
+- executor 不可达时静默保留 working（幂等观察）, 不抛——重试幂等由调用方
+  控制。
+
+### 9.5 待拍板（实施前）
+
+1. **任务记录格式**：JSON 文件 vs SQLite（`sql_*` 已有; JSON 更简单, SQLite 更
+   强一致——默认 JSON, 视需要升级）。
+2. **executor 鉴权**：无鉴权 vs `DELEGATE_TOKEN` 头 vs peer HMAC——默认无鉴权
+   （内网）+ 文档警告, 与 peer 明文字段一致。
+3. **`delegate_status` 是否需要**：只读查本地, 与 `observe` 的差别是**不查
+   executor**; 若调用方只需 `observe` 则可省。
