@@ -1372,6 +1372,16 @@ let r = http_patch(url,  ... 同 post,带 body);
   而同一份脚本在解释器下被拒——安全边界分裂，不是输出字节差异。现在两边都拒，`err` 文案
   逐字相同（`http_get(): refused — <host> resolves to a private/reserved address`）；
   `allow_private: true` 仍是显式逃逸口。`tests/ssrf-parity.sh`（`make ssrf-parity`）钉死这一点。
+- **失败文案三腿逐字一致（2026-12-17）**：`refused — <host> resolves to a
+  private/reserved address`、`cannot reach <host> (<原因>)`、`unsupported url: <url>`、
+  `https:// needs libssl (rebuild with openssl)` 现在由桥用解释器的同一措辞产出
+  （连接失败的原因是 `strerror(errno)`）。此前原生只回 `connect failed` /
+  `DNS resolution failed`，打印 `r.err` 会读到两种话。
+- **userinfo 剥离也补进了原生桥**：`http://evil@169.254.169.254/` 现在按
+  `169.254.169.254` 过闸门（与 `url_parse` 一样在第一个 `@` 处截断），`Host` 头与
+  代理请求行也只用剥过的 authority。此前桥把整串当主机名，域名解析失败——而
+  **解析失败是放行的**（离线环境不能把一切域名都判死）——判定就被绕过了，只是后续
+  连接同样用坏主机名才没真的打出去。
 - **IPv6 字面量按 URL 语法剥括号**：`http://[::1]:9/` 的 `host` 存成 `::1`。此前括号被
   原样传给 `inet_pton`/`getaddrinfo`，两边都解析失败——闸门因此「看不见」这个地址
   （`[::1]` 既不是私网也无法解析），错误却报成 `name lookup failed for [::1]`。

@@ -95,6 +95,50 @@ refused anyaddr   http://0.0.0.0:9/ 0.0.0.0
 refused rfc1918   http://10.1.2.3:9/ 10.1.2.3
 refused cgnat     http://100.64.0.1:9/ 100.64.0.1
 refused ipv6-loop http://[::1]:9/ ::1
+# Userinfo hides the real authority from a naive parser: the gate has to see the
+# host after the '@', or a failed lookup of "evil@169.254.169.254" (fail-open by
+# design for names) reports a DNS error instead of refusing the metadata address.
+refused userinfo  http://evil@169.254.169.254/latest/meta-data/ 169.254.169.254
+
+# Failure texts have to match too, not just the verdict: a compiled program that
+# prints r.err (examples/http-get.lume does) used to read "connect failed" /
+# "DNS resolution failed" where the interpreter said
+# "cannot reach <host> (<reason>)". Only cross-lane equality is asserted here,
+# so rewording stays possible as long as the three backends agree.
+err_same() {
+    name=$1
+    url=$2
+    cat > "$tmp/$name.lume" <<EOF
+let r = http_get("$url", { allow_private: true });
+print(str(r.ok) + "|" + r.err);
+EOF
+    want=$("$BIN" "$tmp/$name.lume" 2>&1)
+    case "$want" in
+    false\|*) ;;
+    *) echo "FAIL ssrf-parity: $name interp did not report a failure ($want)" >&2
+       fail=1; return ;;
+    esac
+    for leg in $legs; do
+        if ! "$BIN" --compile-$leg "$tmp/$name.lume" -o "$tmp/$name.$leg" \
+                > "$tmp/$name.$leg.log" 2>&1; then
+            echo "FAIL ssrf-parity: $name did not compile on $leg:" >&2
+            sed 's/^/    /' "$tmp/$name.$leg.log" >&2
+            fail=1
+            continue
+        fi
+        out=$("$tmp/$name.$leg" 2>&1)
+        if [ "$out" != "$want" ]; then
+            echo "FAIL ssrf-parity: $name err text differs on $leg" >&2
+            echo "    interp: $want" >&2
+            echo "    $leg: $out" >&2
+            fail=1
+        fi
+    done
+    [ "$fail" = 0 ] && echo "ok   ssrf-parity: $name fails with the same text on every backend"
+}
+
+err_same dns-fail        http://no-such-host.invalid/x
+err_same connect-refused http://127.0.0.1:9/
 
 # The escape hatch still works: allow_private: true reaches a loopback server.
 # Skipped when nothing can listen (no python3) -- the refusals above are the
