@@ -373,6 +373,7 @@ static int peer_nonce_check(const char *dir, const char *nonce, long long now,
     /* 记录（新 nonce 或过期重写）。写失败 → fail-closed。 */
     f = fopen(path, "wb");
     if (!f) { snprintf(err, errn, "replay table unwritable: %s", path); return -1; }
+    fchmod(fileno(f), 0600);   /* nonce 表仅属主可读（防御纵深, 同记录文件） */
     char tsbuf[32];
     snprintf(tsbuf, sizeof tsbuf, "%lld\n", now);
     bool wrote = fputs(tsbuf, f) != EOF;

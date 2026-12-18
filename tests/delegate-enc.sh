@@ -45,6 +45,10 @@ fi
 if grep -q 'task_id' "$tmp/delegate/$ID.json" 2>/dev/null; then
     echo "FAIL delegate-enc: leg A plaintext task_id leaked"; exit 1
 fi
+# 0600 属主只读（PII 多用户防读）
+if [ "$(stat -f '%Lp' "$tmp/delegate/$ID.json")" != "600" ]; then
+    echo "FAIL delegate-enc: leg A record not 0600 (owner-only)"; exit 1
+fi
 # status 解密读回 → state failed（executor 不可达）
 echo "$OUT" | grep -q '"state":"failed"' || { echo "FAIL delegate-enc: leg A status not decryptable"; echo "$OUT"; exit 1; }
 echo "ok   delegate-enc: encrypted at rest + decrypt round-trip"
@@ -98,6 +102,9 @@ if [ "$(head -c 1 "$tmp/delegate/$ID5.json")" = "L" ]; then
     echo "FAIL delegate-enc: leg E unexpectedly encrypted"; exit 1
 fi
 grep -q 'task_id' "$tmp/delegate/$ID5.json" || { echo "FAIL delegate-enc: leg E not plaintext"; exit 1; }
+if [ "$(stat -f '%Lp' "$tmp/delegate/$ID5.json")" != "600" ]; then
+    echo "FAIL delegate-enc: leg E record not 0600 (owner-only)"; exit 1
+fi
 echo "ok   delegate-enc: no key → plaintext (legacy) preserved"
 
 echo "ok   delegate-enc: all legs (encrypted + backward compat + fail-closed + tamper + plaintext)"

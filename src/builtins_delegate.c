@@ -316,6 +316,9 @@ static bool delegate_write_record(VM *vm, const char *dir, const char *id,
         snprintf(err, errn, "open %s failed", path);
         return false;
     }
+    /* 0600：记录含 task/payload/result（可能 PII），只允许属主读——
+     * 同 builtins_fs.c 的会话/临时文件先例（「other local users read them」）。 */
+    fchmod(fileno(f), 0600);
     bool ok = fwrite(payload, 1, plen, f) == plen;
     if (fclose(f) != 0) ok = false;
     free(enc); free(b.p);

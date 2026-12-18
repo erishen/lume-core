@@ -222,6 +222,10 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
   `docs/PII_AT_REST.md` §3.3 推荐一致: 纯 C、无 AES-NI/CLMUL、官方向量钉死;
   每记录随机 nonce, AAD=task_id 防密文搬家）。无 key 读加密记录 / 坏密文 /
   错 key → fail-closed 拒（不静默当明文）; 明文旧记录 + key 设置仍可读。
+- **记录文件 0600（属主只读）**（2026-12-18）: 任务记录可能含 PII, 落盘
+  权限收紧为仅属主可读（同 `builtins_fs.c` 会话/临时文件先例）——多用户
+  共享主机上防止其他本地用户读任务负载; 任务目录默认 `.delegate/`（CWD
+  相对, 由调用方/部署控制）。
 - executor 不可达时静默保留 working（幂等观察）, 不抛——重试幂等由调用方
   控制。
 - `DELEGATE_TOKEN`（opt-IN, 2026-12-17 落地）: submit/observe 的 query 附
