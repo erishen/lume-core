@@ -19,6 +19,13 @@ All notable changes to Lume are documented here. The format follows
   与共享 HMAC 的安全边界、依赖 `PEER_SKEW_SECS` 的时间窗防重放，以及**原生后端为什么在
   编译期就拒**（`peer_send` 报 unknown function，`peer_node`/`peer_nonce` 连返回类型都
   没有）——此前这套内建整个没进 SPEC，只有 `docs/LAN_AGENT_LANGUAGE.md` 的设计稿。
+- **`docs/SPEC.md` 补 §6.12「任务委派观察（delegate，解释器专属）」**（原 §6.12 顺延为
+  §6.13）。`delegate_submit` / `delegate_observe` / `delegate_status` 三个内建的形状、
+  `--delegate` / `LUME_DELEGATE` 的 opt-IN 门禁、`DELEGATE_EXECUTOR_*` / `DELEGATE_TASK_DIR`
+  契约、懒推进语义与 `TaskState` 值域、明文落盘与 `allow_private` 的边界、hex-only 的
+  `task_id` 校验，以及 `DELEGATE_TOKEN` 只是「附上」令牌（走 query，鉴权要 executor 侧校验）
+  这一条容易误读的语义。此前只有 `docs/CAPABILITIES.md` 的一行表格。`tests/sweep-expected.txt`
+  同步登记 `tests/delegate*.lume` 四条。
 - **`files()` 补上原生桥（两个后端都是 `call to unknown function 'files'`）。** 目录遍历一直只有解释器有，所以任何编译过的 kit/catalog 式子命令都列不了目录——`tests/test-fs-root.lume` 就是撞在这上面（编译期直接拒绝）。实现在 `rt_04_builtins.inc` §15.2：`lume_bi_files(dir, recurse)` 与解释器 `native_files` 同契约——名字 `strcmp` 排序、目录带尾部 `/`、点条目跳过、目录缺失/不可读给空表、递归给相对路径（深度 64 / 每目录 1024 上限）。第二参数按解释器 truthiness 判（空串为假，走 `lume_bi_str_len`），两个后端的发射分支与 `infer_node_type` 同步补齐；新增 `tests/files_backends.sh`（`make files-parity`，已挂进 `make test`）三腿对拍单层/递归/缺目录/truthiness。
 - **宽谱三腿对拍进仓（`make sweep`）。** 此前用来找 bug 的对拍脚本只活在 `/tmp`：跑了
   就丢，别人没法复跑，也挡不住回归。现在是 `tools/backend-sweep.py` + `tests/sweep-expected.txt`：
