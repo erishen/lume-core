@@ -24,6 +24,7 @@ tests/peer.lume                peer_* 只在解释器侧实现（builtins_peer.c
 tests/peer-gate.lume           同上：门禁夹具，原生拿不到 peer_node 的返回类型（与 spawn-native-gate 同一形状）
 tests/peer-native-denied.lume  负例：未开 --peer 时的诚实拒绝文案只有解释器有，原生在编译期就拒
 tests/peer-native-gate.lume    同上（门禁夹具）
+tests/peer-nonce-table.lume    同 peer：`peer_verify` 的返回类型只有解释器有，文本后端在推断 `let r1 = peer_verify(...)` 时就停（"cannot infer a type for 'r1'"），还没走到执行
 tests/delegate.lume            delegate_* 只在解释器侧实现（builtins_delegate.c），且要 --delegate + DELEGATE_EXECUTOR_*；原生没有桥，`delegate_submit` 报 unknown function，带赋值的调用更早停在返回类型推断
 tests/delegate-gate.lume       同上：门禁夹具，原生拿不到 delegate_submit 的返回类型（与 peer-gate 同一形状）
 tests/delegate-native-denied.lume 负例：未开 --delegate 时的诚实拒绝文案只有解释器有，原生在编译期就拒

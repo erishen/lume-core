@@ -452,6 +452,9 @@ React 客户端（`frontend/` + `www/` docroot + pnpm）**本树没有**。
   - 迭代常用 `--only <regex>` 收窄（例：`python3 tools/backend-sweep.py
     --only 'http|ssrf'`）；`--timeout` 默认 90 秒/腿（编译出来的 server 夹具
     会一直阻塞）。
+  - 每个文件判定完就打印并 flush，所以 `nohup ... > log` 的日志是活的；整轮跑
+    的时候加 `--progress` 看 `[i/N]` 和 `ok` 行（不加只打 DIVERGENT /
+    expected，行序不变）。
   - 已知分叉登记在 `tests/sweep-expected.txt`，一行一个 `<路径> <原因>`。
     新增分叉即红；登记过的文件**不再**分叉也红——清单要跟着代码一起删。
   - 故意不进 `make test`：会真发网络请求、单跑几十分钟，而且 `fs` 夹具用固定

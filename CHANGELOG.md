@@ -8,6 +8,13 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`make sweep` 逐文件流式输出，`--progress` 给出 `[i/N]`。** 整轮要跑半小时，
+  原来把所有判定攒到最后打印，`nohup ... > log` 的日志在结束前一直是 0 字节 ——
+  分不清是活着、卡在某个网络夹具、还是快跑完了。现在每个文件判定完就打印并
+  flush（stdout 的行与行序不变，只是时机提前），`--progress` 再加 `[i/N]` 前缀
+  和 `ok` 行。顺带把 `tests/peer-nonce-table.lume` 登记进 `tests/sweep-expected.txt`
+  （peer nonce 表单测：`peer_verify` 的返回类型只有解释器有，文本后端在
+  `let r1 = peer_verify(...)` 处就推不出来，还没走到执行）。
 - **`make sweep` 支持每腿前清理固定临时目录（`--reset <dir>`）。** `tests/fs-fileops.lume`
   往 `out/fs-fileops-tmp` 写，三腿共用一个目录：解释器先建好树，文本腿的第二条 `mkdir`
   就回 `false`，对拍因此报一条**并不存在**的分叉（`tests/fs_fileops_backends.sh` 本来就是

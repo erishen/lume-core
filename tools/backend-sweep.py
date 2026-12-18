@@ -128,6 +128,10 @@ def main():
     ap.add_argument("--reset", action="append", default=[], metavar="DIR",
                     help="rm -rf DIR (relative to the tree) before every leg; "
                          "for fixtures that assume an empty fixed temp dir")
+    ap.add_argument("--progress", action="store_true",
+                    help="prefix every line with [i/N] so a long nohup run is "
+                         "observable; results are always streamed as they are "
+                         "decided, not buffered to the end")
     ap.add_argument("--jobs", type=int, default=1,
                     help="1 is the only safe value: some fixtures use a fixed "
                          "temp directory and clean it at start")
@@ -165,8 +169,16 @@ def main():
 
     work = tempfile.mkdtemp(prefix="lume-sweep-")
     divergent = []
-    for path in files:
+    problems = []
+    # Stream the verdict per file instead of collecting and printing at the
+    # end: a full run is half an hour and `nohup ... > log` buffered the whole
+    # thing, so a log with 0 bytes said nothing about whether it was alive,
+    # stuck on a network fixture, or nearly done. stdout keeps the same lines
+    # in the same order (files are sorted), only the moment changes.
+    total = len(files)
+    for idx, path in enumerate(files, 1):
         rel = os.path.relpath(path, ROOT)
+        tag = "[%d/%d] " % (idx, total) if args.progress else ""
         base_out, base_err, base_rc, _ = run_leg("interp", path)
         bad = ""
         for leg in legs[1:]:
@@ -184,15 +196,16 @@ def main():
                 break
         if bad:
             divergent.append((rel, bad))
+            if rel in expected:
+                print("%sexpected   %-38s %s" % (tag, rel, expected[rel]),
+                      flush=True)
+            else:
+                print("%sDIVERGENT  %-38s %s" % (tag, rel, bad), flush=True)
+                problems.append(rel)
+        elif args.progress:
+            print("%sok         %s" % (tag, rel), flush=True)
 
     found = {rel for rel, _ in divergent}
-    problems = []
-    for rel, why in divergent:
-        if rel in expected:
-            print("expected   %-38s %s" % (rel, expected[rel]))
-        else:
-            print("DIVERGENT  %-38s %s" % (rel, why))
-            problems.append(rel)
     # A filtered run cannot judge the list: the files it did not run are not
     # "stale", they are simply absent.
     if not args.only:
