@@ -430,9 +430,16 @@ React 客户端（`frontend/` + `www/` docroot + pnpm）**本树没有**。
   比如 `sqrt(-1)`、`abs("3")`）。需要「带某个开关跑一遍」时用同文件里的
   `check_err_nofs(name, src, 错误子串)`：它置 `g_no_fs` 再调 `check_err`、
   用完必清。`g_no_fs` 必须声明在 `check_err` **之前**。
-- `make asan` = sanitized 构建 + `tests/smoke-bin-asan`（本树没有静态库要插桩，
-  所以 e2e 腿不存在）。ASan/UBSan 干净的好处是：解释路径上的 UB 会被逮住，而
-  这不是"能过就行"——`type` 树共享引用、`jmp_buf` 长跳、GC 悬空值都靠它。
+- `make asan` = sanitized 构建 + `tests/smoke-bin-asan` + `asan-compile` +
+  `asan-corpus`（本树没有静态库要插桩，所以 e2e 腿不存在）。ASan/UBSan 干净的
+  好处是：解释路径上的 UB 会被逮住，而这不是"能过就行"——`type` 树共享引用、
+  `jmp_buf` 长跳、GC 悬空值都靠它。
+  `asan-compile` 只挑四个夹具过两条发射路径；`asan-corpus` 把整个语料
+  （`tests/` + `examples/`，229 个）都过一遍 `--compile-text`。后者是 2026-12
+  补的：两处真泄漏都落在 `asan-compile` 挑的那四个之外，而**泄漏不改退出码**，
+  判据只能是 sanitizer 的 stderr 里有没有报错行（macOS 没有 LeakSanitizer，
+  所以 Linux CI 上才真查泄漏）。CLI 自己那条路径（`main.c` 的收尾）fuzz 驱动
+  永远走不到，只有这里覆盖。
 - `tests/native_backends.sh` 三腿互比是**防漂移的 Main net**：任一侧后端少写
   一个 `case N_X`，输出就会和另外两条腿分叉。
 - `make sweep` 是那张网下面的**广谱兜底**（手动，不在 `make test` 里）：
