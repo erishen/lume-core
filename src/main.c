@@ -164,8 +164,11 @@ static void usage(const char *prog) {
 "            /exec/status), DELEGATE_TASK_DIR (default .delegate/),\n"
 "            DELEGATE_TOKEN (optional shared token; appended to the\n"
 "            submit/observe URLs as a token= query param — the executor\n"
-"            must validate it to constitute auth).\n"
-"            Task records are plaintext JSON — don't delegate secrets.\n"
+"            must validate it to constitute auth), DELEGATE_KEY (optional\n"
+"            record-at-rest key; task records are then ChaCha20-Poly1305\n"
+"            encrypted on disk, key = sha256(DELEGATE_KEY)).\n"
+"            Task records are plaintext JSON without DELEGATE_KEY —\n"
+"            don't delegate secrets unless you set it.\n"
 "  --version print version and exit\n"
 "  --dump    parse and dump the AST, then exit\n"
 #ifdef HAVE_LIBLLVM
@@ -848,6 +851,13 @@ int main(int argc, char **argv) {
         }
         if (sig_rc != 0) {
             fprintf(stderr, "lume: %s\n", ierr[0] ? ierr : "cannot infer a signature");
+            /* The three vectors compile_mods allocated are the caller's to
+             * free, and every other exit below does it; this one used to just
+             * tear the VM down, so every multi-module refusal leaked the mods
+             * array, the alias shells and the counts (8+8+4 -- caught by the
+             * ASan sweep over tests/*.lume on ns-chain-b / ns-lib /
+             * trailing-closure). */
+            lume_free_aliases(mods, alias_list, alias_cnt, nmods);
             vm_teardown(&vm);
             return 1;
         }

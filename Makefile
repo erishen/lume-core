@@ -200,7 +200,7 @@ SRCS     := src/main.c src/lexer.c src/parser.c src/parser_stmt.c src/parser_exp
             src/token.c src/bridge_stub.c src/bridge_serve.c src/bridge_mcp.c src/bridge_lsp.c src/bridge_native.c src/builtins_http.c src/builtins_spawn.c src/builtins_peer.c src/builtins_delegate.c \
             src/codegen.c src/codegen_types.c src/codegen_expr.c src/codegen_scan.c src/codegen_sig.c src/codegen_stmt.c src/codegen_lit.c src/codegen_call.c src/codegen_match.c src/codegen_print.c src/irbuf.c src/backend.c \
             src/compat/sha256/sha256.c src/compat/sha512/sha512.c \
-            src/compat/ed25519/ed25519.c
+            src/compat/ed25519/ed25519.c src/compat/chacha20poly1305/chacha20poly1305.c
 # --- 第二个原生后端:libLLVM C API(可选) ---------------------------------
 # 手写 IR 文本那条路(codegen*.c + clang)不依赖 LLVM:bin/lume-core 保持 ~2MB。
 # codegen.c 只是入口,发射器按区段拆在 codegen_{types,expr,scan,sig,stmt}.c,
@@ -536,6 +536,7 @@ build/compat/sha256/%.o: src/compat/sha256/sha256.h
 # SHA-512 与 Ed25519 同理：各自一个 .c + 一个头，头改了必须重编。
 build/compat/sha512/%.o: src/compat/sha512/sha512.h
 build/compat/ed25519/%.o: src/compat/ed25519/ed25519.h src/compat/sha512/sha512.h
+build/compat/chacha20poly1305/%.o: src/compat/chacha20poly1305/chacha20poly1305.h
 
 # HAVE_LIBLLVM is a compile-time macro, so it is baked into main.o, not only
 # into llvm_codegen.o. Rebuilding only the libLLVM translation units after
@@ -573,7 +574,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1181,7 +1182,7 @@ ZLIB_TEST := zlib-test
 endif
 
 test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity ssrf-parity files-parity \
-      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
+      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
 # (CI 无 0.12 二进制时是唯一权威), 动态腿在本机找到「仍会拒绝重复
@@ -1761,6 +1762,22 @@ peer-native-gate: all
 delegate-native-gate: all
 	@sh tests/delegate-native-gate.sh
 
+# ChaCha20-Poly1305（RFC 8439, src/compat/chacha20poly1305）向量门禁：独立编译
+# tests/chacha20poly1305_test.c + compat .c（不经主构建, 不依赖 OpenSSL）, 钉死
+# §2.8.2 AEAD 向量（ct+tag 与 RFC 一致, 期望值用 Python cryptography 交叉验证）
+# + 篡改/错钥/AAD/nonce 断言。对应 docs/PII_AT_REST.md §3.3 的「pinned vectors」。
+chacha20poly1305-gate:
+	@cc -std=c11 -O2 -Wall -Wextra -Isrc/compat/chacha20poly1305 \
+	  tests/chacha20poly1305_test.c src/compat/chacha20poly1305/chacha20poly1305.c \
+	  -o /tmp/lume-chacha-gate 2>&1; \
+	rc=$$?; \
+	if [ $$rc -ne 0 ]; then echo "==> chacha20poly1305-gate: compile failed (rc=$$rc)"; exit 1; fi; \
+	/tmp/lume-chacha-gate > /tmp/lume-chacha.out 2>&1; \
+	rc=$$?; cat /tmp/lume-chacha.out; \
+	if [ $$rc -ne 0 ] || grep -q FAIL /tmp/lume-chacha.out; then \
+	  echo "==> chacha20poly1305-gate: RFC 8439 vectors failed (rc=$$rc)"; exit 1; fi; \
+	echo "==> chacha20poly1305-gate: RFC 8439 vectors green"
+
 # Windows lane regression (2026-11-09): when LUME_HAS_HTTP / LUME_HAS_SPAWN
 # are off, the names must still be seeded and fail with the clear "unavailable"
 # error instead of `undefined variable`. See TODO.md P17 and
@@ -1878,7 +1895,11 @@ delegate-test: all
 	rc=$$?; cat /tmp/lume-delegate-e2e.out; \
 	if [ $$rc -ne 0 ]; then \
 	  echo "==> delegate e2e test failed (rc=$$rc)"; exit 1; fi; \
-	echo "==> delegate all tests passed (gate + unit + e2e)"
+	./tests/delegate-enc.sh > /tmp/lume-delegate-enc.out 2>&1; \
+	rc=$$?; cat /tmp/lume-delegate-enc.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "==> delegate enc test failed (rc=$$rc)"; exit 1; fi; \
+	echo "==> delegate all tests passed (gate + unit + e2e + enc)"
 
 # 编译期 arity 闸门回归（2026-10-21）：builtin 参数个数契约在 typecheck 阶段
 # 闭环，三后端一致。tests/arity-bad/*.lume 按分支故意少参，必须被 --check 拒绝
