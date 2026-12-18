@@ -1444,7 +1444,40 @@ peer_nonce(label?)                  -> 32 位十六进制
   `tests/sweep-expected.txt` 里 `tests/peer*.lume` 四条登记了这个差异。
 - 建这套能力的原始范围梳理见 `docs/LAN_AGENT_LANGUAGE.md`（message bus / handoff）。
 
-### 6.12 名字在表里但不可调用
+### 6.12 任务委派观察（delegate，解释器专属）
+
+`builtins_delegate.c` 把 lume-a2a 的 `task.delegate` + `observe_delegate` 语义做成三个
+内建：任务交给**宿主侧执行器**（外部 HTTP executor）异步跑，本地按 `task_id` 落一份记录，
+观察是懒推进的（见 `docs/LAN_AGENT_LANGUAGE.md` §9）。
+
+```lume
+delegate_submit(executor, task, payload) -> task_id（hex 字符串）
+delegate_observe(task_id)                -> { ok, task_id, executor, job, state, result, error }
+delegate_status(task_id)                 -> 同上（只读本地，不查 executor）
+```
+
+要点：
+
+- **opt-IN 门禁**：`--delegate` 或 `LUME_DELEGATE=1` 才打开（同 `--peer` / `--spawn` 的
+  先例）。没开时三个名字返回 `{ok:false, err}`，不写文件、不开 socket。
+- **执行器契约全走环境变量**，不进代码：`DELEGATE_EXECUTOR_URL`（submit 的 `executor`
+  参数形如 `http(s)://` 时也可直接当根 URL）、`DELEGATE_EXECUTOR_SUBMIT`（默认
+  `/exec/submit`）、`DELEGATE_EXECUTOR_STATUS`（默认 `/exec/status`）、`DELEGATE_TASK_DIR`
+  （默认 `.delegate/`）。`DELEGATE_TOKEN`（opt-IN）会以 `token=<url 编码值>` 追加到
+  submit / status 的 URL 上 —— 走 query 而不是 header，因为本树的 `req` 不暴露自定义头
+  （与 `peer_*` 把签名放 query 同一先例）。**它只是「附上」令牌**，鉴权要 executor 侧主动
+  校验才成立。
+- **懒推进**：只有带 `job` 的记录会被推进；读到终态就写终态并返回，executor 不可达则原样
+  返回 `working`（不抛错、不删记录，下次再试）。`state` 取值域与 A2A `TaskState` 一致
+  （`working` / `completed` / `failed` / `canceled`）。
+- **记录是明文落盘**（任务文本与结果），敏感任务不该走这条通道 —— 加密记录还没做。
+- **executor URL 走 `http_*` 出站并强制 `allow_private`**（内网 executor 是常态）。
+- `task_id` 是生成的 hex，只当文件名用；`observe` / `status` 的 `task_id` 参数强制
+  hex-only 校验，不接受路径片段。
+- **原生后端没有桥**：与 `peer_*` 同一口径 —— `--compile-text` / `--compile-llvm` 在编译期
+  就拒绝。`tests/sweep-expected.txt` 里 `tests/delegate*.lume` 四条登记了这个差异。
+
+### 6.13 名字在表里但不可调用
 
 `typecheck.c` 的 `LUME_BUILTIN_NAMES` 里有四个名字**没有对应实现**，写出来会得到
 `undefined variable`：类型词 `type`、`Result`（用于标注而非调用）、常量 `pi`/`e` 是
