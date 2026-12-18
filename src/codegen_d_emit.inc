@@ -9,6 +9,12 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
     IrBuf ir;
     irbuf_init(&ir);
     cg.ir = &ir;
+    /* Declared here, not next to their allocation, because the failure path
+     * below has to free them: ERR() inside the emit loops returns from this
+     * function immediately (see the `fail:` label). */
+    Node **fns = NULL;
+    Node **tops = NULL;
+    Node *top_fn = NULL;
     irbuf_init(&cg.gs);
     irbuf_init(&cg.handlers);
 
@@ -101,9 +107,9 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
     /* Every function gets a define: top-level ones and hoisted locals alike.
      * The collector returns the full count first so one allocation fits. */
     nfns = lume_collect_funcs(prog, NULL, 0);
-    Node **fns  = nfns > 0 ? xmalloc(sizeof(Node *) * (size_t)nfns) : NULL;
+    fns = nfns > 0 ? xmalloc(sizeof(Node *) * (size_t)nfns) : NULL;
     if (nfns > 0) lume_collect_funcs(prog, fns, nfns);
-    Node **tops = ntop > 0 ? xmalloc(sizeof(Node *) * ntop) : NULL;
+    tops = ntop > 0 ? xmalloc(sizeof(Node *) * ntop) : NULL;
     /* Does the top level actually call `main`? Only then is `main` a thing the
      * process can take its status from — a `main` nobody runs is an ordinary
      * function and the status stays 0. */
@@ -170,9 +176,11 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
         EMIT(&cg, "%%%s = type {", sd->name);
         for (int j = 0; j < sd->count; j++) {
             const char *ft = sd->types[j] ? llvm_type_of(sd->types[j]) : NULL;
-            if (!ft)
-                ERR(&cg, "field '%s' of struct '%s' has no codegen type",
-                    sd->names[j], sd->name);
+            if (!ft) {
+                ERR_SET(&cg, "field '%s' of struct '%s' has no codegen type",
+                        sd->names[j], sd->name);
+                goto fail;
+            }
             /* Aggregate field lists are comma-separated: `type { i64, i64 }`. */
             EMIT(&cg, "%s%s", j ? ", " : "", ft);
         }
@@ -191,9 +199,11 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
     for (int i = 0; i < cg.gvars.n; i++) {
         Asg *gv = &cg.gvars.v[i];
         const char *lt = llvm_type_of(gv->ty);
-        if (!lt)
-            ERR(&cg, "line %zu: top-level variable '%s' has no codegen type",
-                gv->line, gv->name);
+        if (!lt) {
+            ERR_SET(&cg, "line %zu: top-level variable '%s' has no codegen type",
+                    gv->line, gv->name);
+            goto fail;
+        }
         EMIT(&cg, "%s = global %s zeroinitializer\n", gv->slot, lt);
     }
     if (cg.gvars.n)
@@ -213,7 +223,6 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
     for (int i = 0; i < nfns; i++) cg_function(&cg, fns[i]);
 
     /* A synthetic function node: only the fields cg_function reads matter. */
-    Node *top_fn = NULL;
     if (ntops > 0) {
         Node body;
         memset(&body, 0, sizeof body);
@@ -272,20 +281,14 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
      * had top-level statements to run. */
     free(fns);
     free(tops);
+    fns = NULL;   /* the failure path below frees both as well */
+    tops = NULL;
 
     /* Anything that failed above leaves a truncated module behind, so refuse
      * to hand out IR the caller would happily write to disk — the driver then
      * reports the real cause instead of a syntax error from clang. */
-    if (cg.err[0]) {
-        /* L_top is allocated above and normally released just before the entry
-         * point; bailing out here drops it (104 bytes -- the fuzzer found this
-         * the first time the target started emitting IR). */
-        free(top_fn);
-        if (err && err_size) snprintf(err, err_size, "%s", cg.err);
-        cg_free(&cg);
-        irbuf_free(&ir);   /* the module text, if any */
-        return NULL;
-    }
+    if (cg.err[0])
+        goto fail;   /* the message is already in cg.err */
 
     /* String globals are flushed *here*, not before pass 2: printing code is
      * emitted inside function bodies, so constants created during pass 2 would
@@ -337,5 +340,25 @@ char *codegen_emit_ir(const char *mod_name, Node *prog, char *err, size_t err_si
     cg_free(&cg);
 
     return ir.data;
+
+fail:
+    /* One exit for every refusal in this function. ERR() is a bare
+     * `return NULL` (see codegen_internal.h), so the two emit loops above
+     * spell `ERR_SET(...); goto fail;` instead: returning in place stranded
+     * the module buffer, the globals table and the two node arrays. The fuzzer
+     * found it as one 16 KB `Direct leak ... irbuf_reserve ...
+     * emit_builtin_declares` for a program that refused on `! len(x)` as the
+     * second argument of range() (artifact leak-1a67f0c, tests/fuzz-bad/).
+     *
+     * The message matters as much as the leak: without the copy into `err`
+     * this path reported the useless "code generation failed". */
+    if (err && err_size) snprintf(err, err_size, "%s", cg.err);
+    free(top_fn);
+    free(fns);
+    free(tops);
+    asgs_free(&top_locals);   /* the scanned top-level table, if we got that far */
+    cg_free(&cg);
+    irbuf_free(&ir);   /* the module text, if any */
+    return NULL;
 }
 
