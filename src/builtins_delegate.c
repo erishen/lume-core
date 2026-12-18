@@ -20,6 +20,10 @@
  *                              暴露自定义头, executor 若也是 lume 只能读
  *                              query_params（同 peer 签名先例）。仅「附上」
  *                              token, 鉴权须由 executor 侧主动校验才成立。
+ *   DELEGATE_KEY               可选记录静态加密密钥（opt-IN）: 设置后任务
+ *                              记录 ChaCha20-Poly1305 加密落盘（key =
+ *                              sha256(DELEGATE_KEY), AAD=task_id）。未设 =
+ *                              明文（向后兼容）。
  *
  * 协议（JSON, POST 提交 / GET 查询）:
  *   提交: POST {submit} {executor, task, payload} -> {job_id, ok}
@@ -34,8 +38,9 @@
  *     跨重启可恢复，与 A2A 任务文件同构。
  *
  * 安全:
- *   - 明文记录（任务文本/结果落盘）——敏感任务不应经此通道落盘明文
- *     （调用方自行判断; 后续可加可选加密, 参照 lume-fastapi-web 列加密）。
+ *   - 任务记录落盘：默认明文（调用方自行判断敏感度）; **DELEGATE_KEY 设置后
+ *     改为 ChaCha20-Poly1305 加密**（key = sha256(DELEGATE_KEY), 每记录随机
+ *     nonce, AAD=task_id 防密文搬家; 未设 key 读加密记录 → fail-closed 拒）。
  *   - executor URL 走 http_* 出站，强制 allow_private（内网 executor 常态）。
  *   - DELEGATE_TOKEN（opt-IN）: 附到 submit/observe 的 query（URL 编码）。
  *     默认无鉴权（内网, 文档警告）——设置后 executor 侧须校验 token 才构成
@@ -62,10 +67,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <stdbool.h>
+#include <unistd.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #include "sbuf.h"
 #include "compat/sha256/sha256.h"
+#include "compat/chacha20poly1305/chacha20poly1305.h"
 
 #define DELEGATE_SUBMIT_DFLT   "/exec/submit"
 #define DELEGATE_STATUS_DFLT   "/exec/status"
@@ -171,6 +182,110 @@ static void delegate_add_token(char *url, size_t n) {
     snprintf(url + ul, n - ul, "%stoken=%s", sep, enc);
 }
 
+/* ── 记录静态加密（DELEGATE_KEY opt-IN, ChaCha20-Poly1305）──────────────
+ *
+ * 任务记录（任务文本/结果）明文落盘是 §9 的安全警告; DELEGATE_KEY 设置时
+ * 改为加密落盘。算法 = ChaCha20-Poly1305（RFC 8439, src/compat/）, 与
+ * docs/PII_AT_REST.md §3.3 的推荐一致（纯 C、无 AES-NI/CLMUL、有官方向量）。
+ *
+ * 文件格式（magic 区分密文/明文, 向后兼容旧明文记录）:
+ *   LUME1 (5B) ‖ nonce (12B) ‖ tag (16B) ‖ ciphertext
+ * key = sha256(DELEGATE_KEY)（与 crypto_pii.py 的 sha256(SECRET_KEY) 同法,
+ * 无 salt——DELEGATE_KEY 是共享口令, 不是低熵密码）; nonce 每记录 CSPRNG
+ * 生成（不复用）; AAD = task_id（绑定记录身份, 防密文被搬到别的 id 文件）。
+ *
+ * 门禁语义（同 token）: 未设 DELEGATE_KEY → 明文（旧行为, 向后兼容）;
+ * 设置后写入必加密, 读加密记录必需 key（无 key → fail-closed 拒）, 坏密文/
+ * 错 key → 拒（不静默当明文/空）。 */
+
+#define DELEGATE_ENC_MAGIC       "LUME1"
+#define DELEGATE_ENC_MAGIC_LEN   5
+#define DELEGATE_ENC_NONCE_OFF   5
+#define DELEGATE_ENC_TAG_OFF     17   /* 5 + 12 */
+#define DELEGATE_ENC_CT_OFF      33   /* 5 + 12 + 16 */
+
+static bool delegate_enc_enabled(void) {
+    const char *k = getenv("DELEGATE_KEY");
+    return k && k[0];
+}
+
+/* key = sha256(DELEGATE_KEY)。仅当启用时填充。 */
+static bool delegate_enc_derive(uint8_t key[32]) {
+    const char *k = getenv("DELEGATE_KEY");
+    if (!(k && k[0])) return false;
+    sha256((const uint8_t *)k, strlen(k), key);
+    return true;
+}
+
+/* CSPRNG：macOS arc4random_buf; Linux getrandom(2) 优先, 退回 /dev/urandom;
+ * 其他 POSIX 走 /dev/urandom。delegate 是 POSIX-only（Windows 编译关）。
+ * 返回 0 = 成功。 */
+static int delegate_random_bytes(uint8_t *buf, size_t n) {
+#if defined(__APPLE__)
+    arc4random_buf(buf, n);
+    return 0;
+#else
+#if defined(__linux__) && defined(SYS_getrandom)
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = syscall(SYS_getrandom, buf + got, n - got, 0);
+        if (r < 0) break;
+        got += (size_t)r;
+    }
+    if (got == n) return 0;
+#endif
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return -1;
+    bool ok = fread(buf, 1, n, f) == n;
+    fclose(f);
+    return ok ? 0 : -1;
+#endif
+}
+
+/* 加密 plain -> *out (malloc, 含 magic+nonce+tag+ct), *outlen = 总长。
+ * 返回 1 = 已加密; 0 = DELEGATE_KEY 未设（调用方走明文）; -1 = 加密失败
+ * （key 已设, fail-closed——调用方不得写明文）。 */
+static int delegate_encrypt_record(const char *id, const uint8_t *plain,
+                                   size_t plen, uint8_t **out, size_t *outlen) {
+    uint8_t key[32];
+    if (!delegate_enc_derive(key)) return 0;
+    uint8_t nonce[12];
+    if (delegate_random_bytes(nonce, sizeof nonce) != 0) return -1;
+    uint8_t *buf = malloc(DELEGATE_ENC_CT_OFF + plen);
+    if (!buf) return -1;
+    memcpy(buf, DELEGATE_ENC_MAGIC, DELEGATE_ENC_MAGIC_LEN);
+    memcpy(buf + DELEGATE_ENC_NONCE_OFF, nonce, 12);
+    chacha20poly1305_seal(key, nonce, (const uint8_t *)id, strlen(id),
+                          plain, plen,
+                          buf + DELEGATE_ENC_CT_OFF, buf + DELEGATE_ENC_TAG_OFF);
+    *out = buf;
+    *outlen = DELEGATE_ENC_CT_OFF + plen;
+    return 1;
+}
+
+/* 解密记录（buf 前 5 字节须为 magic）。返回 malloc 明文（NUL 结尾）,
+ * *outlen = 明文长; 失败（无 key / 坏密文 / 错 key / 被搬）返回 NULL。 */
+static uint8_t *delegate_decrypt_record(const char *id, const uint8_t *buf,
+                                        size_t len, size_t *outlen) {
+    uint8_t key[32];
+    if (!delegate_enc_derive(key)) return NULL;   /* 无 key → 读不了密文 */
+    if (len < DELEGATE_ENC_CT_OFF ||
+        memcmp(buf, DELEGATE_ENC_MAGIC, DELEGATE_ENC_MAGIC_LEN) != 0) return NULL;
+    size_t ctlen = len - DELEGATE_ENC_CT_OFF;
+    uint8_t *plain = malloc(ctlen + 1);
+    if (!plain) return NULL;
+    if (chacha20poly1305_open(key, buf + DELEGATE_ENC_NONCE_OFF,
+                              (const uint8_t *)id, strlen(id),
+                              buf + DELEGATE_ENC_CT_OFF, ctlen,
+                              buf + DELEGATE_ENC_TAG_OFF, plain) != 0) {
+        free(plain);
+        return NULL;
+    }
+    plain[ctlen] = '\0';
+    *outlen = ctlen;
+    return plain;
+}
+
 /* ── 记录读写（JSON 文件，每 task_id 一个）────────────────────────── */
 
 static bool delegate_write_record(VM *vm, const char *dir, const char *id,
@@ -178,19 +293,33 @@ static bool delegate_write_record(VM *vm, const char *dir, const char *id,
     sbuf b = {0};
     value_to_json(vm, &b, val_obj(rec));   /* 不分配 VM 对象，无 GC 风险 */
     if (b.oom || !b.p) { snprintf(err, errn, "record serialize failed"); return false; }
+
+    /* DELEGATE_KEY 设置 → 加密落盘（AAD=id, 防密文搬家）; 失败 fail-closed
+     * （不写明文）。未设置 → 明文（向后兼容旧记录）。 */
+    size_t n = strlen(b.p);
+    uint8_t *payload = (uint8_t *)b.p, *enc = NULL;
+    size_t plen = n;
+    int er = delegate_encrypt_record(id, (const uint8_t *)b.p, n, &enc, &plen);
+    if (er < 0) {
+        free(b.p);
+        snprintf(err, errn, "record encrypt failed (DELEGATE_KEY set)");
+        return false;
+    }
+    if (er == 1) payload = enc;
+
     mkdir(dir, 0755);                      /* 已存在则忽略 */
     char path[DELEGATE_PATH_MAX];
     delegate_task_path(dir, id, path, sizeof path);
     FILE *f = fopen(path, "wb");
-    if (!f) { free(b.p); snprintf(err, errn, "open %s failed", path); return false; }
-    size_t n = strlen(b.p);
-    if (fwrite(b.p, 1, n, f) != n) {
-        fclose(f); free(b.p);
-        snprintf(err, errn, "write %s failed", path);
+    if (!f) {
+        free(enc); free(b.p);
+        snprintf(err, errn, "open %s failed", path);
         return false;
     }
-    fclose(f);
-    free(b.p);
+    bool ok = fwrite(payload, 1, plen, f) == plen;
+    if (fclose(f) != 0) ok = false;
+    free(enc); free(b.p);
+    if (!ok) { snprintf(err, errn, "write %s failed", path); return false; }
     return true;
 }
 
@@ -216,6 +345,25 @@ static bool delegate_read_record(VM *vm, const char *dir, const char *id,
     }
     buf[len] = '\0';
     fclose(f);
+
+    /* LUME1 magic → 加密记录：必须解密（需 DELEGATE_KEY; 无 key / 坏密文 /
+     * 错 key / 被搬到别的 id → fail-closed 拒, 不静默当明文）。否则明文旧
+     * 记录原样解析（向后兼容）。 */
+    if (len >= DELEGATE_ENC_MAGIC_LEN &&
+        memcmp(buf, DELEGATE_ENC_MAGIC, DELEGATE_ENC_MAGIC_LEN) == 0) {
+        size_t dlen = 0;
+        uint8_t *dec = delegate_decrypt_record(id, (const uint8_t *)buf, len, &dlen);
+        free(buf);
+        if (!dec) {
+            snprintf(err, errn, "%s", delegate_enc_enabled()
+                     ? "record decrypt failed (bad DELEGATE_KEY or tampered)"
+                     : "encrypted record but DELEGATE_KEY not set");
+            return false;
+        }
+        buf = (char *)dec;
+        len = dlen;
+    }
+
     char jerr[128] = {0};
     int depth = vm->stack_count;
     json_parse(vm, buf, jerr, sizeof jerr);

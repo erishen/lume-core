@@ -186,6 +186,7 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
 | `DELEGATE_EXECUTOR_STATUS` | 状态路径（默认 `/exec/status`） |
 | `DELEGATE_TASK_DIR` | 任务记录目录（默认 `.delegate/`） |
 | `DELEGATE_TOKEN` | 可选共享令牌（opt-IN）: submit/observe 的 URL 都带 `token=<值>` query 参数（URL 编码）。走 query 而非 header——lume server 的 `req` 不暴露自定义头, executor 若也是 lume 只能读 `query_params`（同 peer 签名先例）。仅「附上」token, 鉴权须由 executor 侧主动校验才成立 |
+| `DELEGATE_KEY` | 可选记录静态加密密钥（opt-IN）: 设置后任务记录 ChaCha20-Poly1305 加密落盘（`key = sha256(DELEGATE_KEY)`, 每记录 CSPRNG nonce, AAD=task_id 防密文搬家）。未设 = 明文（向后兼容旧记录） |
 
 **协议**（JSON, POST 提交 / GET 查询）:
 - 提交: `POST {submit} {executor, task, payload}` → `{job_id, ok}`
@@ -212,8 +213,11 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
 - `delegate_*` 同 `--peer` opt-IN（`--delegate` / `LUME_DELEGATE=1`）, fail-closed。
 - executor URL 走 `http_*` 出站（默认拒私网——**delegate 需 `allow_private`**,
   与 peer_send 同理, 内网 executor 是常态）。
-- 任务记录含任务文本/结果——**敏感任务不应落盘明文**（调用方需自行判断;
-  或后续加可选加密, 参照 `lume-fastapi-web` 的列加密先例）。
+- 任务记录含任务文本/结果——**默认明文落盘**; **`DELEGATE_KEY` 设置后改为
+  ChaCha20-Poly1305 加密**（RFC 8439, `src/compat/chacha20poly1305/`, 与
+  `docs/PII_AT_REST.md` §3.3 推荐一致: 纯 C、无 AES-NI/CLMUL、官方向量钉死;
+  每记录随机 nonce, AAD=task_id 防密文搬家）。无 key 读加密记录 / 坏密文 /
+  错 key → fail-closed 拒（不静默当明文）; 明文旧记录 + key 设置仍可读。
 - executor 不可达时静默保留 working（幂等观察）, 不抛——重试幂等由调用方
   控制。
 - `DELEGATE_TOKEN`（opt-IN, 2026-12-17 落地）: submit/observe 的 query 附
@@ -223,7 +227,8 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
 ### 9.5 待拍板（实施前）
 
 1. **任务记录格式**：JSON 文件 vs SQLite（`sql_*` 已有; JSON 更简单, SQLite 更
-   强一致——默认 JSON, 视需要升级）。
+   强一致——默认 JSON, 视需要升级）。**记录静态加密已落地**（2026-12-18）:
+   `DELEGATE_KEY` opt-IN, ChaCha20-Poly1305 加密落盘（见 §9.4）。
 2. **executor 鉴权**：无鉴权 vs `DELEGATE_TOKEN` 头 vs peer HMAC——~~默认无鉴权
    （内网）+ 文档警告~~ **已落地**（2026-12-17）: `DELEGATE_TOKEN` opt-IN,
    submit/observe 的 query 附 `token=<值>`（lume 读不了自定义头, 同 peer 签名
@@ -236,7 +241,8 @@ delegate_* 把 executor 当作一个 HTTP 服务, 契约用 env 注入（不进�
 > 状态：**已实现**（2026-12-17, `src/builtins_delegate.c`, interpreter 侧,
 > `--delegate` opt-IN）。§9.5 待拍板三项的落地选择：
 > 1. 记录格式 = **JSON 文件**（每 task_id 一个, 与 A2A 任务文件同构; SQLite
->    升级留作后续）。
+>    升级留作后续）。**记录静态加密 = `DELEGATE_KEY`（opt-IN, ChaCha20-Poly1305）**
+>    （2026-12-18 落地; 未设=明文, 向后兼容）。
 > 2. executor 鉴权 = **`DELEGATE_TOKEN`（opt-IN, query 附 token）**（2026-12-17
 >    落地; 未设=无鉴权, 内网, 文档警告; executor 侧须校验才构成鉴权）。
 > 3. `delegate_status` = **保留**（只读本地, 不查 executor——调用方常用它
