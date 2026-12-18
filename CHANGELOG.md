@@ -51,6 +51,13 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`make asan` 现在把整个夹具语料过一遍 `--compile-text`（`asan-corpus`）。**
+  原先 `asan-compile` 只挑 `native-fact` / `letexpr-top-capacity` /
+  `letexpr-top-sparse` 四个文件，2026-12 的两处真泄漏恰好都在那四个之外。新腿
+  跑 `tests/` + `examples/` 全部 229 个夹具（约 22 秒），判据是 sanitizer 的
+  stderr 而不是退出码——拒绝一个程序本来就是 rc=1，泄漏不会让 rc 变。macOS 的
+  Apple clang 没有 LeakSanitizer，脚本只在 Linux 上打开 `detect_leaks=1`，
+  免得常量提示 "detect_leaks is not supported" 把每一例都判红。
 - **文本后端拒绝一个程序时泄漏整个模块缓冲（fuzz 抓到的 17680 B）。**
   `codegen_emit_ir()` 里两处 `ERR(&cg, ...)`（结构体字段 / 顶层变量没有 codegen 类型）
   展开成 `ERR_SET(...); return NULL;`，是**就地返回**：此时 `irbuf` 已经装好整个模块头

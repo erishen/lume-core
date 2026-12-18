@@ -1491,7 +1491,7 @@ tests/smoke-bin-asan: tests/smoke.c $(ASAN_CORE_OBJS) build-asan/tests | $(AH_LI
 	$(CC) $(CFLAGS) $(ASAN_CFLAGS) -o $@ tests/smoke.c $(ASAN_CORE_OBJS) $(AH_LIB) $(LDFLAGS) $(ASAN_LDFLAGS) -lm
 
 # tests/tools-bin-asan is not carried in (same reason as tests/tools-bin).
-asan: $(ASAN_TARGET) tests/smoke-bin-asan asan-compile
+asan: $(ASAN_TARGET) tests/smoke-bin-asan asan-compile asan-corpus
 	@echo "==> ASan/UBSan: --check all examples + lang-basics direct-run + unit tests + tool dispatch"
 	# LSan 现在是开着的 (ASAN_BASE_OPTS 默认为空 = ASan 默认 detect_leaks=1)。
 	# 开放之前的实测基线, 2026-10-03 在 gcc:12 / Ubuntu bookworm arm64 容器里
@@ -1587,6 +1587,13 @@ CRYPTO_OBJS := build/compat/sha256/sha256.o build/compat/sha512/sha512.o \
 $(CRYPTO_OBJS): build/compat/%.o: src/compat/%.c src/lume.h $(INT_HDRS) Makefile | build
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -fPIC -c $< -o $@
+
+# 整个夹具语料在 ASan/LSan 下过一遍 --compile-text。asan-compile 只挑四个文件,
+# 而 2026-12 的两处真泄漏都落在那四个之外(codegen_emit_ir 的拒绝路径 16 KB、
+# main.c 签名推断失败路径 8+8+4 B), 判据只能看 sanitizer 的 stderr —— 泄漏不改
+# 退出码。22 秒(229 个夹具), 挂进 `make asan`。
+asan-corpus: $(ASAN_TARGET)
+	@chmod +x tests/asan-corpus.sh && LUME_ASAN_BIN=./$(ASAN_TARGET) ./tests/asan-corpus.sh
 
 asan-compile: $(ASAN_TARGET) $(CRYPTO_OBJS)
 	@echo "==> ASan LSan emitter gate: --compile-text / --compile-llvm / native_backends"
