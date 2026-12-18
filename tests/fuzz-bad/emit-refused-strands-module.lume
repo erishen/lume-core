@@ -1,0 +1,12 @@
+// Regression seed for the 2026-12 fuzz leak (artifact
+// leak-1a67f0ca44206c6037b6da6bafb67987c1e3cb8f, a mutation of
+// tests/files.lume): the text backend refuses this program only after it has
+// already emitted the module header, and that refusal used to `return NULL`
+// in place from codegen_emit_ir, stranding the 16 KB module buffer plus the
+// scanned globals table (LeakSanitizer: 17680 B in 6 allocations).
+//
+// Replayed by `make fuzz-ci-text` phase 1 (-runs=1 over every tests/**.lume
+// seed) and by `make fuzz-driver` on Windows, so the leak cannot come back
+// silently: refusals must leave nothing behind.
+let all = files(".");
+for (i in range(0, ! len(all))) { print(all[i]); }

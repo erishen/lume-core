@@ -51,6 +51,25 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **文本后端拒绝一个程序时泄漏整个模块缓冲（fuzz 抓到的 17680 B）。**
+  `codegen_emit_ir()` 里两处 `ERR(&cg, ...)`（结构体字段 / 顶层变量没有 codegen 类型）
+  展开成 `ERR_SET(...); return NULL;`，是**就地返回**：此时 `irbuf` 已经装好整个模块头
+  （16 KB）、`cg.gvars`/`cg.locals` 已扫描、`fns`/`tops` 两个数组已分配，全部悬在那里。
+  fuzzer 用一个变异体 `for (i in range(0, ! len(all)))` 撞到（`! len(x)` 不是 list/map，
+  原生后端在模块头之后才判「只能遍历 list/map」），artifact
+  `leak-1a67f0ca44206c6037b6da6bafb67987c1e3cb8f`，LeakSanitizer 报 6 处共 17680 B。
+  现在两个拒绝点改成 `ERR_SET(...); goto fail;`，与原有的 `if (cg.err[0])` 汇到同一个
+  `fail:` 清理块（`free(top_fn/fns/tops)`、`asgs_free(&top_locals)`、`cg_free`、
+  `irbuf_free`），声明上移到函数开头以免 `goto` 跳过初始化。**顺带修掉诊断丢失**：这条
+  路径原先不回填 `err`，驱动只能报无用的 `code generation failed`，现在照实报
+  `the native backend can only iterate a list or a map in a 'for ... in' loop`。
+  回归由 `tests/fuzz-bad/emit-refused-strands-module.lume` 兜住（fuzz 门禁 phase 1
+  的 `-runs=1` 会把 `tests/**.lume` 全部当种子回放）。
+- **多模块编译在签名推断失败时不释放 `compile_mods()` 的三块内存。** `--compile`
+  路上 `sig_rc != 0` 只 `vm_teardown()` 就 `return 1`，`mods` / `alias_list` / `alias_cnt`
+  全漏（8+8+4 字节）。ASan 扫 `tests/*.lume` 在 `ns-chain-b`、`ns-lib`、
+  `trailing-closure` 三个夹具上各报一次（都是「参数类型推不出来」这类真拒绝）。改为先
+  `lume_free_aliases(...)` 再收尾——其它每条出口本来就这么做。
 - **`let root = argv()[0]` 绑定到的是空串。** `argv()` 在两侧原生后端被定型成 `list<any>`（运行时给的是 `string[]`），于是下标读走 `lume_index_slot` 回一个**装箱槽**，而类型检查器早把局部变量定成 `string`，`store` 就把槽指针当字符串存了下去——`print(root)` 打空串、`root + "/sub"` 拼出 `"/sub"`，`tests/test-fs-root.lume` 因此整份断言失败；同一个坑也让 `get(r, "ok", [])`（`r` 来自 `try(() => files(...))`）读回空表。改成 `string[]` 后下标走 `lume_index_ptr`，三腿一致。
 - **fs 系列内建的静态返回类型与发射值不符（`write_file` 是 `int`；`mkdir`/`unlink`/`rename`/`lock_file`/`unlock_file` 干脆没有条目）。**发射端把运行时的 `i64` 收窄成 `i1`（这样 `print()` 才打 `true`），闭包却按 `int` 声明成 `i64`，于是 `try(() => write_file(...))` 生成 `ret i64 %i1`，clang 直接拒编整个模块；没有条目的那几个连 `let ok = mkdir(p)` 都过不了推断。六个名字统一成 `bool`，与解释器的 `val_bool` 对齐。
 - **编译出来的 `http_get` 没有 SSRF 闸门（安全边界分裂）。** 原生桥读了

@@ -855,8 +855,8 @@ int main(int argc, char **argv) {
              * free, and every other exit below does it; this one used to just
              * tear the VM down, so every multi-module refusal leaked the mods
              * array, the alias shells and the counts (8+8+4 -- caught by the
-             * ASan sweep over tests/*.lume on ns-chain-b / ns-lib /
-             * trailing-closure). */
+             * ASan sweep over the whole fixture corpus, first on
+             * ns-chain-b / ns-lib / trailing-closure). */
             lume_free_aliases(mods, alias_list, alias_cnt, nmods);
             vm_teardown(&vm);
             return 1;
