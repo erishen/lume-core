@@ -6,6 +6,8 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.10] - 2026-12-18
+
 ### Added
 
 - **`make sweep` 逐文件流式输出，`--progress` 给出 `[i/N]`。** 整轮要跑半小时，
