@@ -151,13 +151,17 @@ resolve-lume），25 个 agent 工具。两条主流程：
   executor 契约，`tests/delegate-e2e.sh` 假 executor 往返验证）。
   **已见 nonce 表**（§7.2）也已实现（opt-IN `PEER_NONCE_DIR`，窗内同 nonce
   重用拒）。
-  B（进程内 bus）待定。D 不采纳。
+  **§9.5 三项**（JSON 记录 / `DELEGATE_TOKEN` / `DELEGATE_KEY`）也已落地
+  （2026-12-18）——**A+C+§7+§9.5 全闭环**。
+  **B（进程内 bus）定案：不采纳**（2026-12-18 拍板——按 §4「视跨节点需求再定」,
+  跨节点已被 `peer_*`（HTTP）覆盖, 无新需求驱动; 单线程 VM 下进程内 pub/sub 是
+  同步 event-emitter, `.lume` 库即可实现, C builtin 值不回成本）。D 不采纳。
 - **边界**：peer_* 与 delegate_* 均 **interpreter-only**（同 spawn 先例，
   P14 decision (a)）——两个原生后端编译期干净拒绝（`call to unknown
   function`），`rt.c` 无 token。这是刻意的 fail-closed 默认（编译产物无 VM
   策略可查）。
-- 下一具体步骤：**B（进程内 message bus）待定**；或按 §7 补强（executor
-  鉴权、记录加密）。
+- **状态：主线下沉完成**（A+C+§7.2+§9.5 全落地并推平, `2726482`→`e0c374b`）。
+  B 不采纳。D 不采纳。
 
 ## 9. C（handoff）契约设计——落地 §7.5 的最大不确定点
 
