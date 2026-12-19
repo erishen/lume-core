@@ -235,8 +235,11 @@ static void native_skew(VM *vm, int argc, Value *args, Value *out) {
     }
     free(xs);
     if (t2 == 0.0) { vm_set_error(vm, "skew(): series is constant"); return; }
+    /* 调整后 Fisher-Pearson 偏度 G1 = sqrt(n(n-1))/(n-2) * g1，g1 = m3/m2^1.5。
+     * 原来写的是 g1 * n/((n-1)(n-2))，少了 sqrt(n) 的换算，结果随 n 漂移且与
+     * pandas / R(e1071 type=2) 对不上（n=5 时 0.212，正确 1.697）。 */
     double g = t1 / (t2 * sqrt(t2));
-    *out = val_num(g * (double)n / ((double)(n - 1) * (double)(n - 2)));
+    *out = val_num(g * (double)n * sqrt((double)(n - 1)) / (double)(n - 2));
 }
 
 static void native_kurtosis(VM *vm, int argc, Value *args, Value *out) {
@@ -257,8 +260,11 @@ static void native_kurtosis(VM *vm, int argc, Value *args, Value *out) {
     }
     free(xs);
     if (t2 == 0.0) { vm_set_error(vm, "kurtosis(): series is constant"); return; }
-    double k = (double)n * ((double)n + 1.0) * t1
-               / ((double)(n - 1) * (double)(n - 2) * (double)(n - 3) * t2 * t2)
+    /* 无偏超额峰度 G2 = n(n+1)/((n-1)(n-2)(n-3)) * sum(d^4)/s^4 - 3(n-1)^2/...，
+     * s^2 = sum(d^2)/(n-1)，故 sum(d^4)/s^4 = t1*(n-1)^2/t2^2。原式漏了 (n-1)^2，
+     * 均匀序列 1..6 曾算出 -6.048，正确值 -1.2。 */
+    double k = (double)n * ((double)n + 1.0) * (double)(n - 1) * t1
+               / ((double)(n - 2) * (double)(n - 3) * t2 * t2)
                - 3.0 * (double)(n - 1) * (double)(n - 1)
                    / ((double)(n - 2) * (double)(n - 3));
     *out = val_num(k);
