@@ -896,14 +896,32 @@ char *lume_bi_strftime(const char *fmt, int64_t ts)
     }
     time_t t = (time_t)ts;
     struct tm tm;
-    char buf[160];
 #ifdef _WIN32
     if (localtime_s(&tm, &t) != 0) return dup_str("");
 #else
     if (!localtime_r(&t, &tm)) return dup_str("");
 #endif
-    if (strftime(buf, sizeof buf, fmt, &tm) <= 0) return dup_str("");
-    return dup_str(buf);
+    if (fmt[0] == '\0') return dup_str("");
+    /* 与解释器 native_strftime 同一策略：按需扩容；4 KiB 仍放不下就当作该平台
+     * 不支持这个格式（MSVCRT 没有 POSIX 扩展 %s）返回空串。旧的固定 char[160]
+     * 会把 200 字节模板静默变成空串 —— a3939af 只改了解释器侧，编译后端因此与
+     * 解释器不一致。 */
+    size_t cap = 256;
+    char *buf = NULL;
+    for (;;) {
+        buf = (char *)malloc(cap);
+        if (!buf) return dup_str("");
+        if (strftime(buf, cap, fmt, &tm) > 0) break;
+        free(buf);
+        buf = NULL;
+        if (cap >= 4096) return dup_str("");
+        cap *= 2;
+    }
+    {
+        char *res = dup_str(buf);
+        free(buf);
+        return res;
+    }
 }
 
 /* ------------------------------------------------------------------ *

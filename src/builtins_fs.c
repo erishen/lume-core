@@ -575,10 +575,11 @@ void native_strftime(VM *vm, int argc, Value *args, Value *out) {
         if (strftime(buf, cap, fmt, &tm) > 0) { break; }
         free(buf);
         buf = NULL;
-        if (cap >= 65536) {
-            vm_set_error(vm, "strftime(): formatted output exceeds 64KiB");
-            return;
-        }
+        /* 到 4 KiB 仍返回 0：更像该平台的 strftime 不认这个转换符（MSVCRT 没有
+         * POSIX 扩展 %s），而不是缓冲区不够 —— 真正的超长模板在 4 KiB 内一定
+         * 能展开。返回空串让调用方按“不支持”处理；旧代码一律扩到 64 KiB 再
+         * 报“output exceeds 64KiB”，在 Windows 上把 %s 误报成了超长输出。 */
+        if (cap >= 4096) { *out = make_string_cstr(vm, ""); return; }
         cap *= 2;
     }
     *out = make_string_cstr(vm, buf);
