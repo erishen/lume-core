@@ -1804,10 +1804,14 @@ check-run-gate: all
 # "stats ok N"，断言失败仅少算一条、rc 仍是 0，所以这里比 N 而不是看 rc——
 # skew 少 sqrt(n)、kurtosis 漏 (n-1)^2 那两个 bug 就是这样静默活下来的。
 STATS_NUMERIC_OK ?= 18
+STATS_FORMAT_OK ?= 4
 stats-numeric-gate: all
 	@out=$$(./$(TARGET) tests/stats-numeric.lume 2>&1); \
 	printf '%s\n' "$$out" | grep -Fq "stats ok $(STATS_NUMERIC_OK)" \
 		|| { echo "stats-numeric-gate: expected 'stats ok $(STATS_NUMERIC_OK)'"; printf '%s\n' "$$out"; exit 1; }
+	@out=$$(./$(TARGET) tests/strftime-format.lume 2>&1); \
+	printf '%s\n' "$$out" | grep -Fq "format ok $(STATS_FORMAT_OK)" \
+		|| { echo "stats-numeric-gate: expected 'format ok $(STATS_FORMAT_OK)'"; printf '%s\n' "$$out"; exit 1; }
 
 # 2026-12-13: an argument with no list element type (?[] -- the empty literal or
 # an unpinned `let a = [];`) must be rejected where the callee's signature has

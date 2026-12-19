@@ -6,6 +6,23 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`skew()` / `kurtosis()` 的偏差调整**：`skew` 少乘 `sqrt(n)`（写成了
+  `g1·n/((n-1)(n-2))`），`kurtosis` 的 `Σd⁴/s⁴` 漏了 `(n-1)²` 因子。实测
+  `skew([1,2,3,4,10])` 由 `0.212132` 变为 `1.697056`、`kurtosis([1..6])` 由 `-6.048`
+  变为 `-1.2`，现在与 pandas / R e1071(type=2) 一致。
+- **`strftime()` 长模板静默变空串**：固定 `char[160]` + `strftime(3)`「放不下」与
+  「格式非法」都返回 0，导致 200 字节模板直接返回 `""`。改为按需扩容、超过 64KiB 才
+  报错；时间戳越界改为明确报错（空模板仍返回空串）。
+
+### Added
+
+- **`make stats-numeric-gate`**（已挂进 `make check`）：`tests/stats-numeric.lume`
+  18 条数值断言（G1/G2、分布函数、相关/回归、semivariance/sortino/年化口径）+
+  `tests/strftime-format.lume` 4 条格式化断言。门禁比的是
+  `stats ok 18` / `format ok 4` 计数而不是退出码——断言失败只少算一条、rc 仍是 0。
+
 ## [0.16.10] - 2026-12-18
 
 ### Added

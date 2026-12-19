@@ -553,15 +553,36 @@ void native_strftime(VM *vm, int argc, Value *args, Value *out) {
     }
     time_t t = (time_t)AS_NUM(args[1]);
     struct tm tm;
-    char buf[160];
 #ifdef _WIN32
-    if (localtime_s(&tm, &t) == 0 && strftime(buf, sizeof buf, fmt, &tm) > 0)
+    if (localtime_s(&tm, &t) != 0) {
 #else
-    if (localtime_r(&t, &tm) && strftime(buf, sizeof buf, fmt, &tm) > 0)
+    if (!localtime_r(&t, &tm)) {
 #endif
-        *out = make_string_cstr(vm, buf);
-    else
-        *out = make_string_cstr(vm, "");
+        vm_set_error(vm, "strftime(): timestamp is out of range");
+        return;
+    }
+    if (fmt[0] == '\0') { *out = make_string_cstr(vm, ""); return; }
+    /* strftime() returns 0 both for a bad conversion and when the result does not
+     * fit the buffer — indistinguishable to the caller. The old fixed char[160]
+     * therefore turned any format whose expansion exceeded 160 bytes into a silent
+     * "" (a 200-byte template came back empty, looking like a bad format). Grow
+     * until it fits and fail loudly past a sane ceiling instead. */
+    size_t cap = 256;
+    char *buf = NULL;
+    for (;;) {
+        buf = (char *)malloc(cap);
+        if (!buf) { vm_set_error(vm, "strftime(): out of memory"); return; }
+        if (strftime(buf, cap, fmt, &tm) > 0) { break; }
+        free(buf);
+        buf = NULL;
+        if (cap >= 65536) {
+            vm_set_error(vm, "strftime(): formatted output exceeds 64KiB");
+            return;
+        }
+        cap *= 2;
+    }
+    *out = make_string_cstr(vm, buf);
+    free(buf);
 }
 
 /* Dynamic-key map write: put(map, key, value) -> the map. Maps hold object
