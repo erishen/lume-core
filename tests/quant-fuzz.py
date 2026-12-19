@@ -322,7 +322,9 @@ SQRT252 = math.sqrt(252)
 
 def annualized_return_ref(prices):
     if any(v <= 0 for v in prices): return float("nan")
-    return (prices[-1] / prices[0]) ** (1.0 / (len(prices) - 1)) - 1.0
+    # 2026-12-19：与 lume 一致 —— 按每年 252 个交易日折算的 CAGR；旧的
+    # “单步几何收益”语义现在是 geometric_return()，别在这里复用它。
+    return (prices[-1] / prices[0]) ** (252.0 / (len(prices) - 1)) - 1.0
 
 
 def sample_std_ref(xs):
@@ -1206,6 +1208,7 @@ def main():
 
     lines = []
     expected = []      # Python reference rows, in print order
+    ROW_IDX = []       # 每个 reference 项对应的 lines 下标（失败时反查源码行）
     for i, (x, y) in enumerate(pairs):
         lines.append("let d%da: list = %s;" % (i, emit(x)))
         lines.append("let d%db: list = %s;" % (i, emit(y)))
@@ -1214,6 +1217,7 @@ def main():
         ref = []
         def row(v):
             ref.append(v)
+            ROW_IDX.append(len(lines))
         da, db = "d%da" % i, "d%db" % i
         row(st.mean(x));                  lines.append("print(mean(%s));" % da)
         row(st.variance(x));              lines.append("print(variance(%s));" % da)
@@ -1672,7 +1676,9 @@ def main():
         # equality is not a stable cross-libm contract here, so those two
         # rows are range-checked by the property assertions below instead.
         if r not in (39, 44) and not close(got, want):
-            sys.stderr.write("FAIL row %d: lume=%r python=%r\n" % (i, got, want))
+            src = lines[ROW_IDX[i]] if i < len(ROW_IDX) and ROW_IDX[i] < len(lines) else "?"
+            sys.stderr.write("FAIL row %d: lume=%r python=%r\n  at: %s\n"
+                             % (i, got, want, src))
             fails += 1
         # property assertions (independent of the formula used)
         if r in (1, 2) and got < -1e-9:      # variance / stddev >= 0
