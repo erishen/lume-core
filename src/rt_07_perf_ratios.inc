@@ -441,8 +441,12 @@ double lume_bi_skew(const LumeList *l)
     }
     free(xs);
     if (t2 == 0.0) return NAN;
+    /* 与解释器 native_skew 同口径：调整后 Fisher-Pearson
+     * G1 = sqrt(n(n-1))/(n-2) * g1。旧式 n/((n-1)(n-2)) 少了 sqrt(n) 换算，
+     * 与 pandas / R(e1071 type=2) 对不上，也是两个后端在
+     * tests/quant-consistency 上不一致的来源。 */
     double g = t1 / (t2 * sqrt(t2));
-    return g * (double)n / ((double)(n - 1) * (double)(n - 2));
+    return g * (double)n * sqrt((double)(n - 1)) / (double)(n - 2);
 }
 
 /* Sample excess kurtosis (Python statistics.kurtosis / pandas kurt
@@ -464,8 +468,11 @@ double lume_bi_kurtosis(const LumeList *l)
     }
     free(xs);
     if (t2 == 0.0) return NAN;
-    return (double)n * ((double)n + 1.0) * t1
-               / ((double)(n - 1) * (double)(n - 2) * (double)(n - 3) * t2 * t2)
+    /* 与解释器 native_kurtosis 一致：无偏超额峰度 G2 的分子带 (n-1)，
+     * 分母是 (n-2)(n-3)t2^2。旧式把 (n-1) 放进了分母，均匀序列 1..6 会算出
+     * -6.048（正确 -1.2）。 */
+    return (double)n * ((double)n + 1.0) * (double)(n - 1) * t1
+               / ((double)(n - 2) * (double)(n - 3) * t2 * t2)
            - 3.0 * (double)(n - 1) * (double)(n - 1)
                / ((double)(n - 2) * (double)(n - 3));
 }
@@ -678,11 +685,23 @@ LumeList *lume_bi_atr(const LumeList *h, const LumeList *lo,
             tr[i] = t;
         }
     }
+    /* Wilder RMA, matching the interpreter's native_atr: seed with the mean of
+     * the first w true ranges, then atr[i] = (atr[i-1]*(w-1) + tr[i]) / w.
+     * This used to be a plain rolling mean, which is what the interpreter had
+     * before it was fixed; leaving the two implementations apart broke
+     * tests/quant-consistency.lume, whose whole point is that the interpreter
+     * and this runtime stay byte-identical. */
+    double prev = 0.0;
     for (int64_t i = 0; i < n; i++) {
         if (i + 1 < w) { lume_list_push_f(out, NAN); continue; }
-        double s = 0.0;
-        for (int64_t p = i + 1 - w; p <= i; p++) s += tr[p];
-        lume_list_push_f(out, s / (double)w);
+        if (i + 1 == w) {
+            double s = 0.0;
+            for (int64_t p = 0; p <= i; p++) s += tr[p];
+            prev = s / (double)w;
+        } else {
+            prev = (prev * (double)(w - 1) + tr[i]) / (double)w;
+        }
+        lume_list_push_f(out, prev);
     }
     free(tr); free(hx); free(lx); free(cx);
     return out;
