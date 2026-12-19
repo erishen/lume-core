@@ -219,6 +219,10 @@ typedef struct Obj Obj;
 typedef struct Env Env;
 typedef struct VM VM;
 
+/* GC 触发阈值的上限（字节）：value.c 的 gc_collect 用它夹紧阈值，
+ * vm_stats() 把它报成 gc_ceiling_bytes。放在公共头里是为了两处读同一个值。 */
+#define LUME_GC_THRESHOLD_CEILING (16u * 1024 * 1024)
+
 /* Simple open-addressed-ish parallel-array key/value store shared by
  * environments and map objects. Keys are strdup'd and owned by the store;
  * Values are GC roots only while reachable from the store. */
@@ -439,6 +443,9 @@ struct VM {
     Obj *objs;                /* GC-linked heap */
     size_t bytes_allocated;
     size_t gc_threshold;
+    /* vm_stats() 暴露：累计回收次数。gc_request_bytes 是「请求边界的强制回收
+     * 阈值」，本版本尚未实现该机制，vm_stats 固定报 0（= off）。 */
+    size_t gc_collections;
 
     Value stack[AL_STACK_MAX];
     int stack_count;

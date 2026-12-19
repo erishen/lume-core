@@ -27,7 +27,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     /* SQLite transactions (2026-10-20, P6): sql_tx_begin returns a
      * GC-finalized handle; sql_tx_exec / commit / rollback take it. */
     "sql_tx_begin", "sql_tx_exec", "sql_tx_commit", "sql_tx_rollback",
-    "json", "stringify", "typeof", "error", "num_str", "now", "el", "render", "html",
+    "json", "stringify", "typeof", "error", "num_str", "now", "vm_stats", "el", "render", "html",
     "float", "bool", "string", "type", "Result", /* type words usable as idents */
     "write", "read", /* built-in verb groups (see seed_verb_groups) */
     "env", "argv", "files", "read_file", "read_stdin", "write_file", "mkdir", "unlink", "rename", "strftime", "put",
@@ -214,7 +214,7 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"ewma",2,2},
     /* gbdt_fit has 5 optional args (2 required); gbdt_predict 2 required */
     {"gbdt_fit",2,6}, {"gbdt_predict",2,2},
-    {"strftime",2,2}, {"replace",3,3}, {"put",3,3},
+    {"strftime",2,2}, {"vm_stats",0,0}, {"replace",3,3}, {"put",3,3},
     {"url_encode",1,1}, /* RFC3986 percent-encode (2026-12-12) */
     /* bounded optional upper (runtime: argc > max rejected) */
     {"sql_query",1,3}, {"sql_write",1,3}, {"sql_tx_query",2,3},

@@ -85,3 +85,4 @@ static void lume_stdio_binary_init(void) {
 #include "rt_06_risk_metrics.inc"
 #include "rt_07_perf_ratios.inc"
 #include "rt_08_crypt.inc"
+#include "rt_09_sys.inc"

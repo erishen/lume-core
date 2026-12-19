@@ -40,7 +40,7 @@ size_t obj_string_len(Obj *o) { return o->as.str.len; }
  * cheap (live heap ~2-6MB) while bounding peak RSS: measured on a 2-worker
  * blog, 32MB plateaued at ~100MB RSS and 16MB at ~63MB, both flat after
  * ~240 requests, with no measurable latency change. */
-#define GC_THRESHOLD_CEILING (16u * 1024 * 1024)
+/* 上限值在 lume.h 里（LUME_GC_THRESHOLD_CEILING），vm_stats() 也读它。 */
 
 Obj *gc_alloc(VM *vm, ObjType type, size_t extra) {
     /* A value-derived `extra` (e.g. a string length from an untrusted source)
@@ -164,6 +164,7 @@ static void mark_obj(Obj *o) {
 }
 
 void gc_collect(VM *vm) {
+    vm->gc_collections++;
     /* Roots: value stack, global env, the dynamic env chain, bridge tables,
      * the server config map, and a pending `return` value. */
     for (int i = 0; i < vm->stack_count; i++) mark_value(vm->stack[i]);
@@ -198,8 +199,8 @@ void gc_collect(VM *vm) {
         }
     }
     vm->bytes_allocated = 0;
-    if (vm->gc_threshold < GC_THRESHOLD_CEILING) vm->gc_threshold *= 2;
-    if (vm->gc_threshold > GC_THRESHOLD_CEILING) vm->gc_threshold = GC_THRESHOLD_CEILING;
+    if (vm->gc_threshold < LUME_GC_THRESHOLD_CEILING) vm->gc_threshold *= 2;
+    if (vm->gc_threshold > LUME_GC_THRESHOLD_CEILING) vm->gc_threshold = LUME_GC_THRESHOLD_CEILING;
 #if defined(__GLIBC__)
     /* Hand swept pages back to the OS. Without this, a long-lived worker's
      * RSS ratchets upward even though the live heap stays flat: each SSR
