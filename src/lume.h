@@ -153,6 +153,10 @@ Type *type_func(int arity, Type **params, Type *ret);
 Type *type_func_arity(int min_arity, int variadic, int max_args, Type **params, Type *ret);
 Type *type_result(void);
 void type_add_member(Type *t, const char *name, Type *ty);
+/* vm_stats() 的返回形状(SPEC §6.2): 7 个数值字段的 map。检查器与两个发射器
+ * 共用这一份 —— 字段类型说不出来时, m["pid"] 只能按不透明的 obj 读法
+ * 处理, 一比较就是 icmp ptr vs i64, IR 编不过。 */
+Type *tc_vm_stats_type(void);
 void type_print(Type *t);              /* type text into stdout (debug) */
 /* Reclaim every Type the checker allocated, in one pass.
  *

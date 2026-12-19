@@ -30,7 +30,7 @@ CFLAGS   += $(TARGET_TRIPLE_DEFS) $(RT_DEFS)
 # 不再让 0.5.0 在 main.c / bridge_lsp.c / bridge_mcp.c 多处硬编码漂移。
 # 打 release 前在此递增值, 保证二进制自报与 GitHub Release tag 一致
 # (make pack 走 PACK_CFLAGS, 这个 -D 不在 RT_DEFS 里, 会一并带进去)。
-LUME_CORE_VERSION ?= 0.17.0
+LUME_CORE_VERSION ?= 0.17.1
 CFLAGS   += -DLUME_CORE_VERSION=\"$(LUME_CORE_VERSION)\"
 
 # --- 平台 feature-test: 与宿主版/agent-httpd/Makefile:8-22 同口径, 但这里不 ---
@@ -574,7 +574,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-quant-pairs check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-quant-pairs check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate vm-stats-native-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1742,6 +1742,14 @@ SPAWN_ABS   := /bin
 # See TODO.md P14 and tests/spawn-native-gate.sh.
 spawn-native-gate: all
 	@sh tests/spawn-native-gate.sh
+
+# vm_stats() 发射器回归（2026-12-19）：三条腿都要编译并读出字段。这个内置
+# 曾经只在解释器里注册，两个发射器一调用就是 "call to unknown function"
+# （下游 cicdkit-lume 的 metrics.lume 因此一直红）；接上之后检查器不知道
+# 返回形状，m.pid 又会按不透明的 map 读法编出 icmp ptr vs i64。夹具只打印
+# 布尔，见 tests/vm-stats.lume。
+vm-stats-native-gate: all
+	@sh tests/vm-stats-native-gate.sh
 
 # P17 emitter gate (decision (a) extended to inbound SSE): http_stream stays
 # interpreter-only, exactly like spawn. Asserts no stream token exists in the

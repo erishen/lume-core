@@ -881,7 +881,19 @@ Type *ck_expr(Checker *c, Node *n, Type *expected) {
                 }
             }
 
+            /* Builtins are seeded from the arity table, which carries no return
+             * type — a call therefore answers `any`, and `let s = vm_stats()`
+             * cannot be inferred. vm_stats() is the one builtin whose map
+             * shape is fixed (SPEC §6.2), so spell it out here: the binding
+             * infers, and m["pid"] lowers onto the numeric map getter in both
+             * emitters instead of an opaque obj read (which is uncomparable IR:
+             * icmp ptr vs i64). json() stays `any` — its shape is a runtime
+             * question. */
             Type *ret = callee_t->ret ? callee_t->ret : any_type();
+            if (!callee_t->ret && n->as.call.argc == 0 &&
+                n->as.call.callee->type == N_VAR &&
+                strcmp(n->as.call.callee->as.var.name, "vm_stats") == 0)
+                ret = tc_vm_stats_type();
             if (n->as.call.propagate) {
                 Type *src = callee_t->ret;
                 if (!src || (src->kind != TY_RESULT && src->kind != TY_ANY))

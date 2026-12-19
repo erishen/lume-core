@@ -313,6 +313,10 @@ void emit_builtin_declares(CG *g)
      * contract with bridge_native.c (four pointers then one i64). */
     EMIT(g, "; native server runtime (src/bridge_native.c)\n");
     EMIT(g, "declare i8* @lume_bi_env(i8*)\n");
+    /* vm_stats(): a fresh LumeMap* (src/rt_09_sys.inc). Opaque i8* here,
+     * typed type_anon_struct() at the call site so keyed reads use the map
+     * getters. */
+    EMIT(g, "declare i8* @lume_bi_vm_stats()\n");
     /* File builtins (SPEC §6.2): read_file returns a string-or-null,
      * write_file/lock_file are booleans, unlock_file releases the lock.
      * Declared here because they take string parameters and therefore sit
