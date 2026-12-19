@@ -4,6 +4,19 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [0.17.1] - 2026-12-19
+
+### Fixed
+
+- **`vm_stats()` 在两条编译后端可用**：`--compile-text` / `--compile-llvm` 之前调用它会报
+  `call to unknown function`。除了给两个发射器接线，检查器现在也知道它的返回形状
+  （`tc_vm_stats_type()`，检查器与两个发射器共用同一份字段表）—— 缺这一步，
+  `let s = vm_stats()` 推断不出来，`s.pid` 会被当成不透明的 map 读法，拿回的 `i8*`
+  一参与比较就是 `icmp ptr vs i64`，IR 直接编不过。三条腿（解释器 / 文本 IR / libLLVM）
+  的输出由 `make check` 里的 `vm-stats-native-gate` 对着同一份期望文件校验。
+  键读法 `m["pid"]` 在编译后端仍按不透明 map 处理（键是运行期值，发射器说不出来），
+  要拿数值请写成员读法 `m.pid`。
+
 ## [0.17.0] - 2026-12-19
 
 ### Changed (数值结果会变)

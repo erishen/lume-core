@@ -218,3 +218,20 @@ void type_print(Type *t) {
     tp_inner(t);
 }
 
+
+/* vm_stats() 的返回形状(SPEC §6.2): 7 个数值字段的 map。
+ *
+ * 解释器里它只是个 map, 检查器本可以按 any 放过去; 但两个编译后端要静态
+ * 说出字段类型 —— 否则 s["pid"] 只能落到不透明的 map 读法 (i8*), 一参与
+ * 比较就是 icmp ptr vs i64, IR 直接编不过。json() 保持 any: 它的形状是
+ * 运行期才知道的, vm_stats 的不是。 */
+Type *tc_vm_stats_type(void) {
+    static const char *fields[] = {
+        "pid", "rss_bytes", "gc_pending_bytes", "gc_threshold_bytes",
+        "gc_ceiling_bytes", "gc_request_bytes", "gc_collections",
+    };
+    Type *t = type_anon_struct();
+    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++)
+        type_add_member(t, fields[i], type_prim(TY_FLOAT));
+    return t;
+}

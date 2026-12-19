@@ -52,6 +52,20 @@ static Val cg_bi_random(CG *g, Node *n)
         free(key.v);
         return r;
     }
+    /* vm_stats(): this process's VM/GC snapshot as a map (0 args). A map is
+     * an opaque i8* here, and type_anon_struct() is exactly the type a map
+     * literal gets (cgcall_d_collections.inc lume_map_new) — so m["pid"]
+     * keeps lowering onto lume_map_get_* instead of the tagged-any slot
+     * accessors, which would misread a LumeMap*. The compiled backends have
+     * no GC, so the gc_* counters answer 0; pid/rss are real (rt.c
+     * lume_bi_vm_stats, same platform sources as the interpreter). */
+    if (strcmp(bname, "vm_stats") == 0) {
+        if (argc != 0)
+            ERRV(g, "line %zu: vm_stats() takes no arguments", n->line);
+        return val_take(tc_vm_stats_type(),
+                        emit_instrf(g, tc_vm_stats_type(),
+                                    "call i8* @lume_bi_vm_stats()"));
+    }
     /* Monte Carlo RNG (2026-10-24, rt.c lume_bi_*): rand() takes no
      * arguments; the others take numbers — an int passes straight through,
      * a float widens/truncates through lume_bi_float / lume_bi_ftoi (the

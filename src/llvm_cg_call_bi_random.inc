@@ -96,6 +96,22 @@ static Val lvcg_bi_random(CG *g, Node *n)
         return val_make(type_prim(TY_STRING), r);
     }
 
+    /* vm_stats(): this process's VM/GC snapshot as a map (0 args). A map is
+     * an opaque i8* — type_anon_struct() is the same type a map literal
+     * gets — so m["pid"] lowers onto lume_map_get_* (llvm_cg_call_b_get.inc)
+     * instead of the tagged-any slot accessors, which would misread a
+     * LumeMap*. This backend has no GC: the gc_* counters answer 0, pid/rss
+     * are real (rt.c lume_bi_vm_stats). */
+    if (strcmp(bname, "vm_stats") == 0) {
+        if (argc != 0)
+            ERRV(g, "line %zu: vm_stats() takes no arguments", n->line);
+        LLVMValueRef r = LLVMBuildCall2(g->ab,
+                                        LLVMFunctionType(g->i8ptr, NULL, 0, 0),
+                                        rt_decl(g, "lume_bi_vm_stats", g->i8ptr, NULL, 0),
+                                        NULL, 0, "vs");
+        return val_make(tc_vm_stats_type(), r);
+    }
+
     /* Monte Carlo RNG (2026-10-24, mirroring the text backend's branches):
      * deterministic PCG32 in rt.c; ints pass straight through, floats
      * widen/truncate through lume_bi_float / lume_bi_ftoi exactly as the

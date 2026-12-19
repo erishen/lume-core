@@ -1,3 +1,11 @@
+        /* vm_stats() -> the fixed 7-field map (SPEC §6.2). Zero arguments,
+         * so it sits before the argc >= 1 block below. The shape lives in
+         * tc_vm_stats_type() (shared with the checker and the sibling
+         * emitter): without it `let s = vm_stats()` has no inferable type
+         * and s["pid"] reads as an opaque obj. */
+        if (strcmp(name, "vm_stats") == 0 && n->as.call.argc == 0)
+            return tc_vm_stats_type();
+
         /* String tools (builtins_str.c interpreter parity) and the scalar
          * casts: the answer kind does not depend on the argument, so
          * `let parts = split(s, ",")` infers without an annotation the

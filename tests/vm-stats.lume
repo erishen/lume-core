@@ -1,0 +1,19 @@
+// vm_stats() 跨后端夹具 —— 0 参返回一张固定形状的 map（SPEC §6.2）。
+//
+// 为什么需要它：这个内置一度只注册在解释器里，两个发射器一调用就是
+// "call to unknown function"（下游 cicdkit-lume 的 gate 因此一直红）。
+// 接线之后还有第二个坑：检查器不知道返回形状时，m.pid 只能按不透明的
+// map 读法处理，拿回来的 i8* 一参与比较就是 icmp ptr vs i64，IR 直接
+// 编不过 —— 所以这里既验证「能编译」，也验证「字段读出来是个数」。
+//
+// 只打印布尔：pid / rss 的数值每次都不同，但「七个字段都读得出且不小于
+// 0」在三条腿上都必须成立。Windows 的编译后端把 pid 按 0 报（rt_09_sys.inc
+// 的 _WIN32 分支），所以这里不比 pid > 0。
+let s = vm_stats();
+print(s.pid >= 0);
+print(s.rss_bytes >= 0);
+print(s.gc_pending_bytes >= 0);
+print(s.gc_threshold_bytes >= 0);
+print(s.gc_ceiling_bytes >= 0);
+print(s.gc_request_bytes >= 0);
+print(s.gc_collections >= 0);
