@@ -174,7 +174,9 @@ def skew(data):
     t2 = sum((a - m) ** 2 for a in data)
     if t2 == 0:
         return float("nan")
-    return (t1 / (t2 * math.sqrt(t2))) * n / ((n - 1) * (n - 2))
+    # 调整后 Fisher-Pearson G1 = sqrt(n(n-1))/(n-2) * g1（pandas / R e1071 type=2）。
+    # 旧式 n/((n-1)(n-2)) 少了 sqrt(n) 换算，与 lume 侧修正后的口径对不上。
+    return (t1 / (t2 * math.sqrt(t2))) * n * math.sqrt(n - 1) / (n - 2)
 
 
 def kurtosis(data):
@@ -186,7 +188,8 @@ def kurtosis(data):
     t2 = sum((a - m) ** 2 for a in data)
     if t2 == 0:
         return float("nan")
-    return (n * (n + 1) * t1 / ((n - 1) * (n - 2) * (n - 3) * t2 * t2)
+    # 无偏超额峰度：分子带 (n-1)，分母 (n-2)(n-3)t2^2，与 lume 侧修正后一致。
+    return (n * (n + 1) * (n - 1) * t1 / ((n - 2) * (n - 3) * t2 * t2)
             - 3.0 * (n - 1) ** 2 / ((n - 2) * (n - 3)))
 
 
