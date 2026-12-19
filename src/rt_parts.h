@@ -22,6 +22,7 @@
     X("rt_05_stats_tests.inc")            \
     X("rt_06_risk_metrics.inc")           \
     X("rt_07_perf_ratios.inc")            \
-    X("rt_08_crypt.inc")
+    X("rt_08_crypt.inc")                  \
+    X("rt_09_sys.inc")
 
 #endif /* LUME_RT_PARTS_H */

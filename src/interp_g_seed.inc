@@ -192,6 +192,7 @@ void bridge_seed_builtins(VM *vm) {
         {"typeof", b_typeof},
         {"error", b_error},
         {"now", b_now},
+        {"vm_stats", b_vm_stats},
         {"env", b_env},
         {"argv", b_argv},
         {"files", b_files},

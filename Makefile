@@ -195,7 +195,7 @@ endef
 SRCS     := src/main.c src/lexer.c src/parser.c src/parser_stmt.c src/parser_expr.c \
             src/arena.c \
             src/value.c src/typecheck.c src/typecheck_expr.c src/typecheck_stmt.c \
-            src/interp.c src/builtins.c src/builtins_fs.c src/os_win32.c \
+            src/interp.c src/builtins.c src/builtins_fs.c src/builtins_sys.c src/os_win32.c \
             src/builtins_catalog.c src/builtins_hof.c src/builtins_str.c src/builtins_math.c src/builtins_crypt.c src/builtins_zlib.c src/loader.c src/vdom.c \
             src/token.c src/bridge_stub.c src/bridge_serve.c src/bridge_mcp.c src/bridge_lsp.c src/bridge_native.c src/builtins_http.c src/builtins_spawn.c src/builtins_peer.c src/builtins_delegate.c \
             src/codegen.c src/codegen_types.c src/codegen_expr.c src/codegen_scan.c src/codegen_sig.c src/codegen_stmt.c src/codegen_lit.c src/codegen_call.c src/codegen_match.c src/codegen_print.c src/irbuf.c src/backend.c \
