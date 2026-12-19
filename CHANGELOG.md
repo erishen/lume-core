@@ -4,7 +4,7 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.17.0] - 2026-12-19
 
 ### Changed (数值结果会变)
 
@@ -16,6 +16,15 @@ All notable changes to Lume are documented here. The format follows
   把 `annualized_return` 当“日均收益”用的调用点都要重算。
 
 ### Added
+
+- **`vm_stats()`**：0 参 → map，返回本进程的内存与 GC 状态 —— `pid` / `rss_bytes` /
+  `gc_pending_bytes` / `gc_threshold_bytes` / `gc_ceiling_bytes` / `gc_request_bytes` /
+  `gc_collections`。RSS 走平台 API（Linux `/proc/self/statm`、macOS
+  `mach_task_basic_info`、Windows `GetProcessMemoryInfo`），读不到给 0 而不是报错。
+  `gc_request_bytes`（请求边界的强制回收阈值）对应的机制尚未实现，恒为 0。
+  编译后端没有 GC，`gc_*` 一律 0，只有 `pid` / `rss_bytes` 有意义；且
+  `--compile-text` / `--compile-llvm` 的发射器映射尚未接线（调用会报 unknown
+  function），当前只有解释器可用。
 
 - **`len_chars(s)` / `substr_chars(s, start[, len])`**：UTF-8 码点视角的字符串内建。
   `len("中文")=6`、`substr("中文",0,1)` 会切出半个字符（非法 UTF-8），而
