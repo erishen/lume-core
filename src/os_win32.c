@@ -24,6 +24,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <windows.h>
+#include <psapi.h>
 #include <bcrypt.h>
 #include <winerror.h>
 
@@ -66,6 +67,18 @@ int lume_flock(int fd, int op) {
  * (bcrypt.dll, Vista+ 自带); hAlgorithm=NULL + USE_SYSTEM_PREFERRED_RNG
  * 让系统自选 provider, 不依赖 /dev 挂载。失败返回 -1 让调用方明确报错,
  * 绝不退化成 rand()/时间种子 —— 可预测的私钥会让 peer 信任模型形同虚设。 */
+/* vm_stats() 的 RSS：放这里而不是 builtins_sys.c，因为后者先 include lume.h
+ * （自带 TokenType 枚举），再 include windows.h 会撞上 winnt.h 的同名符号。
+ * 本文件整体 #ifdef _WIN32 且不碰 lume.h，是干净的落点。 */
+long long lume_win32_pid(void) { return (long long)GetCurrentProcessId(); }
+
+size_t lume_win32_rss_bytes(void) {
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
+        return (size_t)pmc.WorkingSetSize;
+    return 0;
+}
+
 int lume_win32_random(unsigned char *buf, size_t n) {
     if (n > (size_t)ULONG_MAX) return -1;
     NTSTATUS st = BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)n,

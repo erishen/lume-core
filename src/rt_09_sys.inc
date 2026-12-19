@@ -6,10 +6,10 @@
  *
  * RSS 走平台 API，读不到给 0 而不是报错（观测类内置不该让调用方失败）。
  */
-#if defined(_WIN32)
-#include <windows.h>
-#include <psapi.h>
-#else
+/* Windows 上不 include <windows.h>：本片段被 include 进 rt.c，而 rt.c 的调用方
+ * 可能已经把 lume.h 拉进来（自带 TokenType 枚举），与 winnt.h 撞名。编译后端的
+ * Windows 路径先不给 RSS（报 0），需要时走 os_win32.c 的同名封装。 */
+#if !defined(_WIN32)
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
@@ -18,9 +18,6 @@
 
 static double rt_rss_bytes(void) {
 #if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
-        return (double)pmc.WorkingSetSize;
     return 0.0;
 #elif defined(__APPLE__)
     mach_task_basic_info_data_t info;
@@ -44,7 +41,7 @@ static double rt_rss_bytes(void) {
 LumeMap *lume_bi_vm_stats(void) {
     LumeMap *m = lume_map_new();
 #if defined(_WIN32)
-    double pid = (double)GetCurrentProcessId();
+    double pid = 0.0;
 #else
     double pid = (double)getpid();
 #endif
