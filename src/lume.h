@@ -223,6 +223,15 @@ typedef struct VM VM;
  * vm_stats() 把它报成 gc_ceiling_bytes。放在公共头里是为了两处读同一个值。 */
 #define LUME_GC_THRESHOLD_CEILING (16u * 1024 * 1024)
 
+/* Windows 的 RSS 读取（vm_stats 用）。实现在 os_win32.c：那里能安全 include
+ * windows.h，而 builtins_sys.c 先 include 了 lume.h，直接 include 会与 winnt.h
+ * 的 TokenType 冲突。非 Windows 平台由 builtins_sys.c 自己走 /proc 或 mach。 */
+#if defined(_WIN32)
+#include <stddef.h>
+size_t lume_win32_rss_bytes(void);
+long long lume_win32_pid(void);
+#endif
+
 /* Simple open-addressed-ish parallel-array key/value store shared by
  * environments and map objects. Keys are strdup'd and owned by the store;
  * Values are GC roots only while reachable from the store. */

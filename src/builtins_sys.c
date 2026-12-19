@@ -16,22 +16,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#include <windows.h>
-#include <psapi.h>
-#else
+#if !defined(_WIN32)
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #endif
 
+static double current_pid(void) {
+#if defined(_WIN32)
+    return (double)lume_win32_pid();
+#else
+    return (double)getpid();
+#endif
+}
+
 static double process_rss_bytes(void) {
 #if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
-        return (double)pmc.WorkingSetSize;
-    return 0.0;
+    return (double)lume_win32_rss_bytes();
 #elif defined(__APPLE__)
     mach_task_basic_info_data_t info;
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
@@ -59,11 +61,7 @@ static void native_vm_stats(VM *vm, int argc, Value *args, Value *out) {
     }
     Obj *map = AS_OBJ(make_map(vm));
     vm_push(vm, val_obj(map));      /* 填字段期间可能触发 GC：map 必须在栈上 */
-#if defined(_WIN32)
-    double pid = (double)GetCurrentProcessId();
-#else
-    double pid = (double)getpid();
-#endif
+    double pid = (double)current_pid();
     map_set(vm, map, "pid", val_num(pid));
     map_set(vm, map, "rss_bytes", val_num(process_rss_bytes()));
     map_set(vm, map, "gc_pending_bytes", val_num((double)vm->bytes_allocated));
