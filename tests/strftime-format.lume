@@ -1,0 +1,27 @@
+// 时间格式化的边界回归：strftime 的动态缓冲与本地时区口径。
+//
+// 起因：实现用固定 char[160]，而 strftime 在「放不下」和「格式非法」两种情况下都返回
+// 0，于是任何展开长度超过 160 字节的模板都会静默变成空串——一个 200 字节的模板返回
+// ""，看起来像格式写错了。现在改成按需扩容，超过 64KiB 才报错。
+//
+// 注意：strftime 用的是 **本地时区**（localtime），同一时间戳在 UTC 容器与 CST 开发机
+// 上会差一天（1700000000 → UTC 2023-11-14 / CST 2023-11-15）。所以这里只断言与时区
+// 无关的性质：长度、空模板、epoch 往返、年份位数。
+// 由 `make stats-numeric-gate` 驱动（core 侧同名门禁）。
+
+let ok = 0;
+
+// 200 字节展开必须完整回来（旧实现返回空串）。
+let long = "%Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S %Y-%m-%d %H:%M:%S ";
+if (len(strftime(long, 1700000000)) == 200) { ok = ok + 1; } else { print("mismatch long format len: " + str(len(strftime(long, 1700000000)))); }
+
+// 空模板是有意义的输入，返回空串而不是报错。
+if (strftime("", 1700000000) == "") { ok = ok + 1; } else { print("mismatch empty format"); }
+
+// %s 是 epoch 秒，与时区无关，必须往返一致。
+if (strftime("%s", 1700000000) == "1700000000") { ok = ok + 1; } else { print("mismatch %s: " + strftime("%s", 1700000000)); }
+
+// %Y 恒为 4 位（时区只会改变日期，不改年份位数）。
+if (len(strftime("%Y", 1700000000)) == 4) { ok = ok + 1; } else { print("mismatch %Y width"); }
+
+print("format ok " + str(ok));
