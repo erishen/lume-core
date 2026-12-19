@@ -47,13 +47,19 @@ static Obj *kdj_lists(VM *vm, double *hx, double *lx, double *cx, int n,
     }
     /* build the four series as a map {rsv,k,d,j} */
     Obj *maps[4];
+    /* All four lists stay on the value stack until the map is built. Popping
+     * each one as it was finished left it reachable only through this C array,
+     * which the collector does not scan: the next make_list()/make_map() could
+     * trip gc_collect and free the earlier lists, so map_set() below stored
+     * dangling pointers (heap-use-after-free, reported by ASan on a 300-stock
+     * run). Stack slots are roots; restore the depth once at the end. */
+    int base = vm->stack_count;
     int ni;
     for (ni = 0; ni < 4; ni++) {
         double *col = (ni == 0 ? *rsvp : ni == 1 ? *kp : ni == 2 ? *dp : *jp);
         Obj *lst = AS_OBJ(make_list(vm));
         vm_push(vm, val_obj(lst));
         for (int i = 0; i < n; i++) list_push(vm, lst, val_num(col[i]));
-        vm_pop(vm);
         maps[ni] = lst;
     }
     free(*rsvp); free(*kp); free(*dp); free(*jp);
@@ -63,7 +69,7 @@ static Obj *kdj_lists(VM *vm, double *hx, double *lx, double *cx, int n,
     map_set(vm, map, "k", val_obj(maps[1]));
     map_set(vm, map, "d", val_obj(maps[2]));
     map_set(vm, map, "j", val_obj(maps[3]));
-    vm_pop(vm);
+    vm->stack_count = base;
     return map;
 }
 
