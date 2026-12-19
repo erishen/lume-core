@@ -188,7 +188,7 @@ jobs:
           CC: clang
       - name: Upload crashers
         if: failure()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: fuzz-artifacts
           path: out/fuzz-artifacts/
@@ -219,7 +219,7 @@ jobs:
           FUZZ_CI_LLVM_RUNS: 20000
       - name: Upload crashers
         if: failure()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: fuzz-artifacts-llvm
           path: out/fuzz-artifacts/
