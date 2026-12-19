@@ -145,6 +145,61 @@ char *lume_bi_substr(const char *s, int64_t start, int64_t len)
     return lume_alloc_str(s + start, (size_t)len);
 }
 
+/* len_chars / substr_chars (2026-12-19): code-point view of the same
+ * strings. len()/substr() count bytes, so len("中文") is 6 and
+ * substr("中文",0,1) yields half a character; these two answer in
+ * characters for UI copy. Invalid UTF-8 is never fatal: each bad lead
+ * byte advances 1 byte, so the offsets always land on byte boundaries
+ * and nothing is dropped. */
+static size_t utf8_seq_len(unsigned char c)
+{
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+
+static size_t utf8_char_count(const char *s, size_t n)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < n; count++) {
+        size_t step = utf8_seq_len((unsigned char)s[i]);
+        i += (i + step <= n) ? step : n - i;
+    }
+    return count;
+}
+
+static size_t utf8_byte_offset(const char *s, size_t n, size_t idx)
+{
+    size_t i = 0;
+    for (size_t k = 0; k < idx && i < n; k++) {
+        size_t step = utf8_seq_len((unsigned char)s[i]);
+        i += (i + step <= n) ? step : n - i;
+    }
+    return i;
+}
+
+double lume_bi_len_chars(const char *s)
+{
+    if (!s) return 0.0;
+    return (double)utf8_char_count(s, lume_str_len(s));
+}
+
+char *lume_bi_substr_chars(const char *s, int64_t start, int64_t len)
+{
+    if (!s) return dup_str("");
+    size_t n = lume_str_len(s);
+    int64_t total = (int64_t)utf8_char_count(s, n);
+    if (start < 0) start = total + start;
+    if (start < 0) start = 0;
+    if (start > total) start = total;
+    if (len < 0 || start + len > total) len = total - start;
+    size_t b0 = utf8_byte_offset(s, n, (size_t)start);
+    size_t b1 = utf8_byte_offset(s, n, (size_t)(start + len));
+    return lume_alloc_str(s + b0, b1 - b0);
+}
+
 /* fmt_cents(cents, decimals): integer cents -> fixed-decimal string
  * (lume-core TODO P20-1, 2026-12-05, oscar-paypal-lume feedback). All
  * digit work stays in the i64/unsigned domain — sign, zero-pad, split —

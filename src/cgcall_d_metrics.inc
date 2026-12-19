@@ -141,6 +141,7 @@ static Val cg_bi_metrics(CG *g, Node *n)
         strcmp(bname, "skew") == 0 ||
         strcmp(bname, "kurtosis") == 0 ||
         strcmp(bname, "annualized_return") == 0 ||
+        strcmp(bname, "geometric_return") == 0 ||
         strcmp(bname, "annualized_volatility") == 0 ||
         strcmp(bname, "cumulative_return") == 0 ||
         strcmp(bname, "semivariance") == 0 ||
@@ -163,6 +164,7 @@ static Val cg_bi_metrics(CG *g, Node *n)
                        : strcmp(bname, "calmar_ratio") == 0 ? "lume_bi_calmar_ratio"
                        : strcmp(bname, "skew") == 0 ? "lume_bi_skew"
                        : strcmp(bname, "annualized_return") == 0 ? "lume_bi_annualized_return"
+                       : strcmp(bname, "geometric_return") == 0 ? "lume_bi_geometric_return"
                        : strcmp(bname, "annualized_volatility") == 0 ? "lume_bi_annualized_volatility"
                        : strcmp(bname, "cumulative_return") == 0 ? "lume_bi_cumulative_return"
                        : strcmp(bname, "semivariance") == 0 ? "lume_bi_semivariance"

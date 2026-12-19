@@ -300,6 +300,38 @@ static Val lvcg_bi_text(CG *g, Node *n)
         return val_make(type_prim(TY_STRING), r);
     }
 
+    if (strcmp(bname, "len_chars") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: len_chars() needs (s)", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        if (!a.v || !a.ty || a.ty->kind != TY_STRING)
+            ERRV(g, "line %zu: len_chars() needs a string", n->line);
+        LLVMTypeRef p1[1] = { g->i8ptr };
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->dbl, p1, 1, 0),
+                                        rt_decl(g, "lume_bi_len_chars", g->dbl, p1, 1),
+                                        (LLVMValueRef[]){ a.v }, 1, "lch");
+        if (!r) ERRV(g, "line %zu: len_chars() failed", n->line);
+        return val_make(type_prim(TY_FLOAT), r);
+    }
+    if (strcmp(bname, "substr_chars") == 0) {
+        if (argc < 2 || argc > 3)
+            ERRV(g, "line %zu: substr_chars() needs (s, start[, len])", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        Val b = cg_expr(g, n->as.call.args[1]);
+        Val c = argc == 3 ? cg_expr(g, n->as.call.args[2])
+                          : (Val){ NULL, NULL };
+        if (!a.v || !b.v || !a.ty || !b.ty ||
+            a.ty->kind != TY_STRING || b.ty->kind != TY_INT ||
+            (argc == 3 && (!c.v || !c.ty || c.ty->kind != TY_INT)))
+            ERRV(g, "line %zu: substr_chars() needs a string and integer bounds", n->line);
+        LLVMTypeRef p3[3] = { g->i8ptr, g->i64, g->i64 };
+        LLVMValueRef cv = argc == 3 ? c.v : LLVMConstInt(g->i64, -1, 1);
+        LLVMValueRef r = LLVMBuildCall2(g->ab, LLVMFunctionType(g->i8ptr, p3, 3, 0),
+                                        rt_decl(g, "lume_bi_substr_chars", g->i8ptr, p3, 3),
+                                        (LLVMValueRef[]){ a.v, b.v, cv }, 3, "sch");
+        if (!r) ERRV(g, "line %zu: substr_chars() failed", n->line);
+        return val_make(type_prim(TY_STRING), r);
+    }
     if (strcmp(bname, "substr") == 0) {
         if (argc < 2 || argc > 3)
             ERRV(g, "line %zu: substr() needs (s, start[, len])", n->line);

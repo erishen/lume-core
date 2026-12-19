@@ -54,6 +54,8 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare i8* @lume_bi_join(i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_replace(i8*, i8*, i8*)\n");
     EMIT(g, "declare i8* @lume_bi_substr(i8*, i64, i64)\n");
+    EMIT(g, "declare double @lume_bi_len_chars(i8*)\n");
+    EMIT(g, "declare i8* @lume_bi_substr_chars(i8*, i64, i64)\n");
     /* String encodings and time formatting: the interpreter has carried
      * url_encode since 2026-12-12 and hex_decode since 2026-11-28, and
      * SPEC §6.1 documents strftime with no interpreter-only caveat. Both
@@ -196,6 +198,7 @@ void emit_builtin_declares(CG *g)
     EMIT(g, "declare double @lume_bi_spearman(i8*, i8*)\n");
     EMIT(g, "declare double @lume_bi_ic(i8*, i8*, i64)\n");
     EMIT(g, "declare double @lume_bi_annualized_return(i8*)\n");
+    EMIT(g, "declare double @lume_bi_geometric_return(i8*)\n");
     EMIT(g, "declare double @lume_bi_annualized_volatility(i8*)\n");
     EMIT(g, "declare double @lume_bi_sharpe_annualized(i8*, double)\n");
     EMIT(g, "declare double @lume_bi_cumulative_return(i8*)\n");

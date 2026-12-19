@@ -6,6 +6,23 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (数值结果会变)
+
+- **`annualized_return()` 改成真正的 CAGR**：`(P_last/P_first)^(252/(n-1)) - 1`，
+  按每年 252 个交易日折算，与 `annualized_volatility()` / `sharpe_annualized()` 的
+  `sqrt(252)` 同口径。旧行为（`(P_last/P_first)^(1/(n-1)) - 1`，其实是日均几何收益）
+  原样搬到新内建 **`geometric_return()`**，没有丢。同一个「10 个交易日 +4%」的序列：
+  `annualized_return` = `1.68683`、`geometric_return` = `0.00392977`。升级后凡是直接
+  把 `annualized_return` 当“日均收益”用的调用点都要重算。
+
+### Added
+
+- **`len_chars(s)` / `substr_chars(s, start[, len])`**：UTF-8 码点视角的字符串内建。
+  `len("中文")=6`、`substr("中文",0,1)` 会切出半个字符（非法 UTF-8），而
+  `len_chars("中文")=2`、`substr_chars("中文",0,1)="中"`。`start` 负值从尾部倒数、
+  越界夹紧、`len` 负按 0、超尾自动截；非法 UTF-8 不报错，坏字节各算一个字符。
+  解释器、文本 IR、libLLVM 三个后端行为逐字一致。
+
 ### Fixed
 
 - **`atr()` 改为 Wilder RMA（数值结果会变）**：首值取前 period 根 TR 的平均，之后
@@ -22,9 +39,9 @@ All notable changes to Lume are documented here. The format follows
 ### Added
 
 - **`make stats-numeric-gate`**（已挂进 `make check`）：`tests/stats-numeric.lume`
-  18 条数值断言（G1/G2、分布函数、相关/回归、semivariance/sortino/年化口径）+
-  `tests/strftime-format.lume` 4 条格式化断言。门禁比的是
-  `stats ok 18` / `format ok 4` 计数而不是退出码——断言失败只少算一条、rc 仍是 0。
+  23 条数值断言（G1/G2、分布函数、相关/回归、semivariance/sortino、CAGR vs 单步几何）+
+  `tests/strftime-format.lume` 14 条格式化/码点断言。门禁比的是
+  `stats ok 23` / `format ok 14` 计数而不是退出码——断言失败只少算一条、rc 仍是 0。
 
 ## [0.16.10] - 2026-12-18
 

@@ -1803,8 +1803,8 @@ check-run-gate: all
 # G1/G2 调整式、分布函数、相关/回归与 semivariance/sortino/年化口径。脚本只打印
 # "stats ok N"，断言失败仅少算一条、rc 仍是 0，所以这里比 N 而不是看 rc——
 # skew 少 sqrt(n)、kurtosis 漏 (n-1)^2 那两个 bug 就是这样静默活下来的。
-STATS_NUMERIC_OK ?= 21
-STATS_FORMAT_OK ?= 10
+STATS_NUMERIC_OK ?= 23
+STATS_FORMAT_OK ?= 14
 stats-numeric-gate: all
 	@out=$$(./$(TARGET) tests/stats-numeric.lume 2>&1); \
 	printf '%s\n' "$$out" | grep -Fq "stats ok $(STATS_NUMERIC_OK)" \

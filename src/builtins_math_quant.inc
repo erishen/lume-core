@@ -63,6 +63,7 @@ Value b_rank(VM *vm, int argc, Value *args)               { return vm_native(vm,
 Value b_spearman(VM *vm, int argc, Value *args)           { return vm_native(vm, argc, args, native_spearman); }
 Value b_ic(VM *vm, int argc, Value *args)                 { return vm_native(vm, argc, args, native_ic); }
 Value b_annualized_return(VM *vm, int argc, Value *args)  { return vm_native(vm, argc, args, native_annualized_return); }
+Value b_geometric_return(VM *vm, int argc, Value *args)   { return vm_native(vm, argc, args, native_geometric_return); }
 Value b_annualized_volatility(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_annualized_volatility); }
 Value b_sharpe_annualized(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_sharpe_annualized); }
 Value b_cumulative_return(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_cumulative_return); }
