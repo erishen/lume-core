@@ -574,7 +574,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-quant-pairs check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1825,6 +1825,11 @@ typecheck-empty-list-arg-gate: all
 # 而那种幻绿只有对着符号表才发现得了——所以这条门禁必须常驻 check。
 check-rt-parts:
 	@sh tests/check-rt-parts.sh
+
+# 量化内置的 interp ↔ rt 成对门禁：新增或改名 native_* 却忘了写 lume_bi_*
+# 会在这里红（公式漂移另由 quant-consistency / quant-fuzz 覆盖）。
+check-quant-pairs:
+	@sh tests/check-quant-pairs.sh
 
 # 2026-11-09 SIGPIPE regression: a client that hung up before the response
 # used to kill serve() (send_resp_full writes header and body separately, so
