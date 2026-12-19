@@ -18,6 +18,7 @@
     X("rt_02_values_render.inc")          \
     X("rt_03_map_eq_json.inc")            \
     X("rt_04_builtins.inc")               \
+    X("rt_04b_strftime.inc")              \
     X("rt_05_stats_tests.inc")            \
     X("rt_06_risk_metrics.inc")           \
     X("rt_07_perf_ratios.inc")            \

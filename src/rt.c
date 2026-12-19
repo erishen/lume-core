@@ -80,6 +80,7 @@ static void lume_stdio_binary_init(void) {
 #include "rt_02_values_render.inc"
 #include "rt_03_map_eq_json.inc"
 #include "rt_04_builtins.inc"
+#include "rt_04b_strftime.inc"
 #include "rt_05_stats_tests.inc"
 #include "rt_06_risk_metrics.inc"
 #include "rt_07_perf_ratios.inc"
