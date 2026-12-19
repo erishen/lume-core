@@ -24,4 +24,20 @@ if (strftime("%s", 1700000000) == "1700000000") { ok = ok + 1; } else { print("m
 // %Y 恒为 4 位（时区只会改变日期，不改年份位数）。
 if (len(strftime("%Y", 1700000000)) == 4) { ok = ok + 1; } else { print("mismatch %Y width"); }
 
+// ---- 字符串是字节序列：len/substr 的口径（CJK 分页最常见的错）------------
+// len 给的是字节数，不是字符数："中文" 是 6 字节。
+if (len("中文") == 6) { ok = ok + 1; } else { print("mismatch len(cjk): " + str(len("中文"))); }
+// 按字节切到完整字符边界时正常（一个汉字 3 字节）。
+if (substr("中文", 0, 3) == "中") { ok = ok + 1; } else { print("mismatch substr cjk aligned"); }
+// 切到半个汉字：得 1 字节非法片段，既不等于该字符也不等于空串——这就是坑。
+let half = substr("中文", 0, 1);
+if (len(half) == 1 and half != "中" and half != "") { ok = ok + 1; } else { print("mismatch substr cjk split"); }
+// upper/lower 只动 ASCII，非 ASCII 原样（长度不变）。
+if (upper("aéb") == "AéB") { ok = ok + 1; } else { print("mismatch upper non-ascii"); }
+// split 保留空段。
+let parts = split("a,b,,c", ",");
+if (len(parts) == 4 and parts[2] == "") { ok = ok + 1; } else { print("mismatch split empty field"); }
+// replace 的空模式是 no-op。
+if (replace("abc", "", "X") == "abc") { ok = ok + 1; } else { print("mismatch replace empty pattern"); }
+
 print("format ok " + str(ok));
