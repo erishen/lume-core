@@ -18,7 +18,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-BIN=./bin/lume-core
+# 二进制按套件惯例从 LUME_BIN 取（make asan 用它指到消毒版），默认是普通构建。
+BIN=${LUME_BIN:-./bin/lume-core}
 [ -x "$BIN" ] || BIN=./bin/lume-core.exe
 if [ ! -x "$BIN" ]; then
     echo "FAIL vm-stats-native-gate: build the binary first (make all)"
@@ -67,7 +68,7 @@ fi
 # 有没有 libLLVM 要问二进制本身：没编进去时它必须明确拒绝 --compile-llvm，
 # 那句拒绝就是跳过信号。拒绝文本里的 libLLVM 也会出现在 sanitizer 的报告里，
 # 所以先把报告行剥掉，否则 `make asan` 下这条腿会被误判成跳过。
-llvm_probe=$("$BIN" --compile-llvm "$SCRIPT" -o "$tmp/probe" 2>&1 >/dev/null)
+llvm_probe=$("$BIN" --compile-llvm "$SCRIPT" -o "$tmp/probe" 2>&1 >/dev/null) || true
 llvm_probe=$(printf '%s\n' "$llvm_probe" | grep -v '^==[0-9]*==' || true)
 case "$llvm_probe" in
     *"needs a build with libLLVM"*)
