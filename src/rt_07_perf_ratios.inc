@@ -98,12 +98,26 @@ double lume_bi_omega_ratio(const LumeList *l, double t)
     return g / lo;
 }
 
-/* Annualization & return families (#56). sqrt(252) is the standard
- * daily->yearly scale. Geometric annualization from strictly positive
- * prices (end/start ^ (1/(n-1)) - 1); a non-positive price answers NAN. */
+/* Annualization & return families (#56). sqrt(252)/252 are the standard
+ * daily->yearly scales. annualized_return is the CAGR of strictly positive
+ * prices ((end/start)^(252/(n-1)) - 1, 2026-12-19: it used to be the
+ * per-step geometric rate under an "annualized" name); geometric_return
+ * keeps that per-step reading. A non-positive price answers NAN. */
 static const double BI_ANNUAL_SCALE = 15.874507866387544; /* sqrt(252) */
 
 double lume_bi_annualized_return(const LumeList *p)
+{
+    int64_t n; double *xs = bi_num_copy(p, &n);
+    if (!xs || n < 2) { free(xs); return NAN; }
+    for (int64_t i = 0; i < n; i++) {
+        if (!(xs[i] > 0.0)) { free(xs); return NAN; }
+    }
+    double r = pow(xs[n - 1] / xs[0], 252.0 / (double)(n - 1)) - 1.0;
+    free(xs);
+    return r;
+}
+
+double lume_bi_geometric_return(const LumeList *p)
 {
     int64_t n; double *xs = bi_num_copy(p, &n);
     if (!xs || n < 2) { free(xs); return NAN; }

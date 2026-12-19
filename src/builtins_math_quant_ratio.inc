@@ -14,6 +14,23 @@ static void native_annualized_return(VM *vm, int argc, Value *args, Value *out) 
     for (int i = 0; i < n; i++) {
         if (!(xs[i] > 0.0)) { free(xs); *out = val_num(NAN); return; }
     }
+    /* 2026-12-19: 名字里的 annualized 现在名副其实——按每年 252 个交易日折算
+     * 的 CAGR，与 annualized_volatility 的 sqrt(252) 同口径。旧的“单步几何
+     * 收益”语义保留为 geometric_return()。 */
+    double r = pow(xs[n - 1] / xs[0], 252.0 / (double)(n - 1)) - 1.0;
+    free(xs);
+    *out = val_num(r);
+}
+
+static void native_geometric_return(VM *vm, int argc, Value *args, Value *out) {
+    ObjList *L;
+    if (argc < 1 || !arg_list(vm, args[0], &L)) return;
+    if (L->count < 2) { vm_set_error(vm, "geometric_return() needs >= 2 prices"); return; }
+    int n; double *xs = list_to_doubles(vm, L, &n);
+    if (!xs) return;
+    for (int i = 0; i < n; i++) {
+        if (!(xs[i] > 0.0)) { free(xs); *out = val_num(NAN); return; }
+    }
     double r = pow(xs[n - 1] / xs[0], 1.0 / (double)(n - 1)) - 1.0;
     free(xs);
     *out = val_num(r);

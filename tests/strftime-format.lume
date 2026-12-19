@@ -40,4 +40,10 @@ if (len(parts) == 4 and parts[2] == "") { ok = ok + 1; } else { print("mismatch 
 // replace 的空模式是 no-op。
 if (replace("abc", "", "X") == "abc") { ok = ok + 1; } else { print("mismatch replace empty pattern"); }
 
+// 码点视角（2026-12-19）：中文按字数算、切片不切半个字。
+if (len_chars("中文") == 2 and len_chars("abc") == 3) { ok = ok + 1; } else { print("mismatch len_chars"); }
+if (substr_chars("中文abc", 0, 2) == "中文") { ok = ok + 1; } else { print("mismatch substr_chars head"); }
+if (substr_chars("中文abc", -3, 3) == "abc") { ok = ok + 1; } else { print("mismatch substr_chars negative start"); }
+if (substr_chars("中文", 0, 99) == "中文") { ok = ok + 1; } else { print("mismatch substr_chars clamp"); }
+
 print("format ok " + str(ok));

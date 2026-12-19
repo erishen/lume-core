@@ -139,6 +139,8 @@ void bridge_seed_builtins(VM *vm) {
         {"join", b_join},
         {"substr", b_substr},
         {"url_encode", b_url_encode}, /* RFC3986 percent-encode (2026-12-12) */
+        {"len_chars", b_len_chars},   /* 码点计数（2026-12-19） */
+        {"substr_chars", b_substr_chars}, /* 码点切片（2026-12-19） */
         {"fmt_cents", b_fmt_cents}, /* P20-1 (2026-12-05) */
         {"crypt_sha512", b_crypt_sha512},
         {"sha256", b_sha256},
@@ -393,6 +395,7 @@ void bridge_seed_builtins(VM *vm) {
         {"spearman", b_spearman},
         {"ic", b_ic},
         {"annualized_return", b_annualized_return},
+        {"geometric_return", b_geometric_return}, /* 单步几何收益（2026-12-19） */
         {"annualized_volatility", b_annualized_volatility},
         {"sharpe_annualized", b_sharpe_annualized},
         {"cumulative_return", b_cumulative_return},

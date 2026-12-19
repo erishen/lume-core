@@ -43,6 +43,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     "upper", "lower", "capitalize", "trim", "contains", "split", "join",
     "substr", /* string tools (2026-10-08, P4a codegen) */
     "url_encode", /* RFC3986 percent-encode (2026-12-12, sitemap/canonical 规范化) */
+    "len_chars", "substr_chars", /* 码点视角的字符串内建（2026-12-19） */
     "fmt_cents", /* integer cents -> fixed-decimal string (P20-1, 2026-12-05) */
     "crypt_sha512", /* sha512 crypt hash (2026-09-29) */
     "sha256", "hmac_sha256", /* message digests, hex out (2026-10-15, payment signing) */
@@ -88,7 +89,7 @@ const char *const LUME_BUILTIN_NAMES[] = {
     "alpha_beta", "information_ratio", "calmar_ratio",
     "autocorrelation", "treynor_ratio", "omega_ratio",
     "rank", "spearman", "ic",
-    "annualized_return", "annualized_volatility", "sharpe_annualized",
+    "annualized_return", "geometric_return", "annualized_volatility", "sharpe_annualized",
     "cumulative_return",
     "semivariance", "downside_deviation", "param_var", "kelly_fraction",
     "profit_factor", "win_rate", "avg_win", "avg_loss",
@@ -191,7 +192,7 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"alpha_beta",3,3}, {"information_ratio",2,2}, {"calmar_ratio",1,1},
     {"autocorrelation",2,2}, {"treynor_ratio",3,3}, {"omega_ratio",2,2},
     {"rank",1,1}, {"spearman",2,2}, {"ic",3,3},
-    {"annualized_return",1,1}, {"annualized_volatility",1,1},
+    {"annualized_return",1,1}, {"geometric_return",1,1}, {"annualized_volatility",1,1},
     {"sharpe_annualized",2,2}, {"cumulative_return",1,1},
     {"semivariance",1,1}, {"downside_deviation",2,2},
     {"param_var",2,2}, {"kelly_fraction",1,1},
@@ -228,6 +229,7 @@ static const BuiltinSig LUME_BUILTIN_SIG[] = {
     {"discovery_endpoints",0,-1}, {"catalog",0,-1},
     {"upper",1,-1}, {"lower",1,-1}, {"capitalize",1,-1}, {"trim",1,-1},
     {"contains",2,-1}, {"split",2,-1}, {"join",2,-1}, {"substr",2,-1},
+    {"len_chars",1,1}, {"substr_chars",2,-1},
     {"fmt_cents",2,2}, /* exact arity, int in / string out (P20-1) */
     {"crypt_sha512",1,-1},
     {"http_get",1,-1}, {"http_post",1,-1}, {"http_put",1,-1},

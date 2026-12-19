@@ -30,6 +30,8 @@ Value b_split(VM *vm, int argc, Value *args);
 Value b_join(VM *vm, int argc, Value *args);
 Value b_substr(VM *vm, int argc, Value *args);
 Value b_url_encode(VM *vm, int argc, Value *args);
+Value b_len_chars(VM *vm, int argc, Value *args);   /* 2026-12-19 */
+Value b_substr_chars(VM *vm, int argc, Value *args);
 /* fmt_cents: integer cents -> fixed-decimal string (P20-1, 2026-12-05). */
 Value b_fmt_cents(VM *vm, int argc, Value *args);
 Value b_crypt_sha512(VM *vm, int argc, Value *args);
@@ -214,6 +216,7 @@ Value b_rank(VM *vm, int argc, Value *args);
 Value b_spearman(VM *vm, int argc, Value *args);
 Value b_ic(VM *vm, int argc, Value *args);
 Value b_annualized_return(VM *vm, int argc, Value *args);
+Value b_geometric_return(VM *vm, int argc, Value *args);
 Value b_annualized_volatility(VM *vm, int argc, Value *args);
 Value b_sharpe_annualized(VM *vm, int argc, Value *args);
 Value b_cumulative_return(VM *vm, int argc, Value *args);

@@ -21,6 +21,11 @@
             if (strcmp(name, "substr") == 0 &&
                 n->as.call.argc >= 2 && n->as.call.argc <= 3)
                 return type_prim(TY_STRING);
+            if (strcmp(name, "len_chars") == 0 && n->as.call.argc == 1)
+                return type_prim(TY_FLOAT); /* 码点计数（2026-12-19） */
+            if (strcmp(name, "substr_chars") == 0 &&
+                n->as.call.argc >= 2 && n->as.call.argc <= 3)
+                return type_prim(TY_STRING);
             if (strcmp(name, "fmt_cents") == 0 && n->as.call.argc == 2)
                 return type_prim(TY_STRING); /* P20-1 (2026-12-05) */
             if (strcmp(name, "split") == 0 && n->as.call.argc == 2)
@@ -148,6 +153,7 @@
                  strcmp(name, "omega_ratio") == 0 ||
                  strcmp(name, "spearman") == 0 || strcmp(name, "ic") == 0 ||
                  strcmp(name, "annualized_return") == 0 ||
+                 strcmp(name, "geometric_return") == 0 ||
                  strcmp(name, "annualized_volatility") == 0 ||
                  strcmp(name, "cumulative_return") == 0 ||
                  strcmp(name, "semivariance") == 0 ||

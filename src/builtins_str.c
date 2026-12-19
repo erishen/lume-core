@@ -258,6 +258,69 @@ Value b_split(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, 
 Value b_join(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_join); }
 Value b_substr(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_substr); }
 
+/* ---- 码点视角（2026-12-19）：len_chars / substr_chars -------------------
+ * len()/substr() 走字节：len("中文")=6，substr("中文",0,1) 会切出半个字符
+ * （非法 UTF-8）。这两个内建按码点算，给“按字数”的界面文案用。
+ * 非法 UTF-8 不报错：坏字节各自算一个字符，切片时不吞字节。 */
+static size_t utf8_char_len(unsigned char c) {
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1; /* 孤立续字节/非法首字节：按 1 字节前进，绝不越界 */
+}
+
+static size_t utf8_count(const char *s, size_t n) {
+    size_t count = 0;
+    for (size_t i = 0; i < n; count++) {
+        size_t step = utf8_char_len((unsigned char)s[i]);
+        i += (i + step <= n) ? step : n - i;
+    }
+    return count;
+}
+
+/* 第 idx 个码点的字节偏移；idx 越界返回 n。 */
+static size_t utf8_off(const char *s, size_t n, size_t idx) {
+    size_t i = 0;
+    for (size_t k = 0; k < idx && i < n; k++) {
+        size_t step = utf8_char_len((unsigned char)s[i]);
+        i += (i + step <= n) ? step : n - i;
+    }
+    return i;
+}
+
+static void native_len_chars(VM *vm, int argc, Value *args, Value *out) {
+    if (argc < 1) { vm_set_error(vm, "len_chars() needs a string"); return; }
+    const char *s = NULL; size_t n = 0;
+    if (!arg_string_len(vm, args[0], &s, &n)) return;
+    *out = val_int((long long)utf8_count(s, n));
+}
+
+static void native_substr_chars(VM *vm, int argc, Value *args, Value *out) {
+    if (argc < 2) { vm_set_error(vm, "substr_chars() needs (s, start)"); return; }
+    const char *s = NULL; size_t n = 0;
+    if (!arg_string_len(vm, args[0], &s, &n)) return;
+    if (!IS_NUM(args[1])) { vm_set_error(vm, "substr_chars() start must be a number"); return; }
+    long total = (long)utf8_count(s, n);
+    long start = (long)AS_NUM(args[1]);
+    if (start < 0) start = total + start;
+    if (start < 0) start = 0;
+    if (start > total) start = total;
+    long len = total - start;
+    if (argc >= 3) {
+        if (!IS_NUM(args[2])) { vm_set_error(vm, "substr_chars() len must be a number"); return; }
+        len = (long)AS_NUM(args[2]);
+        if (len < 0) len = 0;
+        if (start + len > total) len = total - start;
+    }
+    size_t b0 = utf8_off(s, n, (size_t)start);
+    size_t b1 = utf8_off(s, n, (size_t)(start + len));
+    *out = make_string(vm, s + b0, b1 - b0);
+}
+
+Value b_len_chars(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_len_chars); }
+Value b_substr_chars(VM *vm, int argc, Value *args) { return vm_native(vm, argc, args, native_substr_chars); }
+
 /* url_encode(s) —— RFC 3986 percent-encoding（2026-12-12，sitemap/canonical 非
  * ASCII URL 规范化支撑）。
  * 保留（原样通过）两类字节：

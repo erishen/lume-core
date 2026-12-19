@@ -320,6 +320,44 @@ static Val cg_bi_text(CG *g, Node *n)
         if (!r.v) ERRV(g, "line %zu: replace() failed", n->line);
         return r;
     }
+    if (strcmp(bname, "len_chars") == 0) {
+        if (argc != 1)
+            ERRV(g, "line %zu: len_chars() needs (s)", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        if (!a.v || !a.ty || a.ty->kind != TY_STRING) {
+            free(a.v);
+            ERRV(g, "line %zu: len_chars() needs a string", n->line);
+        }
+        Val r = val_take(type_prim(TY_FLOAT),
+                         emit_instrf(g, type_prim(TY_FLOAT),
+                                     "call double @lume_bi_len_chars(i8* %s)", a.v));
+        free(a.v);
+        if (!r.v) ERRV(g, "line %zu: len_chars() failed", n->line);
+        return r;
+    }
+    if (strcmp(bname, "substr_chars") == 0) {
+        if (argc < 2 || argc > 3)
+            ERRV(g, "line %zu: substr_chars() needs (s, start[, len])", n->line);
+        Val a = cg_expr(g, n->as.call.args[0]);
+        Val b = cg_expr(g, n->as.call.args[1]);
+        Val c = argc == 3 ? cg_expr(g, n->as.call.args[2])
+                          : (Val){ NULL, NULL, 0 };
+        if (!a.v || !b.v || !a.ty || !b.ty ||
+            a.ty->kind != TY_STRING || b.ty->kind != TY_INT ||
+            (argc == 3 && (!c.v || !c.ty || c.ty->kind != TY_INT))) {
+            free(a.v); free(b.v); free(c.v);
+            ERRV(g, "line %zu: substr_chars() needs a string and integer bounds",
+                 n->line);
+        }
+        /* Same -1 spelling as substr(): the helper reads it as "to the end". */
+        Val r = val_take(type_prim(TY_STRING),
+                         emit_instrf(g, type_prim(TY_STRING),
+                                     "call i8* @lume_bi_substr_chars(i8* %s, i64 %s, i64 %s)",
+                                     a.v, b.v, argc == 3 ? c.v : "-1"));
+        free(a.v); free(b.v); free(c.v);
+        if (!r.v) ERRV(g, "line %zu: substr_chars() failed", n->line);
+        return r;
+    }
     if (strcmp(bname, "substr") == 0) {
         if (argc < 2 || argc > 3)
             ERRV(g, "line %zu: substr() needs (s, start[, len])", n->line);

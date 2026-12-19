@@ -50,4 +50,10 @@ if (near(sortino_ratio(r, 0.0), 0.46188021535170054, 1e-12, "sortino")) { ok = o
 if (near(annualized_volatility(r), 0.2559687480924185, 1e-12, "annualized_volatility")) { ok = ok + 1; }
 if (near(sharpe_annualized(r, 0.0), 3.9379807398833617, 1e-12, "sharpe_annualized")) { ok = ok + 1; }
 
+// 年化 vs 单步几何（2026-12-19）：annualized_return 现在是真的 CAGR（252 折算），
+// 旧的单步口径搬到 geometric_return。同一个 10 交易日 +4% 的序列必须给两个数。
+let px10 = [100, 101, 99, 100.5, 100, 103, 102, 104, 102.5, 103, 104];
+if (near(annualized_return(px10), 1.6868297619884656, 1e-12, "annualized_return cagr")) { ok = ok + 1; }
+if (near(geometric_return(px10), 0.003929772702200518, 1e-12, "geometric_return per-step")) { ok = ok + 1; }
+
 print("stats ok " + str(ok));
