@@ -574,7 +574,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1798,6 +1798,16 @@ unavailable-builtins-gate: all
 # See TODO.md P20-3 and tests/check-run-gate.sh.
 check-run-gate: all
 	@sh tests/check-run-gate.sh
+
+# 统计/风险内建的数值口径回归：tests/stats-numeric.lume 断言 skew/kurtosis 的
+# G1/G2 调整式、分布函数、相关/回归与 semivariance/sortino/年化口径。脚本只打印
+# "stats ok N"，断言失败仅少算一条、rc 仍是 0，所以这里比 N 而不是看 rc——
+# skew 少 sqrt(n)、kurtosis 漏 (n-1)^2 那两个 bug 就是这样静默活下来的。
+STATS_NUMERIC_OK ?= 18
+stats-numeric-gate: all
+	@out=$$(./$(TARGET) tests/stats-numeric.lume 2>&1); \
+	printf '%s\n' "$$out" | grep -Fq "stats ok $(STATS_NUMERIC_OK)" \
+		|| { echo "stats-numeric-gate: expected 'stats ok $(STATS_NUMERIC_OK)'"; printf '%s\n' "$$out"; exit 1; }
 
 # 2026-12-13: an argument with no list element type (?[] -- the empty literal or
 # an unpinned `let a = [];`) must be rejected where the callee's signature has

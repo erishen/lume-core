@@ -1,0 +1,46 @@
+// stats-numeric.lume —— 统计/风险内建的数值口径回归（core 源头侧）。
+//
+// 起因：skew 少了 sqrt(n) 换算、kurtosis 漏了 (n-1)^2 因子，两个公式在 core 与
+// host 里同源错了很久，而文档一直写着「与 pandas 一致」。这里把口径钉在
+// pandas / R e1071(type=2) 的参考值上，公式被改坏就红。
+// 由 `make stats-numeric-gate` 驱动（比的是 "stats ok N" 计数，不是退出码：
+// 断言失败只少算一条，rc 仍然是 0）。
+
+let ok = 0;
+
+func near(a: float, b: float, tol: float, name: string): bool {
+  if (abs(a - b) <= tol) { return true; }
+  print("mismatch " + name + ": got " + str(a) + " want " + str(b));
+  return false;
+}
+
+// 偏度：调整后 Fisher-Pearson G1 = sqrt(n(n-1))/(n-2)·g1（pandas Series.skew()）。
+if (near(skew([1, 2, 3, 4, 10]), 1.697056274847714, 1e-9, "skew G1")) { ok = ok + 1; }
+if (near(skew([1, 2, 3, 4, 5]), 0.0, 1e-12, "skew symmetric")) { ok = ok + 1; }
+// 峰度：无偏超额 G2（pandas Series.kurt()，正态 = 0）。
+if (near(kurtosis([1, 2, 3, 4, 5, 6]), -1.2, 1e-9, "kurtosis G2")) { ok = ok + 1; }
+if (near(kurtosis([2, 4, 6, 8, 10]), -1.2, 1e-9, "kurtosis linear")) { ok = ok + 1; }
+
+// 分布函数（1e-12）。
+if (near(normcdf(0.5), 0.6914624612740131, 1e-12, "normcdf")) { ok = ok + 1; }
+if (near(erf(0.5), 0.5204998778130465, 1e-12, "erf")) { ok = ok + 1; }
+if (near(gamma(2.5), 1.329340388179137, 1e-12, "gamma")) { ok = ok + 1; }
+if (near(igamma(2, 3), 0.8008517265285442, 1e-12, "igamma")) { ok = ok + 1; }
+if (near(tdist_cdf(1.5, 10), 0.9177463367772797, 1e-12, "tdist_cdf")) { ok = ok + 1; }
+if (near(chisq_cdf(3.84, 1), 0.9499564787512951, 1e-12, "chisq_cdf")) { ok = ok + 1; }
+
+// 相关 / 回归。
+if (near(correlation([1, 2, 3, 4, 5, 6], [2, 1, 4, 3, 6, 5]), 0.8285714285714286, 1e-12, "correlation")) { ok = ok + 1; }
+let lr = linreg([1, 2, 3, 4, 5, 6], [2, 1, 4, 3, 6, 5]);
+if (near(get(lr, "slope", 0.0), 0.8285714285714286, 1e-12, "linreg slope")) { ok = ok + 1; }
+if (near(get(lr, "r2", 0.0), 0.686530612244898, 1e-12, "linreg r2")) { ok = ok + 1; }
+
+// 风险指标：收益序列 r 上的 semivariance / sortino / 年化口径。
+let r = [0.01, -0.02, 0.015, -0.005, 0.03, -0.01, 0.02, -0.015, 0.005, 0.01];
+if (near(semivariance(r), 0.0001214, 1e-15, "semivariance")) { ok = ok + 1; }
+if (near(downside_deviation(r, 0.0), 0.008660254037844387, 1e-12, "downside_deviation")) { ok = ok + 1; }
+if (near(sortino_ratio(r, 0.0), 0.46188021535170054, 1e-12, "sortino")) { ok = ok + 1; }
+if (near(annualized_volatility(r), 0.2559687480924185, 1e-12, "annualized_volatility")) { ok = ok + 1; }
+if (near(sharpe_annualized(r, 0.0), 3.9379807398833617, 1e-12, "sharpe_annualized")) { ok = ok + 1; }
+
+print("stats ok " + str(ok));
