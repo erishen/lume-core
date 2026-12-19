@@ -150,11 +150,20 @@ static void native_atr(VM *vm, int argc, Value *args, Value *out) {
     }
     Obj *res = AS_OBJ(make_list(vm));
     vm_push(vm, val_obj(res));
+    /* Wilder RMA（行业标准的 ATR）：首值取前 w 根 TR 的算术平均，之后
+     * atr[i] = (atr[i-1]*(w-1) + tr[i]) / w。原来这里是窗口简单平均（SMA），
+     * 与看盘软件对不上（同一段数据 1.733 vs 1.659），2026-12 改为野生值。 */
+    double prev = 0.0;
     for (int i = 0; i < n; i++) {
         if (i + 1 < w) { list_push(vm, res, val_num(NAN)); continue; }
-        double s = 0.0;
-        for (int64_t j = i + 1 - w; j <= i; j++) s += tr[j];
-        list_push(vm, res, val_num(s / (double)w));
+        if (i + 1 == w) {
+            double s = 0.0;
+            for (int64_t j = 0; j <= i; j++) s += tr[j];
+            prev = s / (double)w;
+        } else {
+            prev = (prev * (double)(w - 1) + tr[i]) / (double)w;
+        }
+        list_push(vm, res, val_num(prev));
     }
     free(tr); free(hx); free(lx); free(cx);
     vm_pop(vm);

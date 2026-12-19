@@ -8,6 +8,9 @@ All notable changes to Lume are documented here. The format follows
 
 ### Fixed
 
+- **`atr()` 改为 Wilder RMA（数值结果会变）**：首值取前 period 根 TR 的平均，之后
+  `atr[i] = (atr[i-1]·(period-1) + TR[i]) / period`，与行业标准一致；旧的窗口简单平均
+  实测 `1.9` → 现在 `1.7728`。
 - **`skew()` / `kurtosis()` 的偏差调整**：`skew` 少乘 `sqrt(n)`（写成了
   `g1·n/((n-1)(n-2))`），`kurtosis` 的 `Σd⁴/s⁴` 漏了 `(n-1)²` 因子。实测
   `skew([1,2,3,4,10])` 由 `0.212132` 变为 `1.697056`、`kurtosis([1..6])` 由 `-6.048`
