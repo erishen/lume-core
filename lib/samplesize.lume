@@ -1,0 +1,201 @@
+// ════════════════════════════════════════════════════════════════
+// samplesize.lume — 研究设计阶段：样本量 / 效能 / 最小可检出差异
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：**不重复 C 内建**。数值内核只用 §6.6 的 normcdf / norminv，
+//      公式是标准正态近似（z 检验口径），也就是医学论文「例数依据」
+//      一节通行的近似算法。t 口径（R power.t.test）不在本库：它需要
+//      非中心 t 分布，那是另一层东西，混进来会让「计划例数」多出一圈
+//      迭代误差，反而不透明。
+//
+// 公式（符号：z_{1−α/2} = Φ⁻¹(1−α/2)，z_{power} = Φ⁻¹(power)）：
+//   两样本均值，每组 n1、分配比 k = n2/n1：
+//     n1 = (z_{1−α/2} + z_{power})² · σ² · (1 + 1/k) / δ²
+//     n2 = k · n1
+//   （k = 1 时退化成课本式 2(z_{1−α/2} + z_{power})²σ²/δ²）
+//   单样本均值：
+//     n = (z_{1−α/2} + z_{power})² · σ² / δ²
+//   两样本比例，未合并方差（默认口径，H1 下各自方差）：
+//     n/组 = (z_{1−α/2} + z_{power})² · (p1q1 + p2q2) / (p1−p2)²
+//   两样本比例，合并方差（H0 下共同比例 p̄=(p1+p2)/2，Chow et al.；
+//   与 R power.prop.test 同一口径）：
+//     n/组 = [z_{1−α/2}·√(2p̄q̄) + z_{power}·√(p1q1 + p2q2)]² / (p1−p2)²
+//
+// 口径（写死在这里，避免下游各写一套）：
+//   - 返回**连续解**（*_raw，可复现）与**向上取整的计划例数**（n1 / n2 / n）。
+//     ceil 只是设计惯例（例数不能取小数），不是统计最优：z 近似本身偏乐观，
+//     δ/σ = 0.5、α=0.05、power=0.8 时 62.79（z 口径）vs 63.77（R 的 t 口径），
+//     每组差约 1 例。要贴期刊的保守口径，用连续解自己加余量。
+//   - **精度天花板是 Φ⁻¹ 本身**：内建 norminv 是 Acklam 有理逼近（|误差| ≲
+//     1.2e-9），所以 n 的绝对误差约 1e-7 量级——比 R 的 qnorm 略糙，但
+//     远小于「向上取整」这一步的 1 例尺度。anchors 的容差因此取 1e-6~1e-7，
+//     而不是对拍 t 分布时的 1e-12。
+//   - 参数非法时**不报错、不塞哨兵**，按「字段存在性即契约」只回已知的
+//     入参回显，n* 字段缺席：alpha/power ∉ (0,1)、sigma ≤ 0、k ≤ 0、
+//     δ = 0、p ∉ (0,1)、p1 = p2、n ≤ 0 都是这条路径。用
+//     `get(m, "n1", 0)` 取，取不到 0 即「不可算」。
+//   - 反向函数（*_power / *_mde）返回 float，非法输入返回 0.0（与
+//     stat_z_crit 同一约定：库里不抛，调用方判 0）。
+// ════════════════════════════════════════════════════════════════
+
+export let SS_VERSION = "0.1.0";
+
+// 计划例数：向上取整；NaN / 溢出 / 非正的中间结果一律给 -1（调用方当「不可算」）。
+func ss_ceil(x: float): int {
+  if (x != x) { return -1; }
+  if (x <= 0.0) { return 0; }
+  if (x > 9.0e18) { return -1; }
+  return int(ceil(x));
+}
+
+// z_{1−α/2}：双侧检验的临界值。alpha 已校验在 (0,1)，norminv 不会越界。
+// 与 lib/stats.lume 的 stat_z_crit(level) 关系：本函数吃**显著性水平** α，
+// 那边吃**置信水平** 1−α（stat_z_crit(0.95) == ss_z_two_sided(0.05)）。
+export func ss_z_two_sided(alpha: float): float {
+  return 0.0 - norminv(alpha / 2.0);
+}
+
+// z_{power} = Φ⁻¹(power)：效能对应的标准正态分位数。
+export func ss_z_power(power: float): float {
+  return 0.0 - norminv(1.0 - power);
+}
+
+// ════════════════════════════════════════════════════════════════
+// 一、两样本均值比较
+// ════════════════════════════════════════════════════════════════
+
+// 每组例数。ratio = n2/n1（1 = 等组；2 = 试验组是对照组的 2 倍）。
+export func ss_two_mean(alpha: float, power: float, sigma: float, delta: float, ratio: float): map {
+  let out: map = { alpha: alpha, power: power, sigma: sigma, delta: delta, ratio: ratio };
+  if (alpha <= 0.0 || alpha >= 1.0) { return out; }
+  if (power <= 0.0 || power >= 1.0) { return out; }
+  if (sigma <= 0.0 || ratio <= 0.0) { return out; }
+  let d: float = abs(delta);
+  if (d == 0.0) { return out; }
+  let s: float = ss_z_two_sided(alpha) + ss_z_power(power);
+  let inv: float = 1.0 / ratio;
+  // 用 s*s / (d*d) 而不是 pow：少一次函数调用，也和 tests 里的手算逐位一致。
+  let n1: float = s * s * sigma * sigma * (1.0 + inv) / (d * d);
+  let n2: float = n1 * ratio;
+  let c1: int = ss_ceil(n1);
+  let c2: int = ss_ceil(n2);
+  if (c1 < 0 || c2 < 0) { return out; }
+  put(out, "n1_raw", n1);
+  put(out, "n2_raw", n2);
+  put(out, "n1", c1);
+  put(out, "n2", c2);
+  return out;
+}
+
+// 反向：给定每组例数，回算效能（双侧）。
+export func ss_power_two_mean(n1: float, alpha: float, sigma: float, delta: float, ratio: float): float {
+  if (n1 <= 0.0 || alpha <= 0.0 || alpha >= 1.0) { return 0.0; }
+  if (sigma <= 0.0 || ratio <= 0.0) { return 0.0; }
+  let d: float = abs(delta);
+  if (d == 0.0) { return 0.0; }
+  // 由 n1 反解 z_{power}：z_b = δ·√n1 / (σ·√(1+1/k)) − z_{1−α/2}
+  let zb: float = d * sqrt(n1) / (sigma * sqrt(1.0 + 1.0 / ratio)) - ss_z_two_sided(alpha);
+  return normcdf(zb);
+}
+
+// 反向：给定每组例数，回算**双侧**可检出差异 δ（同 α、power）。
+export func ss_mde_two_mean(n1: float, alpha: float, power: float, sigma: float, ratio: float): float {
+  if (n1 <= 0.0 || alpha <= 0.0 || alpha >= 1.0) { return 0.0; }
+  if (power <= 0.0 || power >= 1.0) { return 0.0; }
+  if (sigma <= 0.0 || ratio <= 0.0) { return 0.0; }
+  let s: float = ss_z_two_sided(alpha) + ss_z_power(power);
+  return s * sigma * sqrt(1.0 + 1.0 / ratio) / sqrt(n1);
+}
+
+// ════════════════════════════════════════════════════════════════
+// 二、单样本均值（配对前后差、单组均值估计）
+// ════════════════════════════════════════════════════════════════
+
+export func ss_one_mean(alpha: float, power: float, sigma: float, delta: float): map {
+  let out: map = { alpha: alpha, power: power, sigma: sigma, delta: delta };
+  if (alpha <= 0.0 || alpha >= 1.0) { return out; }
+  if (power <= 0.0 || power >= 1.0) { return out; }
+  if (sigma <= 0.0) { return out; }
+  let d: float = abs(delta);
+  if (d == 0.0) { return out; }
+  let s: float = ss_z_two_sided(alpha) + ss_z_power(power);
+  let n: float = s * s * sigma * sigma / (d * d);
+  let c: int = ss_ceil(n);
+  if (c < 0) { return out; }
+  put(out, "n_raw", n);
+  put(out, "n", c);
+  return out;
+}
+
+export func ss_power_one_mean(n: float, alpha: float, sigma: float, delta: float): float {
+  if (n <= 0.0 || alpha <= 0.0 || alpha >= 1.0) { return 0.0; }
+  if (sigma <= 0.0) { return 0.0; }
+  let d: float = abs(delta);
+  if (d == 0.0) { return 0.0; }
+  return normcdf(d * sqrt(n) / sigma - ss_z_two_sided(alpha));
+}
+
+// ════════════════════════════════════════════════════════════════
+// 三、两样本比例比较（每组例数）
+// ════════════════════════════════════════════════════════════════
+
+// 未合并方差口径（默认）：H1 下两组各自方差，检验统计量按各自方差标准化。
+export func ss_two_prop(alpha: float, power: float, p1: float, p2: float): map {
+  let out: map = { alpha: alpha, power: power, p1: p1, p2: p2, method: "unpooled" };
+  if (alpha <= 0.0 || alpha >= 1.0) { return out; }
+  if (power <= 0.0 || power >= 1.0) { return out; }
+  if (p1 <= 0.0 || p1 >= 1.0 || p2 <= 0.0 || p2 >= 1.0) { return out; }
+  let diff: float = p1 - p2;
+  if (diff == 0.0) { return out; }
+  let vu: float = p1 * (1.0 - p1) + p2 * (1.0 - p2);
+  let s: float = ss_z_two_sided(alpha) + ss_z_power(power);
+  let n: float = s * s * vu / (diff * diff);
+  let c: int = ss_ceil(n);
+  if (c < 0) { return out; }
+  put(out, "n_raw", n);
+  put(out, "n", c);
+  return out;
+}
+
+// 合并方差口径（H0 下共同比例；与 R power.prop.test 一致）。
+export func ss_two_prop_pooled(alpha: float, power: float, p1: float, p2: float): map {
+  let out: map = { alpha: alpha, power: power, p1: p1, p2: p2, method: "pooled" };
+  if (alpha <= 0.0 || alpha >= 1.0) { return out; }
+  if (power <= 0.0 || power >= 1.0) { return out; }
+  if (p1 <= 0.0 || p1 >= 1.0 || p2 <= 0.0 || p2 >= 1.0) { return out; }
+  let diff: float = p1 - p2;
+  if (diff == 0.0) { return out; }
+  let pbar: float = (p1 + p2) / 2.0;
+  let v0: float = 2.0 * pbar * (1.0 - pbar);
+  let vu: float = p1 * (1.0 - p1) + p2 * (1.0 - p2);
+  let num: float = ss_z_two_sided(alpha) * sqrt(v0) + ss_z_power(power) * sqrt(vu);
+  let n: float = num * num / (diff * diff);
+  let c: int = ss_ceil(n);
+  if (c < 0) { return out; }
+  put(out, "n_raw", n);
+  put(out, "n", c);
+  return out;
+}
+
+// 反向：给定每组例数，回算未合并方差口径的效能。
+export func ss_power_two_prop(n: float, alpha: float, p1: float, p2: float): float {
+  if (n <= 0.0 || alpha <= 0.0 || alpha >= 1.0) { return 0.0; }
+  if (p1 <= 0.0 || p1 >= 1.0 || p2 <= 0.0 || p2 >= 1.0) { return 0.0; }
+  let diff: float = abs(p1 - p2);
+  if (diff == 0.0) { return 0.0; }
+  let vu: float = p1 * (1.0 - p1) + p2 * (1.0 - p2);
+  return normcdf(diff * sqrt(n) / sqrt(vu) - ss_z_two_sided(alpha));
+}
+
+// 反向：给定每组例数，回算合并方差口径的效能（R power.prop.test 同一口径）。
+export func ss_power_two_prop_pooled(n: float, alpha: float, p1: float, p2: float): float {
+  if (n <= 0.0 || alpha <= 0.0 || alpha >= 1.0) { return 0.0; }
+  if (p1 <= 0.0 || p1 >= 1.0 || p2 <= 0.0 || p2 >= 1.0) { return 0.0; }
+  let diff: float = abs(p1 - p2);
+  if (diff == 0.0) { return 0.0; }
+  let pbar: float = (p1 + p2) / 2.0;
+  let v0: float = 2.0 * pbar * (1.0 - pbar);
+  let vu: float = p1 * (1.0 - p1) + p2 * (1.0 - p2);
+  // power = Φ( (|Δ|√n − z_{1−α/2}√(2p̄q̄)) / √(p1q1+p2q2) )
+  return normcdf((diff * sqrt(n) - ss_z_two_sided(alpha) * sqrt(v0)) / sqrt(vu));
+}

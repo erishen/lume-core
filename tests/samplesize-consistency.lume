@@ -1,0 +1,93 @@
+// samplesize-consistency.lume — 样本量库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/samplesize_backends.sh（或 make lib-backends）
+//
+// 覆盖：两样本均值（等组 / 2:1 分配）、单样本均值、两样本比例（未合并 /
+//       合并方差）的计划例数，以及三条反算（效能、最小可检出差异），
+//       外加六条非法入参的「字段缺席」契约路径。
+//
+// 锚点来自 R 4.5.2 的 qnorm 闭式（同一批公式在 R 里逐项写出来算），
+// 并拿 power.prop.test 对合并方差口径交叉验证——它内部是数值反解，与闭式
+// 差 5.1e-10（相对），这是 R 的求根容差，不是我们的误差。
+//
+// ⚠️ 容差是 1e-6~1e-7，比对 t 分布时的 1e-12 宽得多，原因只有一个：
+// 内建 norminv 是 Acklam 有理逼近，}|误差| ≲ 1.2e-9，而 n 正比于
+// (z_{1−α/2}+z_power)²，误差被放大到 1e-7 量级。仍远小于 ceil 的 1 例尺度。
+//
+// 说明：本套件只打印**标量**（map 字段逐个 get 出来打），因为 map 的打印
+// 顺序不属于三后端契约；标量输出逐字节比对才有意义。
+
+import "../lib/samplesize.lume" as ss;
+
+// ── 断言：相对误差 ≤ tol（绝对值 <1 的分母按 1 兜）──
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+// ── Φ⁻¹ 本身（Acklam，误差 1e-9 量级）──
+chk("z 0.975", ss.ss_z_two_sided(0.05), 1.95996398454005, 1e-8);
+chk("z 0.80", ss.ss_z_power(0.80), 0.841621233572914, 1e-8);
+
+// ── 两样本均值，等组：2(1.95996+0.84162)²·10²/5² = 62.7910378747927 → 63 ──
+let A = ss.ss_two_mean(0.05, 0.8, 10.0, 5.0, 1.0);
+chk("A n1_raw", get(A, "n1_raw", 0.0), 62.7910378747927, 1e-6);
+chk("A n2_raw", get(A, "n2_raw", 0.0), 62.7910378747927, 1e-6);
+print("A n1=", get(A, "n1", 0), " n2=", get(A, "n2", 0), " ratio=", get(A, "ratio", 0.0));
+
+// ── 两样本均值，2:1 分配：(za+zb)²·10²·1.5/5² = 47.0932784060945 → 48 / 95 ──
+let B = ss.ss_two_mean(0.05, 0.8, 10.0, 5.0, 2.0);
+chk("B n1_raw", get(B, "n1_raw", 0.0), 47.0932784060945, 1e-6);
+chk("B n2_raw", get(B, "n2_raw", 0.0), 94.186556812189, 1e-6);
+print("B n1=", get(B, "n1", 0), " n2=", get(B, "n2", 0));
+
+// ── 单样本均值：(za+zb)²·10²/5² = 31.3955189373963 → 32 ──
+let C = ss.ss_one_mean(0.05, 0.8, 10.0, 5.0);
+chk("C n_raw", get(C, "n_raw", 0.0), 31.3955189373963, 1e-6);
+print("C n=", get(C, "n", 0));
+
+// ── 两样本比例，未合并：0.875·(0.25+0.2275)/0.0225 = 166.570669917853 → 167 ──
+let D = ss.ss_two_prop(0.05, 0.8, 0.5, 0.35);
+chk("D n_raw", get(D, "n_raw", 0.0), 166.570669917853, 1e-6);
+print("D n=", get(D, "n", 0), " method=", get(D, "method", "?"));
+
+// ── 两样本比例，合并方差：169.311371419669 → 170（R power.prop.test 169.311371333825）──
+let E = ss.ss_two_prop_pooled(0.05, 0.8, 0.5, 0.35);
+chk("E n_raw", get(E, "n_raw", 0.0), 169.311371419669, 1e-6);
+print("E n=", get(E, "n", 0), " method=", get(E, "method", "?"));
+
+// ── 反算：效能与最小可检出差异 ──
+chk("F power n1=64", ss.ss_power_two_mean(64.0, 0.05, 10.0, 5.0, 1.0), 0.807429578813821, 1e-6);
+chk("F power k=2 n1=48", ss.ss_power_two_mean(48.0, 0.05, 10.0, 5.0, 2.0), 0.807429578813821, 1e-6);
+chk("G mde n1=64", ss.ss_mde_two_mean(64.0, 0.05, 0.8, 10.0, 1.0), 4.95254976449918, 1e-6);
+chk("H power one n=32", ss.ss_power_one_mean(32.0, 0.05, 10.0, 5.0), 0.807429578813821, 1e-6);
+chk("I power prop n=167", ss.ss_power_two_prop(167.0, 0.05, 0.5, 0.35), 0.80100861594483, 1e-6);
+chk("J power prop pooled n=170", ss.ss_power_two_prop_pooled(170.0, 0.05, 0.5, 0.35), 0.801602595613498, 1e-6);
+
+// ── 契约：非法入参只回显入参，n* 字段缺席（不做哨兵值）──
+// 存在性用**数值哨兵** -1 判（get(m,"n1",-1) == -1），不用 get(m,"n1",null)：
+// 后者的 null 默认值在两个原生后端不可靠（缺键时 get 回来的不是 null，
+// 于是「字段缺席」在这条路上恒判为 true）。这条差异已在 CHANGELOG 的
+// Known issues 记着；本套件是逐字节比对，不能拿它当断言手段。
+let K = ss.ss_two_mean(1.0, 0.8, 10.0, 5.0, 1.0);
+print("K alpha=1 has_n1=", (get(K, "n1", -1) == -1), " echo_alpha=", get(K, "alpha", -1.0));
+let L = ss.ss_two_mean(0.05, 0.8, 10.0, 0.0, 1.0);
+print("L delta=0 has_n1=", (get(L, "n1", -1) == -1));
+let M = ss.ss_two_mean(0.05, 0.8, 0.0, 5.0, 1.0);
+print("M sigma=0 has_n1=", (get(M, "n1", -1) == -1));
+let N = ss.ss_two_mean(0.05, 0.8, 10.0, 5.0, 0.0);
+print("N ratio=0 has_n1=", (get(N, "n1", -1) == -1));
+let O = ss.ss_two_prop(0.05, 0.8, 0.4, 0.4);
+print("O p1=p2 has_n=", (get(O, "n", -1) == -1));
+let P = ss.ss_two_prop(0.05, 0.8, 0.4, 1.5);
+print("P p2>1 has_n=", (get(P, "n", -1) == -1));
+// 反算的非法路径回落 0.0（库内不抛）
+print("Q power n=0 ->", ss.ss_power_two_mean(0.0, 0.05, 10.0, 5.0, 1.0), " mde n=0 ->", ss.ss_mde_two_mean(0.0, 0.05, 0.8, 10.0, 1.0));
+
+print("version=", ss.SS_VERSION);
