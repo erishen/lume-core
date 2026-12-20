@@ -1,0 +1,440 @@
+// robust-consistency.lume — 稳健方差（HC0–HC3 / 聚类 CR0-CR1 / 过度离散 φ）
+// 三后端一致性套件：解释器 / 文本 IR / LLVM 输出逐字节一致。
+// 运行：tests/robust_backends.sh（或 make lib-backends）
+//
+// 覆盖：① 面包与杠杆（对 R hatvalues）② gaussian 的 HC0–HC3（对 sandwich::vcovHC）
+//      ③ 聚类 CR0 / CR1（对 sandwich::vcovCL）与 CR1 的解析乘子
+//      ④ 系数子集 Wald（χ² 与 F，df2=G−1）⑤ Poisson 的过度离散 φ、
+//      quasi-Poisson se、model-based se、聚类 se ⑥ 解析小例（χ² 可手算）
+//      ⑦ 退化路径与分数缩放。
+//
+// 锚点来源（R 4.5.2，sandwich 包）：
+//   ① HC0–HC3 对 **sandwich::vcovHC(lm, type=...)**：se 与 vcov 的 (1,1)(1,2)(2,2)
+//      三个元素都逐位对齐；同时在 R 里按 `B meat B` 手写一遍 HC0 作为第二锚点
+//      （与 vcovHC 差 3.5e-17），两条独立实现互证；
+//   ② 聚类对 **sandwich::vcovCL(lm, cluster=~g, type="HC0", cadjust=FALSE)** 给
+//      CR0，对 **type="HC1", cadjust=TRUE** 给 CR1——两者都是 3.5e-18 级吻合，
+//      即本库的 CR1 = Stata `vce(cluster)` 默认口径；
+//   ③ Wald 在 R 里按 (Rb)'(RV R')⁻¹(Rb) 手算（lmtest 未装），χ² 与 F(df2=G−1)
+//      两档都钉；
+//   ④ Poisson 的锚点用 **epsilon=1e-14** 的紧收敛拟合：R 的默认 1e-8 在这份
+//      数据上第 9 位就停了（coef 1.3042542384 vs 1.3042542373），而 lume 的 IRLS
+//      落在真极小点上、与紧收敛值一致到 1e-12——把默认值当锚点会判 lume「错」。
+//      φ 对 `sum(residuals(fit,"pearson")^2)/df.residual(fit)`、
+//      过度离散 p 对 pchisq(上尾)、quasi se 对
+//      `summary(fit, dispersion=phi)$coefficients[,2]`、model-based se 对
+//      `sqrt(diag(vcov(fit)))`、聚类 se 对 vcovCL(glm)。
+//
+// 容差：Poisson 段里「由面包导出」的量（model se / quasi se / 聚类 se）收 1e-8，
+// 其余收 1e-12~1e-11。原因是 R 内部两条路线本身不一致：`vcov(fit)` 走的是最后
+// 一次 IRLS 的 QR（chol2inv），而 `solve(t(X)%*%W%*%X)` 是另一条——两者在这份
+// 数据上差 7.6e-10。本库与后者一致到 1e-16（X'WX 的元素本身也一致到 1e-16），
+// 所以这 1e-10 是 R 自己的数值噪声，收 1e-12 只会得到一条随平台抖动的红条。
+//
+// 口径提醒（本库最容易踩的两处，测试里也各钉了一条）：
+//   · 最小二乘的 HC/聚类 **φ=1**（残差自带 σ²）；quasi-Poisson 才乘 φ̂；
+//   · Poisson 的面包必须用**工作权重** μ（rb_wglm），不是先验权重 1。
+//
+// 注意：整数取值一律写成 `1.0`/`0.0`——`float[]` 字面量的整数元素在两个编译
+// 后端会被当 int 存、读出来是次正规数（见 CHANGELOG Known issues）。
+
+import "../lib/robust.lume" as rb;
+import "../lib/glm.lume" as glm;
+import "../lib/linalg.lume" as la;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let m: float = abs(want);
+  if (m < 1.0) { m = 1.0; }
+  if (d <= tol * m) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+// 相对误差（want 恒正、跨数量级的量如 p 值用）
+func chkr(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  if (d <= tol * abs(want)) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+func chk_str(name, got: string, want: string) {
+  if (str(got) == str(want)) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+// 两层的 get 不能直接套（文本 IR 后端把内层结果当 i64，见 CHANGELOG），先绑行。
+func cell(A: float[][], i: int, j: int): float {
+  let row: float[] = A[i];
+  return get(row, j, 0.0);
+}
+
+let E0: float[] = [];
+let I0: int[] = [];
+
+// ════════════════════════════════════════════════════════════════
+// 数据 A：40 例 × 3 列（含截距），10 簇 × 4（用于聚类与 HC）
+// ════════════════════════════════════════════════════════════════
+let XA: float[][] = [
+  [1.0, -3.8999999999999999, 0.8414709848078965],
+  [1.0, -3.7000000000000002, 0.90929742682568171],
+  [1.0, -3.5, 0.14112000805986721],
+  [1.0, -3.2999999999999998, -0.75680249530792831],
+  [1.0, -3.1000000000000001, -0.95892427466313845],
+  [1.0, -2.8999999999999999, -0.27941549819892586],
+  [1.0, -2.7000000000000002, 0.65698659871878906],
+  [1.0, -2.5, 0.98935824662338179],
+  [1.0, -2.2999999999999998, 0.41211848524175659],
+  [1.0, -2.1000000000000001, -0.54402111088936977],
+  [1.0, -1.8999999999999999, -0.99999020655070348],
+  [1.0, -1.7, -0.53657291800043494],
+  [1.0, -1.5, 0.42016703682664092],
+  [1.0, -1.3, 0.99060735569487035],
+  [1.0, -1.1000000000000001, 0.65028784015711683],
+  [1.0, -0.90000000000000002, -0.2879033166650653],
+  [1.0, -0.69999999999999996, -0.96139749187955681],
+  [1.0, -0.5, -0.75098724677167616],
+  [1.0, -0.29999999999999999, 0.14987720966295234],
+  [1.0, -0.10000000000000001, 0.91294525072762767],
+  [1.0, 0.10000000000000001, 0.83665563853605596],
+  [1.0, 0.29999999999999999, -0.0088513092904038762],
+  [1.0, 0.5, -0.84622040417517064],
+  [1.0, 0.69999999999999996, -0.90557836200662389],
+  [1.0, 0.90000000000000002, -0.13235175009777303],
+  [1.0, 1.1000000000000001, 0.76255845047960269],
+  [1.0, 1.3, 0.95637592840450303],
+  [1.0, 1.5, 0.27090578830786904],
+  [1.0, 1.7, -0.66363388421296754],
+  [1.0, 1.8999999999999999, -0.98803162409286183],
+  [1.0, 2.1000000000000001, -0.40403764532306502],
+  [1.0, 2.2999999999999998, 0.55142668124169059],
+  [1.0, 2.5, 0.99991186010726718],
+  [1.0, 2.7000000000000002, 0.52908268612002385],
+  [1.0, 2.8999999999999999, -0.42818266949615102],
+  [1.0, 3.1000000000000001, -0.99177885344311578],
+  [1.0, 3.2999999999999998, -0.6435381333569995],
+  [1.0, 3.5, 0.29636857870938532],
+  [1.0, 3.7000000000000002, 0.96379538628408779],
+  [1.0, 3.8999999999999999, 0.74511316047934883]
+];
+let YA: float[] = [-1.5401495243236845, -0.38287750381542357, 1.1530276461581022, -0.72386418445228129, 1.9244192754610776, 1.115930066023036, -0.874692499469091, 2.0562811352654617, 0.33991510550492121, 0.79276102494458833, 3.6590623495322974, 0.53660190941754915, 1.672179875111701, 2.7267606186655806, 0.097336738748328377, 3.3574098186723287, 3.3743365089081281, 1.5040499439323141, 4.1256885042555274, 2.0152604573090187, 1.8848944764531261, 4.6612788799120075, 2.7118572470299238, 4.143248759310965, 4.6570742440492854, 2.2077437959792023, 4.4777180852813823, 4.0685211990829826, 3.7706152065626739, 6.3041013816298381, 4.0176039888683075, 4.4260788421857642, 5.6151384213502826, 3.4812348100114399, 6.3035238592053737, 6.431314800084647, 4.5189481222008014, 7.1190243338938117, 5.0323018120766667, 4.8077767478948168];
+let GA: float[] = [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0, 4.0, 5.0, 5.0, 5.0, 5.0, 6.0, 6.0, 6.0, 6.0, 7.0, 7.0, 7.0, 7.0, 8.0, 8.0, 8.0, 8.0, 9.0, 9.0, 9.0, 9.0, 10.0, 10.0, 10.0, 10.0];
+
+// 数据 P：48 例 × 3 列（含截距），12 簇 × 4（计数结局，带簇随机效应）
+let XP: float[][] = [
+  [1.0, -2.9375, 0.7648421872844885],
+  [1.0, -2.8125, 0.16996714290024104],
+  [1.0, -2.6875, -0.50484610459985713],
+  [1.0, -2.5625, -0.94222234066865806],
+  [1.0, -2.4375, -0.93645668729079634],
+  [1.0, -2.3125, -0.4902608213407002],
+  [1.0, -2.1875, 0.18651236942257488],
+  [1.0, -2.0625, 0.77556587851024961],
+  [1.0, -1.9375, 0.9998586363834151],
+  [1.0, -1.8125, 0.7539022543433046],
+  [1.0, -1.6875, 0.15337386203786524],
+  [1.0, -1.5625, -0.51928865411668412],
+  [1.0, -1.4375, -0.9477216021311119],
+  [1.0, -1.3125, -0.93042627210475393],
+  [1.0, -1.1875, -0.47553692799599256],
+  [1.0, -1.0625, 0.20300486381875041],
+  [1.0, -0.9375, 0.78607029614103829],
+  [1.0, -0.8125, 0.99943458550100472],
+  [1.0, -0.6875, 0.74274917270367069],
+  [1.0, -0.5625, 0.13673721820783361],
+  [1.0, -0.4375, -0.53358438658911767],
+  [1.0, -0.3125, -0.95295291688717976],
+  [1.0, -0.1875, -0.92413280007313092],
+  [1.0, -0.0625, -0.46067858741136569],
+  [1.0, 0.0625, 0.21943996321145931],
+  [1.0, 0.1875, 0.79635247029192313],
+  [1.0, 0.3125, 0.99872796724350166],
+  [1.0, 0.4375, 0.73138609564549906],
+  [1.0, 0.5625, 0.12006191504243026],
+  [1.0, 0.6875, -0.54772926022426838],
+  [1.0, 0.8125, -0.95791480590171563],
+  [1.0, 0.9375, -0.91757805053186126],
+  [1.0, 1.0625, -0.44569000044433638],
+  [1.0, 1.1875, 0.23581302095051915],
+  [1.0, 1.3125, 0.80640949391225458],
+  [1.0, 1.4375, 0.99773898139113038],
+  [1.0, 1.5625, 0.71981623582012577],
+  [1.0, 1.6875, 0.10335266710397439],
+  [1.0, 1.8125, -0.5617192758811469],
+  [1.0, 1.9375, -0.96260586631356659],
+  [1.0, 2.0625, -0.91076387668714731],
+  [1.0, 2.1875, -0.43057540477662998],
+  [1.0, 2.3125, 0.25211940792662368],
+  [1.0, 2.4375, 0.81623852360756832],
+  [1.0, 2.5625, 0.99646790755712522],
+  [1.0, 2.6875, 0.70804286434201069],
+  [1.0, 2.8125, 0.086614198551907523],
+  [1.0, 2.9375, -0.57555047820133742]
+];
+let YP: float[] = [1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 2.0, 1.0, 2.0, 2.0, 5.0, 4.0, 5.0, 3.0, 1.0, 0.0, 1.0, 1.0, 3.0, 2.0, 4.0, 2.0, 4.0, 2.0, 4.0, 2.0, 7.0, 6.0, 11.0, 8.0, 14.0, 9.0, 11.0, 8.0, 4.0, 2.0, 6.0, 4.0, 9.0, 6.0, 8.0, 4.0, 9.0, 7.0, 13.0, 13.0];
+let GP: float[] = [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0, 4.0, 5.0, 5.0, 5.0, 5.0, 6.0, 6.0, 6.0, 6.0, 7.0, 7.0, 7.0, 7.0, 8.0, 8.0, 8.0, 8.0, 9.0, 9.0, 9.0, 9.0, 10.0, 10.0, 10.0, 10.0, 11.0, 11.0, 11.0, 11.0, 12.0, 12.0, 12.0, 12.0];
+
+// ════════════════════════════════════════════════════════════════
+print("# 1 面包与杠杆（对 R hatvalues）");
+let BA: float[][] = rb.rb_bread(XA, E0);
+let hA: float[] = rb.rb_leverage(XA, E0);
+chk("lev.1", hA[0], 0.12767538201525624, 1e-12);
+chk("lev.2", hA[1], 0.12607599873510178, 1e-12);
+chk("lev.3", hA[2], 0.082926499461726866, 1e-12);
+chk("lev.4", hA[3], 0.10757226614756986, 1e-12);
+let hmax: float = 0.0;
+for (let i = 0; i < len(hA); i = i + 1) {
+  if (hA[i] > hmax) { hmax = hA[i]; }
+}
+chk("lev.max", hmax, 0.13010118419571837, 1e-12);
+let hsum: float = 0.0;
+for (let i2 = 0; i2 < len(hA); i2 = i2 + 1) { hsum = hsum + hA[i2]; }
+chk("lev.sum=p", hsum, 3.0, 1e-10);
+chk("bread.sym", cell(BA, 0, 1), cell(BA, 1, 0), 1e-14);
+
+// ════════════════════════════════════════════════════════════════
+print("# 2 gaussian：拟合 + HC0–HC3（对 sandwich::vcovHC）");
+let fa: map = glm.glm("gaussian", XA, YA);
+let ba: float[] = get(fa, "beta", E0);
+let mua: float[] = get(fa, "mu", E0);
+let sa: float[] = rb.rb_score(YA, mua, E0);
+let wwa: float[] = rb.rb_wglm("gaussian", mua);
+chk("lm.b0", ba[0], 2.9649314217661784, 1e-12);
+chk("lm.b1", ba[1], 0.79796427207737641, 1e-12);
+chk("lm.b2", ba[2], -0.54146792481711548, 1e-12);
+
+let V0: float[][] = rb.rb_sandwich(XA, wwa, sa, "hc0", 1.0);
+let s0: float[] = rb.rb_se(V0);
+chk("hc0.se0", s0[0], 0.16819748860209779, 1e-11);
+chk("hc0.se1", s0[1], 0.07050803256651382, 1e-11);
+chk("hc0.se2", s0[2], 0.23608360299129119, 1e-11);
+chk("hc0.v11", cell(V0, 1, 1), 0.0049713826564005727, 1e-11);
+chk("hc0.v12", cell(V0, 1, 2), 0.0003656293339944299, 1e-11);
+chk("hc0.v22", cell(V0, 2, 2), 0.055735467601349599, 1e-11);
+
+let V1: float[][] = rb.rb_sandwich(XA, wwa, sa, "hc1", 1.0);
+let s1: float[] = rb.rb_se(V1);
+chk("hc1.se0", s1[0], 0.17488342116053729, 1e-11);
+chk("hc1.se1", s1[1], 0.073310761397282362, 1e-11);
+chk("hc1.se2", s1[2], 0.24546804184868262, 1e-11);
+chk("hc1.v11", cell(V1, 1, 1), 0.0053744677366492667, 1e-11);
+chk("hc1.v12", cell(V1, 1, 2), 0.00039527495566965359, 1e-11);
+chk("hc1.v22", cell(V1, 2, 2), 0.060254559569026603, 1e-11);
+
+let V2: float[][] = rb.rb_sandwich(XA, wwa, sa, "hc2", 1.0);
+let s2: float[] = rb.rb_se(V2);
+chk("hc2.se0", s2[0], 0.17488142720773514, 1e-11);
+chk("hc2.se1", s2[1], 0.074025134535289264, 1e-11);
+chk("hc2.se2", s2[2], 0.24695356137492111, 1e-11);
+
+let V3: float[][] = rb.rb_sandwich(XA, wwa, sa, "hc3", 1.0);
+let s3: float[] = rb.rb_se(V3);
+chk("hc3.se0", s3[0], 0.18190802959966323, 1e-11);
+chk("hc3.se1", s3[1], 0.077736974775470175, 1e-11);
+chk("hc3.se2", s3[2], 0.2583948124718905, 1e-11);
+
+// 与 glm.lume 的 se_robust 对拍：那边是 √(φ̂·HC0)，差一个 √φ̂（有意的口径差）
+let disp: float = get(fa, "dispersion", 0.0);
+let gse: float[] = get(fa, "se_robust", E0);
+chk("vs.glm.se0", sqrt(disp * cell(V0, 0, 0)), gse[0], 1e-12);
+chk("vs.glm.se1", sqrt(disp * cell(V0, 1, 1)), gse[1], 1e-12);
+chk("vs.glm.se2", sqrt(disp * cell(V0, 2, 2)), gse[2], 1e-12);
+
+// ════════════════════════════════════════════════════════════════
+print("# 3 聚类 CR0 / CR1（对 sandwich::vcovCL）");
+let cl0: map = rb.rb_cluster(XA, wwa, sa, GA, "cr0", 1.0);
+let c0: float[] = get(cl0, "se", E0);
+chk("cr0.se0", c0[0], 0.075876165360363179, 1e-11);
+chk("cr0.se1", c0[1], 0.039458565647497591, 1e-11);
+chk("cr0.se2", c0[2], 0.065051919652289028, 1e-11);
+chk_true("cr0.ok", get(cl0, "ok", false));
+chk("cr0.G", float(get(cl0, "G", 0)), 10.0, 1e-12);
+
+let szA: int[] = get(cl0, "sizes", I0);
+chk("cr0.sizes0", float(szA[0]), 4.0, 1e-12);
+let szsum: float = 0.0;
+for (let i = 0; i < len(szA); i = i + 1) { szsum = szsum + float(szA[i]); }
+chk("cr0.sizesum", szsum, 40.0, 1e-12);
+
+let cl1: map = rb.rb_cluster(XA, wwa, sa, GA, "cr1", 1.0);
+let c1: float[] = get(cl1, "se", E0);
+chk("cr1.se0", c1[0], 0.08211368855133426, 1e-11);
+chk("cr1.se1", c1[1], 0.042702321010460266, 1e-11);
+chk("cr1.se2", c1[2], 0.070399618175550266, 1e-11);
+// CR1 = CR0 × G/(G−1) × (n−1)/(n−p)：解析乘子（不靠任何锚点）
+let ratio: float = c1[0] / c0[0];
+let want_r: float = sqrt((10.0 / 9.0) * (39.0 / 37.0));
+chk("cr1.mult", ratio, want_r, 1e-13);
+
+// ════════════════════════════════════════════════════════════════
+print("# 4 Wald（子集联合检验，df2 = G−1）");
+let Vcl: float[][] = get(cl1, "vcov", []);
+let idx12: int[] = [1, 2];
+let wd: map = rb.rb_wald(ba, Vcl, idx12, 9.0);
+let chi2: float = get(wd, "chi2", 0.0);
+chkr("wald.chi2", chi2, 404.15912493913106, 1e-11);
+chkr("wald.p_chi2", get(wd, "p_chi2", 1.0), 1.729661481467592e-88, 1e-8);
+chk("wald.F", get(wd, "F", 0.0), 202.07956246956553, 1e-11);
+chkr("wald.pF", get(wd, "p", 1.0), 3.3232515983377695e-08, 1e-10);
+chk("wald.df1", float(get(wd, "df1", 0)), 2.0, 1e-12);
+// df2=0 → 只给 χ²，p 就是 p_chi2
+let wd0: map = rb.rb_wald(ba, Vcl, idx12, 0.0);
+chk("wald.fallback", get(wd0, "p", 0.0), get(wd0, "p_chi2", 1.0), 1e-15);
+// idx 空 → 全部三个系数
+let wdall: map = rb.rb_wald(ba, Vcl, I0, 9.0);
+chk("wald.all.df1", float(get(wdall, "df1", 0)), 3.0, 1e-12);
+
+// ════════════════════════════════════════════════════════════════
+print("# 5 Poisson：过度离散 φ + quasi se + 聚类");
+let fp: map = glm.glm("poisson", XP, YP);
+let bp: float[] = get(fp, "beta", E0);
+let mup: float[] = get(fp, "mu", E0);
+chk("pois.b0", bp[0], 1.3042542372973061, 1e-12);
+chk("pois.b1", bp[1], 0.37537829456909722, 1e-12);
+chk("pois.b2", bp[2], -0.25187026212091224, 1e-12);
+chk("pois.mu1", mup[0], 1.0089795714243697, 1e-12);
+chk("pois.mu2", mup[1], 1.2283761759080305, 1e-12);
+chk("pois.mu3", mup[2], 1.525894493683194, 1e-12);
+chk("pois.mu4", mup[3], 1.7854404676588156, 1e-12);
+
+let ph: map = rb.rb_phi("poisson", YP, mup, E0, 3);
+let phi: float = get(ph, "phi", 0.0);
+chk("phi.pearson", get(ph, "pearson", 0.0), 53.818683110649872, 1e-11);
+chk("phi.df", float(get(ph, "df", 0)), 45.0, 1e-12);
+chk("phi.value", phi, 1.1959707357922194, 1e-11);
+chkr("phi.p_over", get(ph, "p_over", 1.0), 0.17252513115142479, 1e-10);
+chk_true("phi.over", get(ph, "over", false));
+
+let wwp: float[] = rb.rb_wglm("poisson", mup);
+let sp: float[] = rb.rb_score(YP, mup, E0);
+let Bp: float[][] = rb.rb_bread(XP, wwp);
+chk("pois.model.se0", sqrt(cell(Bp, 0, 0)), 0.082109095066567481, 1e-8);
+chk("pois.model.se1", sqrt(cell(Bp, 1, 1)), 0.044120188823802142, 1e-8);
+chk("pois.model.se2", sqrt(cell(Bp, 2, 2)), 0.098865503642352665, 1e-8);
+chk("pois.quasi.se0", sqrt(phi * cell(Bp, 0, 0)), 0.089794873354471033, 1e-8);
+chk("pois.quasi.se1", sqrt(phi * cell(Bp, 1, 1)), 0.048250035694544904, 1e-8);
+chk("pois.quasi.se2", sqrt(phi * cell(Bp, 2, 2)), 0.10811975666634485, 1e-8);
+
+let pcl0: map = rb.rb_cluster(XP, wwp, sp, GP, "cr0", 1.0);
+let pc0: float[] = get(pcl0, "se", E0);
+chk("pois.cl0.se0", pc0[0], 0.14396536377771074, 1e-8);
+chk("pois.cl0.se1", pc0[1], 0.052058212217283496, 1e-8);
+chk("pois.cl0.se2", pc0[2], 0.11597811166173107, 1e-8);
+let pcl1: map = rb.rb_cluster(XP, wwp, sp, GP, "cr1", 1.0);
+let pc1: float[] = get(pcl1, "se", E0);
+chk("pois.cl1.se0", pc1[0], 0.15367208066288496, 1e-8);
+chk("pois.cl1.se1", pc1[1], 0.055568183742946545, 1e-8);
+chk("pois.cl1.se2", pc1[2], 0.12379781679939027, 1e-8);
+chk("pois.cl1.G", float(get(pcl1, "G", 0)), 12.0, 1e-12);
+
+// ════════════════════════════════════════════════════════════════
+print("# 6 解析小例（可手算）与系数表");
+let yp3: float[] = [3.0, 3.0, 3.0];
+let mu1: float[] = [1.0, 1.0, 1.0];
+let aph: map = rb.rb_phi("poisson", yp3, mu1, E0, 1);
+chk("an.pois.pearson", get(aph, "pearson", 0.0), 12.0, 1e-14);
+chk("an.pois.df", float(get(aph, "df", 0)), 2.0, 1e-14);
+chk("an.pois.phi", get(aph, "phi", 0.0), 6.0, 1e-14);
+chkr("an.pois.p", get(aph, "p_over", 1.0), 0.0024787521766663585, 1e-12);
+
+let yb: float[] = [1.0, 0.0, 1.0, 0.0];
+let mb: float[] = [0.5, 0.5, 0.5, 0.5];
+let bph: map = rb.rb_phi("binomial", yb, mb, E0, 1);
+chk("an.bin.pearson", get(bph, "pearson", 0.0), 4.0, 1e-14);
+chk("an.bin.phi", get(bph, "phi", 0.0), 4.0 / 3.0, 1e-14);
+chk("an.bin.df", float(get(bph, "df", 0)), 3.0, 1e-14);
+
+let yg: float[] = [1.0, 2.0, 3.0];
+let mg: float[] = [1.0, 1.0, 1.0];
+let gph: map = rb.rb_phi("gaussian", yg, mg, E0, 1);
+chk("an.gau.pearson", get(gph, "pearson", 0.0), 5.0, 1e-14);
+chk("an.gau.phi", get(gph, "phi", 0.0), 2.5, 1e-14);
+chk_true("an.gau.noover", !get(gph, "over", true));
+
+// 系数表：t 档（df=9）与 z 档
+let tb: map = rb.rb_table(ba, Vcl, "t", 9.0, 0.95);
+let tbse: float[] = get(tb, "se", E0);
+chk("tab.se1", tbse[1], c1[1], 1e-15);
+let tblo: float[] = get(tb, "lo", E0);
+let tbhi: float[] = get(tb, "hi", E0);
+// CI 对称性与半宽 = t_{0.975,9} × se，t 分位对 R qt(0.975,9)=2.2621571627409915
+chk("tab.halfwidth", (tbhi[1] - tblo[1]) / 2.0, 2.2621571627409915 * c1[1], 1e-10);
+chk("tab.centre", (tbhi[1] + tblo[1]) / 2.0, ba[1], 1e-13);
+let tbz: map = rb.rb_table(ba, Vcl, "z", 0.0, 0.95);
+let tbzlo: float[] = get(tbz, "lo", E0);
+let tbzhi: float[] = get(tbz, "hi", E0);
+chk("tab.z.halfwidth", (tbzhi[1] - tbzlo[1]) / 2.0, 1.9599639845400538 * c1[1], 1e-10);
+
+// ════════════════════════════════════════════════════════════════
+print("# 7 分数缩放与退化路径");
+// 分数残差翻倍 → HC0 的 vcov 变 4 倍、se 变 2 倍
+let sa2: float[] = [];
+for (let i = 0; i < len(sa); i = i + 1) { push(sa2, 2.0 * sa[i]); }
+let V0b: float[][] = rb.rb_sandwich(XA, wwa, sa2, "hc0", 1.0);
+chk("scale.se", cell(V0b, 1, 1), 4.0 * cell(V0, 1, 1), 1e-14);
+// φ 乘子直接进 vcov
+let V0c: float[][] = rb.rb_sandwich(XA, wwa, sa, "hc0", 2.5);
+chk("scale.phi", cell(V0c, 1, 1), 2.5 * cell(V0, 1, 1), 1e-14);
+// φ<=0 当 1
+let V0d: float[][] = rb.rb_sandwich(XA, wwa, sa, "hc0", 0.0);
+chk("phi.zero.one", cell(V0d, 1, 1), cell(V0, 1, 1), 1e-15);
+
+// 奇异面包（X 行重复，X'X 不可逆）→ 空矩阵
+let Xs: float[][] = [[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]];
+let Bs: float[][] = rb.rb_bread(Xs, E0);
+chk_true("deg.bread.empty", len(Bs) == 0);
+// 奇异面包不该走到 la.mat_inv 的除零（那会直接打死进程），三明治同理
+let sXs: float[] = [1.0, -1.0, 0.5];
+let Vs: float[][] = rb.rb_sandwich(Xs, E0, sXs, "hc0", 1.0);
+chk_true("deg.sandwich.empty", len(Vs) == 0);
+let Z3: float[][] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+let ws: map = rb.rb_wald(ba, Z3, idx12, 0.0);
+chk_true("deg.wald.singular", !get(ws, "ok", true));
+// n == p 时 HC1 的自由度为 0（不上小样本修正，直接拒）
+let Xn: float[][] = [[1.0, 2.0], [3.0, 4.0]];
+let sn: float[] = [1.0, 1.0];
+let Mn: float[][] = rb.rb_meat(Xn, E0, sn, "hc1");
+chk_true("deg.meat.hc1", len(Mn) == 0);
+// 长度不符
+let sa5: float[] = [];
+for (let i = 0; i < 5; i = i + 1) { push(sa5, sa[i]); }
+let Mbad: float[][] = rb.rb_meat(XA, E0, sa5, "hc0");
+chk_true("deg.meat.len", len(Mbad) == 0);
+let sbad: float[] = rb.rb_score(YA, mu1, E0);
+chk_true("deg.score.len", len(sbad) == 0);
+// 单簇
+let g1: float[] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+let X10: float[][] = [];
+for (let i = 0; i < 10; i = i + 1) { push(X10, [1.0, float(i)]); }
+let s10: float[] = [1.0, -1.0, 0.5, -0.5, 0.2, -0.2, 0.1, -0.1, 0.3, -0.3];
+let clg1: map = rb.rb_cluster(X10, E0, s10, g1, "cr1", 1.0);
+chk_true("deg.cl.G1", !get(clg1, "ok", true));
+chk_str("deg.cl.G1.reason", get(clg1, "reason", ""), "need >= 2 clusters");
+let clbad: map = rb.rb_cluster(X10, E0, s10, E0, "cr1", 1.0);
+chk_true("deg.cl.len", !get(clbad, "ok", true));
+// Wald / table 的退化
+let Vone: float[][] = [[1.0, 0.0, 0.0]];
+let wbad: map = rb.rb_wald(ba, Vone, idx12, 0.0);
+chk_true("deg.wald.len", !get(wbad, "ok", true));
+let tbad: map = rb.rb_table(ba, Vcl, "t", 0.0, 0.95);
+chk_true("deg.tab.df", !get(tbad, "ok", true));
+// φ 的退化
+let phbad: map = rb.rb_phi("gamma", yp3, mu1, E0, 1);
+chk_true("deg.phi.fam", !get(phbad, "ok", true));
+let phnp: map = rb.rb_phi("poisson", yp3, mu1, E0, 3);
+chk_true("deg.phi.np", !get(phnp, "ok", true));
+let phlen: map = rb.rb_phi("poisson", yp3, [1.0], E0, 1);
+chk_true("deg.phi.len", !get(phlen, "ok", true));
+// 未知家族的工作权重按 1
+let wx: float[] = rb.rb_wglm("gamma", mu1);
+chk("wglm.unknown", wx[0], 1.0, 1e-15);
+let wb: float[] = rb.rb_wglm("binomial", mb);
+chk("wglm.binomial", wb[0], 0.25, 1e-15);
+// rb_se 的负对角元按 0
+let Vneg: float[][] = [[-1.0, 0.0], [0.0, 4.0]];
+let sneg: float[] = rb.rb_se(Vneg);
+chk("se.neg", sneg[0], 0.0, 1e-15);
+chk("se.pos", sneg[1], 2.0, 1e-15);

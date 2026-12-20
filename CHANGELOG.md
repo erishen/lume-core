@@ -7,6 +7,34 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/robust.lume` v0.1.0：稳健（三明治）方差 —— HC0–HC3 + 聚类 + 过度离散 φ**。
+  补的是「这篇论文的 se 到底该报哪个」这一层。`lib/glm.lume` 只有 HC0，且
+  binomial / poisson 的 dispersion 写死 1，而这恰好是医学稿子最常被挑的两处：
+  多中心/重复测量/整群抽样的观测不独立（有效单元数是聚类数 G，df 该走 G−1），
+  计数结局过度离散时 Poisson 的 se 假小、p 值假显著（quasi-Poisson = vcov 乘 φ、
+  z 换成 t(n−p)）。本库不拟合模型，只吃设计矩阵、工作权重、分数残差三样：
+  `rb_wglm`（gaussian→1 / poisson→μ / binomial→μ(1−μ)）、`rb_score`、
+  `rb_bread`、`rb_leverage`、`rb_scores`、`rb_meat`（hc0/hc1/hc2/hc3）、
+  `rb_sandwich`、`rb_cluster`（cr0 / cr1 = ×G/(G−1)×(n−1)/(n−p)，Stata 默认）、
+  `rb_se`、`rb_phi`（Pearson χ²/(n−p) + 上尾过度离散检验）、`rb_wald`（子集 χ²/F）、
+  `rb_table`（z 或 t 的 est/se/stat/p/CI）。三明治 = `φ·A⁻¹(Σu²xx')A⁻¹`，与
+  `sandwich::estfun` 同口径。求逆前一律先做**可逆性预检**（`rb_inv`：带部分主元的
+  消去扫一遍，主元 <= 1e-12·max|A| 即判奇异）——`linalg.mat_inv` 主元为 0 时是**除零
+  致命**、不回 NaN/Inf，不拦住的话「本库只回 ok:false」这条契约就是假的。
+  **头注钉住两处会静默算错的地方**：① 最小二乘的 HC/聚类 **φ=1**——残差自带 σ²，
+  再乘 φ̂ = RSS/(n−p) 是双计，se 偏大 √φ 倍；只有 quasi-Poisson/quasi-binomial
+  才乘 φ̂。② Poisson 的面包必须用**工作权重 μ**，把先验权重 1 传进去等于按 OLS
+  算面包，数字看着正常、结论全错。
+  锚点：HC0–HC3 对 `sandwich::vcovHC`（se 与 vcov 的三个元素逐位对齐），并在 R 里
+  按 `B meat B` 手写一遍 HC0 作第二锚点（与 vcovHC 差 3.5e-17）；聚类对
+  `vcovCL(type="HC0", cadjust=FALSE)` 与 `vcovCL(type="HC1", cadjust=TRUE)`
+  （3.5e-18 级）；Poisson 的 φ / quasi se / model se / 聚类 se 对 R 的
+  **epsilon=1e-14** 紧收敛拟合——默认 1e-8 在这份数据上第 9 位就停了
+  （coef 1.3042542384 vs 1.3042542373），而 lume 的 IRLS 落在真极小点上，
+  拿默认值当锚点会把对的判成错的。容差分档的理由也写进头注：Poisson 段由面包
+  导出的量收 1e-8，因为 **R 自己两条路线**（`vcov()` 的 QR 与 `solve(t(X)WX)`）
+  就差 7.6e-10，本库与后者一致到 1e-16。
+  门禁 `tests/robust_backends.sh` 已进 `make lib-backends`（24 个库，109 条断言）。
 - **`lib/mi.lume` v0.1.0：多重插补（MICE / FCS 链式方程）+ Rubin 合并**。补的是
   「某个化验/评分 10–30% 缺失」这一层：直接完整案例分析会砍掉样本、也可能带来
   选择偏倚，而插补 + 合并这件事每一步都有静默出错的余地。输入一律是数组
@@ -294,6 +322,13 @@ All notable changes to Lume are documented here. The format follows
   但 p≤20 的常规回顾性队列纯 .lume 够用。**
 
 ### Known issues
+
+- **`linalg.mat_inv` 对奇异矩阵直接除零**（运行时致命 `lume: division by zero`、退出码 1），
+  既不回 NaN 也不回错，所以任何一个要调它的库都得先自检可逆性：`glm.lume` 有
+  `gm_invertible`、`robust.lume` 有 `rb_inv`，两者同口径（带部分主元的消去 + 1e-12·max|A|
+  阈值）。本库第一版就漏了这层，测试里那条「奇异面包回空表」的断言直接把进程打死、
+  后面 18 条断言全没跑（stdout 只到第 91 条、stderr 一条除零）——断言数从 91 涨到 109
+  就是补回来的。
 
 - **`get(矩阵, i, [])` 与 `get(get(矩阵, i, []), j, 默认)` 在文本 IR 后端生不出
   合法 IR**（`%t = call i64 @lume_list_at_obj(...)` 之后当 `i8*` 用，
