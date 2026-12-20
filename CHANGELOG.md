@@ -7,6 +7,16 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/cmprisk.lume` v0.1.0：竞争风险累积发生率（Aalen–Johansen）**。
+  `cr_cif(time, status, cause)` 给 CIF / Aalen 方差 / se / log(−log) 区间 /
+  风险集 / 分原因与全因事件计数 / 全因生存 S，另有 `cr_cif_at` /
+  `cr_cif_ci_at` 做阶梯取点。口径：跳变用全因风险集 n(t) 与 1−KM 权重，
+  因此 Σ_k CIF_k(t) + S(t) = 1 成立；无竞争事件时 CIF ≡ 1−KM。
+  锚点两条独立腿：单原因场景对拍 R `survival::survfit`（1−KM），两原因
+  小样本用 R 4.5.2 里逐行重写的 Aalen 公式（本机无 cmprsk/mstate，所以
+  那条腿抓实现错、不抓公式错，测试头注已如实标注）。门禁
+  `tests/cmprisk_backends.sh` 已进 `make lib-backends`，除三后端逐字节外
+  任何 `FAIL` 行也判红。**Fine–Gray 次分布风险回归未入库**（文档里写明）
 
 - **`lib/samplesize.lume` v0.1.0：样本量 / 效能 / 最小可检出差异**。补的是
   「**设计阶段**」这一层——此前 `lib/` 从 `dist`（分布）到 `glm`（建模）都在
