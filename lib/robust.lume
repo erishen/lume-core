@@ -1,0 +1,624 @@
+// ════════════════════════════════════════════════════════════════
+// robust.lume — 稳健（三明治）方差：HC0–HC3 + 聚类 + 过度离散 φ
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：`lib/glm.lume` v0.1.0 只给了 **HC0** 一种稳健方差，且 binomial /
+//      poisson 的 dispersion 写死 1（不过度离散）。这两条恰好是医学论文里
+//      最常被挑的两处：
+//        ① 计数/率结局过度离散（φ 显著 > 1）时 Poisson 的 se 假小、p 值假
+//           显著；quasi-Poisson 就是把 vcov 乘 φ、把 z 换成 t(df=n−p)；
+//        ② 同一中心/同一患者的多个观测不独立（多中心试验、重复测量、按
+//           科室整群抽样），这时要用**聚类稳健方差**：有效的独立单元数是
+//           聚类数 G，推论的 df 走 G−1。
+//
+// 契约（写死在这里，避免下游各写一套）：
+//   - 本库**不拟合模型**，只接三样东西，全部由调用方从拟合结果里取：
+//       · `X`  ：设计矩阵（含截距，与 glm.lume 同一约定）；
+//       · `ww` ：**工作权重** `a_i = w_i (dμ/dη)²/V(μ)`（不是先验权重！）。
+//                `rb_wglm(family, mu)` 直接给：gaussian→1、poisson→μ、
+//                binomial→μ(1−μ)。面包是 `(X'A X)⁻¹`；用错权重这一步就全错，
+//                而且错得不显眼（Poisson 拿 1 当工作权重，等于按 OLS 算面包）；
+//       · `s`  ：**分数残差** `u_i = w_i (y_i − μ_i) (dμ/dη)/V(μ)`
+//                （canonical link 下就是 `w_i (y_i−μ_i)`，`rb_score` 给）。
+//   三明治 = `φ · A⁻¹ (Σ u_i² x_i x_i') A⁻¹`，与 R `sandwich::estfun` 同口径。
+//   - **φ 的取法**（最容易搞错的一处，写两遍）：
+//       · 最小二乘 / 正态（HC0–HC3、聚类）：**φ=1**。残差本身已经带着 σ²，
+//         再乘 φ̂ = RSS/(n−p) 是**双计**，se 会偏大 √φ 倍；
+//       · quasi-Poisson / quasi-binomial：**φ=φ̂**（`rb_phi` 的 `phi`）。
+//         这里的残差是 Pearson 口径、不含离散度，必须补。
+//     传 φ<=0 一律当 1.0。
+//   - **HC1 是 n/(n−p) 的乘性修正**（Stata 口径、`sandwich` 的 `HC1`），
+//     **不是** `glm.lume` 里 `se_robust` 那种未修正的 HC0。
+//   - **聚类**：`CR0 = A⁻¹(Σ_g u_g u_g')A⁻¹`，`u_g = Σ_{i∈g} u_i x_i`；
+//     `CR1 = CR0 × G/(G−1) × (n−1)/(n−p)`（Stata `vce(cluster)` 默认，
+//     等价 `sandwich::vcovCL(type="HC1", cadjust=TRUE)`，测试里逐位对齐）。
+//     聚类推论的 df 用 **G−1**：`rb_wald(..., df2=G−1)`、`rb_table(...,"t",G−1)`。
+//     G 小还用 χ² 会系统性低估 p，审稿人一眼能看出来。
+//   - 杠杆 `h_i = a_i x_i'(X'A X)⁻¹x_i` 供 HC2/HC3；`1−h_i` 在 1e-12 处截断，
+//     否则饱和/近似插值点上 `h_i→1` 会得到 inf。
+//   - 本库**不抛错**：形状不符、n ≤ p、面包奇异（出现 NaN/inf）、G<2 都回
+//     `ok:false` + `reason`（矩阵返回空数组），键集与成功分支一致。
+//
+// 典型用法（多中心计数结局：过度离散 + 聚类，一步不少）：
+//   let f: map = glm.glm("poisson", X, y);
+//   let mu: float[] = get(f, "mu", E0);
+//   let ww: float[] = rb.rb_wglm("poisson", mu);
+//   let s: float[]  = rb.rb_score(y, mu, E0);          // 等权 → 直接 y−μ
+//   let ph: map = rb.rb_phi("poisson", y, mu, E0, 3);
+//   let cl: map = rb.rb_cluster(X, ww, s, g, "cr1", get(ph, "phi", 1.0));
+//   let tb: map = rb.rb_table(get(f, "beta", E0), get(cl, "vcov", V0), "t",
+//                             get(cl, "G", 0.0) - 1.0, 0.95);
+// ════════════════════════════════════════════════════════════════
+
+import "linalg.lume" as la;
+import "stats.lume" as stats;
+
+export let ROBUST_VERSION = "0.1.0";
+
+let RB_H_EPS: float = 1e-12;
+let RB_BIG: float = 1e300;
+
+// ── 小工具 ──────────────────────────────────────────────────────
+func rb_ones(n: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(out, 1.0); }
+  return out;
+}
+
+// 数组长度不对就全 1（等权/无先验权重的缺省）。
+func rb_norm(w: float[], n: int): float[] {
+  if (len(w) == n) { return w; }
+  return rb_ones(n);
+}
+
+func rb_cols(X: float[][]): int {
+  if (len(X) == 0) { return 0; }
+  return len(X[0]);
+}
+
+func rb_zeros(p: int, q: int): float[][] {
+  let out: float[][] = [];
+  for (let i = 0; i < p; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < q; j = j + 1) { push(row, 0.0); }
+    push(out, row);
+  }
+  return out;
+}
+
+// 矩阵里有没有 NaN / inf：d−d 只有 NaN 或 inf−inf 才非零，再过一道量级闸。
+func rb_mat_bad(A: float[][]): bool {
+  for (let i = 0; i < len(A); i = i + 1) {
+    let row: float[] = A[i];
+    for (let j = 0; j < len(row); j = j + 1) {
+      let d: float = row[j];
+      if (d - d != 0.0) { return true; }
+      if (d > RB_BIG || d < 0.0 - RB_BIG) { return true; }
+    }
+  }
+  return false;
+}
+
+func rb_put_row(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < len(M); r = r + 1) {
+    if (r == i) { push(out, row); } else { push(out, M[r]); }
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_inv(A) — 可逆性预检 + 求逆
+//   `la.mat_inv` 是高斯-约当，主元为 0 时**直接除零**（运行时致命，不是返回
+//   NaN/Inf）——所以奇异矩阵必须先拦住，否则「本库不抛错」这条契约就是假的。
+//   做法与 glm.lume 的 gm_invertible 同口径：带部分主元的消去扫一遍，任一步
+//   主元 |pivot| <= 1e-12·max|A| 就算奇异，回 []。
+// ════════════════════════════════════════════════════════════════
+func rb_inv(A: float[][]): float[][] {
+  let p: int = len(A);
+  if (p == 0) { return []; }
+  let W: float[][] = [];
+  let scale: float = 0.0;
+  for (let i = 0; i < p; i = i + 1) {
+    let src: float[] = A[i];
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      let v: float = get(src, j, 0.0);
+      if (v - v != 0.0) { return []; }
+      if (abs(v) > scale) { scale = abs(v); }
+      push(row, v);
+    }
+    push(W, row);
+  }
+  if (scale <= 0.0) { return []; }
+  let tol: float = 1e-12 * scale;
+  for (let c = 0; c < p; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(W[c][c]);
+    for (let r = c + 1; r < p; r = r + 1) {
+      let av: float = abs(W[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best <= tol) { return []; }
+    if (piv != c) {
+      let tmp: float[] = W[c];
+      W = rb_put_row(W, c, W[piv]);
+      W = rb_put_row(W, piv, tmp);
+    }
+    let rowc: float[] = W[c];
+    let d: float = rowc[c];
+    for (let r2 = c + 1; r2 < p; r2 = r2 + 1) {
+      let rowr: float[] = W[r2];
+      let f: float = rowr[c] / d;
+      let nr: float[] = [];
+      for (let k = 0; k < p; k = k + 1) { push(nr, rowr[k] - f * rowc[k]); }
+      W = rb_put_row(W, r2, nr);
+    }
+  }
+  let inv: float[][] = la.mat_inv(A);
+  if (len(inv) == 0 || rb_mat_bad(inv)) { return []; }
+  return inv;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_wglm(family, mu) — 工作权重 a_i = (dμ/dη)²/V(μ)（canonical link）
+//   "gaussian" → 1.0        "poisson" → μ        "binomial" → μ(1−μ)
+//   未知家族按 1.0（等价于用 OLS 的面包；错了不会报，所以家族名要写对）。
+// ════════════════════════════════════════════════════════════════
+export func rb_wglm(family: string, mu: float[]): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < len(mu); i = i + 1) {
+    let m: float = mu[i];
+    let a: float = 1.0;
+    if (family == "poisson") { a = m; }
+    if (family == "binomial") { a = m * (1.0 - m); }
+    if (a < 0.0) { a = 0.0; }
+    push(out, a);
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_score(y, mu, w) — 分数残差 u_i = w_i (y_i − μ_i)（canonical link）
+//   非 canonical（probit / cloglog）请自己造：u_i = w_i r_i (dμ/dη)/V(μ)，
+//   然后直接喂 rb_meat / rb_sandwich / rb_cluster。
+// ════════════════════════════════════════════════════════════════
+export func rb_score(y: float[], mu: float[], w: float[]): float[] {
+  let n: int = len(y);
+  if (len(mu) != n) { return []; }
+  let wt: float[] = rb_norm(w, n);
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(out, wt[i] * (y[i] - mu[i])); }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_bread(X, ww) — 面包 (X'A X)⁻¹，A = diag(工作权重)
+// ════════════════════════════════════════════════════════════════
+export func rb_bread(X: float[][], ww: float[]): float[][] {
+  let n: int = len(X);
+  let p: int = rb_cols(X);
+  if (n == 0 || p == 0) { return []; }
+  let wt: float[] = rb_norm(ww, n);
+  let H: float[][] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < p; b = b + 1) {
+      let s: float = 0.0;
+      for (let i = 0; i < n; i = i + 1) {
+        let xi: float[] = X[i];
+        s = s + wt[i] * xi[a] * xi[b];
+      }
+      push(row, s);
+    }
+    push(H, row);
+  }
+  return rb_inv(H);
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_leverage(X, ww) — 帽子对角 h_i = a_i x_i'(X'A X)⁻¹x_i
+// ════════════════════════════════════════════════════════════════
+export func rb_leverage(X: float[][], ww: float[]): float[] {
+  let n: int = len(X);
+  let B: float[][] = rb_bread(X, ww);
+  if (len(B) == 0) { return []; }
+  let wt: float[] = rb_norm(ww, n);
+  let p: int = rb_cols(X);
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let xi: float[] = X[i];
+    let q: float = 0.0;
+    for (let a = 0; a < p; a = a + 1) {
+      let brow: float[] = B[a];
+      let s: float = 0.0;
+      for (let b = 0; b < p; b = b + 1) { s = s + brow[b] * xi[b]; }
+      q = q + xi[a] * s;
+    }
+    push(out, wt[i] * q);
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_scores(X, s) — 逐观测分数行 n×p：u_i x_i
+//   暴露出来是为了「按簇求和」，也方便下游自造统计量。
+// ════════════════════════════════════════════════════════════════
+export func rb_scores(X: float[][], s: float[]): float[][] {
+  let n: int = len(X);
+  if (n == 0 || len(s) != n) { return []; }
+  let p: int = rb_cols(X);
+  let out: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let xi: float[] = X[i];
+    let k: float = s[i];
+    let row: float[] = [];
+    for (let a = 0; a < p; a = a + 1) { push(row, k * xi[a]); }
+    push(out, row);
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_meat(X, ww, s, kind) — 肉 Σ m_i u_i² x_i x_i'
+//   kind = "hc0"  m_i = 1
+//          "hc1"  m_i = n/(n−p)                    （Stata / sandwich 口径）
+//          "hc2"  m_i = 1/(1−h_i)
+//          "hc3"  m_i = 1/(1−h_i)²
+//   其它字符串按 "hc0" 处理（不抛错）。
+// ════════════════════════════════════════════════════════════════
+export func rb_meat(X: float[][], ww: float[], s: float[], kind: string): float[][] {
+  let n: int = len(X);
+  let p: int = rb_cols(X);
+  if (n == 0 || p == 0 || len(s) != n) { return []; }
+  let code: int = 0;
+  if (kind == "hc1") { code = 1; }
+  if (kind == "hc2") { code = 2; }
+  if (kind == "hc3") { code = 3; }
+  let c1: float = 1.0;
+  if (code == 1) {
+    let df: int = n - p;
+    if (df <= 0) { return []; }
+    c1 = float(n) / float(df);
+  }
+  let h: float[] = [];
+  if (code == 2 || code == 3) {
+    h = rb_leverage(X, ww);
+    if (len(h) != n) { return []; }
+  }
+  let out: float[][] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < p; b = b + 1) {
+      let acc: float = 0.0;
+      for (let i = 0; i < n; i = i + 1) {
+        let xi: float[] = X[i];
+        let u: float = s[i];
+        let m: float = c1;
+        if (code == 2 || code == 3) {
+          let d: float = 1.0 - h[i];
+          if (d < RB_H_EPS) { d = RB_H_EPS; }
+          if (code == 2) { m = 1.0 / d; }
+          else {
+            let d2: float = d * d;
+            m = 1.0 / d2;
+          }
+        }
+        acc = acc + m * u * u * xi[a] * xi[b];
+      }
+      push(row, acc);
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_sandwich(X, ww, s, kind, phi) — φ · A⁻¹ meat A⁻¹
+//   面包或肉退化时回 []（空矩阵=失败）。
+// ════════════════════════════════════════════════════════════════
+export func rb_sandwich(X: float[][], ww: float[], s: float[], kind: string, phi: float): float[][] {
+  let B: float[][] = rb_bread(X, ww);
+  if (len(B) == 0) { return []; }
+  let M: float[][] = rb_meat(X, ww, s, kind);
+  if (len(M) == 0) { return []; }
+  let V: float[][] = la.mat_mul(la.mat_mul(B, M), B);
+  let ph: float = phi;
+  if (ph <= 0.0) { ph = 1.0; }
+  let out: float[][] = la.mat_scale(V, ph);
+  if (rb_mat_bad(out)) { return []; }
+  return out;
+}
+
+// 聚类标签去重 → 逐观测簇下标（按首次出现顺序）。
+func rb_groups(g: float[]): int[] {
+  let uniq: float[] = [];
+  let idx: int[] = [];
+  for (let i = 0; i < len(g); i = i + 1) {
+    let lab: float = g[i];
+    let at: int = -1;
+    for (let k = 0; k < len(uniq); k = k + 1) {
+      if (at < 0 && uniq[k] == lab) { at = k; }
+    }
+    if (at < 0) { at = len(uniq); push(uniq, lab); }
+    push(idx, at);
+  }
+  return idx;
+}
+
+func rb_group_count(gidx: int[], k: int): int {
+  let c: int = 0;
+  for (let i = 0; i < len(gidx); i = i + 1) {
+    if (gidx[i] == k) { c = c + 1; }
+  }
+  return c;
+}
+
+// 去重后的簇标签（按首次出现顺序），只为回报给人看。
+func rb_labels(g: float[], gidx: int[]): float[] {
+  let out: float[] = [];
+  for (let k = 0; k < len(gidx); k = k + 1) {
+    if (gidx[k] == len(out)) { push(out, g[k]); }
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_cluster(X, ww, s, g, kind, phi) — 聚类稳健方差
+//   g: 每观测的聚类标签（float，等值即同簇）
+//   kind = "cr0" 纯 Σ u_g u_g'
+//          "cr1" × G/(G−1) × (n−1)/(n−p)   （Stata vce(cluster) 默认）
+//   返回 ok / reason / vcov / se / G / n / p / sizes / clusters
+//   ⚠ 聚类推论的 df 是 **G−1**，不是 n−p。
+// ════════════════════════════════════════════════════════════════
+export func rb_cluster(X: float[][], ww: float[], s: float[], g: float[], kind: string, phi: float): map {
+  let n: int = len(X);
+  let p: int = rb_cols(X);
+  if (n == 0 || p == 0) { return rb_fail("empty input", 0, 0, 0); }
+  if (len(s) != n || len(g) != n) { return rb_fail("length mismatch", n, p, 0); }
+  let B: float[][] = rb_bread(X, ww);
+  if (len(B) == 0) { return rb_fail("singular bread", n, p, 0); }
+  let S: float[][] = rb_scores(X, s);
+  if (len(S) != n) { return rb_fail("bad scores", n, p, 0); }
+  let gidx: int[] = rb_groups(g);
+  let G: int = 0;
+  for (let i = 0; i < len(gidx); i = i + 1) {
+    if (gidx[i] + 1 > G) { G = gidx[i] + 1; }
+  }
+  if (G < 2) { return rb_fail("need >= 2 clusters", n, p, G); }
+  let sizes: int[] = [];
+  for (let k = 0; k < G; k = k + 1) { push(sizes, rb_group_count(gidx, k)); }
+  // 每簇分数和 u_g（按簇扫描，不做就地累加）
+  let sums: float[][] = [];
+  for (let k2 = 0; k2 < G; k2 = k2 + 1) {
+    let u: float[] = [];
+    for (let a2 = 0; a2 < p; a2 = a2 + 1) {
+      let s2: float = 0.0;
+      for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+        if (gidx[i2] == k2) {
+          let si: float[] = S[i2];
+          s2 = s2 + si[a2];
+        }
+      }
+      push(u, s2);
+    }
+    push(sums, u);
+  }
+  // 肉 Σ_g u_g u_g'
+  let meat: float[][] = [];
+  for (let a3 = 0; a3 < p; a3 = a3 + 1) {
+    let row: float[] = [];
+    for (let b3 = 0; b3 < p; b3 = b3 + 1) {
+      let s3: float = 0.0;
+      for (let k3 = 0; k3 < G; k3 = k3 + 1) {
+        let u3: float[] = sums[k3];
+        s3 = s3 + u3[a3] * u3[b3];
+      }
+      push(row, s3);
+    }
+    push(meat, row);
+  }
+  let V: float[][] = la.mat_mul(la.mat_mul(B, meat), B);
+  let c: float = 1.0;
+  if (kind == "cr1") {
+    let df: int = n - p;
+    if (df <= 0) { return rb_fail("n <= p", n, p, G); }
+    c = (float(G) / float(G - 1)) * (float(n - 1) / float(df));
+  }
+  let ph: float = phi;
+  if (ph <= 0.0) { ph = 1.0; }
+  let out: float[][] = la.mat_scale(V, c * ph);
+  if (rb_mat_bad(out)) { return rb_fail("non-finite vcov", n, p, G); }
+  return {
+    ok: true, reason: "", vcov: out, se: rb_se(out), G: G, n: n, p: p,
+    sizes: sizes, clusters: rb_labels(g, gidx)
+  };
+}
+
+func rb_fail(reason: string, n: int, p: int, G: int): map {
+  return {
+    ok: false, reason: reason, vcov: [], se: [], G: G, n: n, p: p,
+    sizes: [], clusters: []
+  };
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_se(V) — sqrt(diag(V))，负对角元按 0（数值噪声，不装成负 SE）
+// ════════════════════════════════════════════════════════════════
+export func rb_se(V: float[][]): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < len(V); i = i + 1) {
+    let row: float[] = V[i];
+    let d: float = 0.0;
+    if (i < len(row)) { d = row[i]; }
+    if (d < 0.0) { d = 0.0; }
+    push(out, sqrt(d));
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_phi(family, y, mu, w, p) — 离散参数 φ 与过度离散检验
+//   Pearson χ² = Σ w (y−μ)²/V(μ)：gaussian→1，binomial→μ(1−μ)，poisson→μ
+//   φ = χ²/(n−p)。检验 H0: φ=1，统计量就是 χ²（df=n−p）取**上尾**——
+//   要的正是「比 Poisson 允许的更散」这一侧。
+//   返回 ok / reason / family / pearson / df / phi / p_over / over / skipped / n
+//   ⚠ gaussian 的 φ 是方差本身（不是离散度）：over=false，p_over 恒 1。
+//   ⚠ μ 落在边界的格（V(μ)=0）计入 `skipped`，不把 0/0 混进 χ²。
+// ════════════════════════════════════════════════════════════════
+export func rb_phi(family: string, y: float[], mu: float[], w: float[], p: int): map {
+  let n: int = len(y);
+  if (n == 0 || len(mu) != n) { return rb_phi_fail(family, n, 0, "length mismatch"); }
+  if (family != "gaussian" && family != "binomial" && family != "poisson") {
+    return rb_phi_fail(family, n, 0, "unknown family");
+  }
+  let wt: float[] = rb_norm(w, n);
+  let code: int = 0;
+  if (family == "binomial") { code = 1; }
+  if (family == "poisson") { code = 2; }
+  let chi: float = 0.0;
+  let used: int = 0;
+  let skipped: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let m: float = mu[i];
+    let v: float = 1.0;
+    if (code == 1) { v = m * (1.0 - m); }
+    if (code == 2) { v = m; }
+    if (v <= 0.0) { skipped = skipped + 1; }
+    else {
+      let r: float = y[i] - m;
+      chi = chi + wt[i] * r * r / v;
+      used = used + 1;
+    }
+  }
+  let df: int = used - p;
+  if (df <= 0) { return rb_phi_fail(family, n, df, "n <= p"); }
+  let phi: float = chi / float(df);
+  let pov: float = 1.0;
+  let over: bool = false;
+  if (code != 0) {
+    pov = stats.stat_chisq_p(chi, float(df));
+    over = true;
+  }
+  return {
+    ok: true, reason: "", family: family, pearson: chi, df: df, phi: phi,
+    p_over: pov, over: over, skipped: skipped, n: n
+  };
+}
+
+func rb_phi_fail(family: string, n: int, df: int, reason: string): map {
+  return {
+    ok: false, reason: reason, family: family, pearson: 0.0, df: df, phi: 1.0,
+    p_over: 1.0, over: false, skipped: 0, n: n
+  };
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_wald(b, V, idx, df2) — 系数子集的联合检验
+//   W = (Rb)'(R V R')⁻¹(Rb) ~ χ²(q)，q = len(idx)
+//   df2 > 0 时另给 F = W/q ~ F(q, df2)：聚类传 G−1，quasi 传 n−p。
+//   idx 为空 → 检验全部系数。越界下标忽略。
+// ════════════════════════════════════════════════════════════════
+export func rb_wald(b: float[], V: float[][], idx: int[], df2: float): map {
+  let k: int = len(b);
+  if (k == 0 || len(V) != k) { return rb_wald_fail("length mismatch"); }
+  let pick: int[] = [];
+  if (len(idx) == 0) {
+    for (let i = 0; i < k; i = i + 1) { push(pick, i); }
+  }
+  else {
+    for (let i2 = 0; i2 < len(idx); i2 = i2 + 1) {
+      let j: int = idx[i2];
+      if (j >= 0 && j < k) { push(pick, j); }
+    }
+  }
+  let q: int = len(pick);
+  if (q == 0) { return rb_wald_fail("no coefficients"); }
+  let rb: float[] = [];
+  for (let a = 0; a < q; a = a + 1) { push(rb, b[pick[a]]); }
+  let R: float[][] = [];
+  for (let a2 = 0; a2 < q; a2 = a2 + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < k; c = c + 1) {
+      if (c == pick[a2]) { push(row, 1.0); } else { push(row, 0.0); }
+    }
+    push(R, row);
+  }
+  let VR: float[][] = la.mat_mul(V, la.mat_transpose(R));
+  let sub: float[][] = la.mat_mul(R, VR);
+  let inv: float[][] = rb_inv(sub);
+  if (len(inv) == 0) { return rb_wald_fail("singular sub-vcov"); }
+  let chi2: float = 0.0;
+  for (let a3 = 0; a3 < q; a3 = a3 + 1) {
+    let row3: float[] = inv[a3];
+    let s: float = 0.0;
+    for (let c2 = 0; c2 < q; c2 = c2 + 1) { s = s + row3[c2] * rb[c2]; }
+    chi2 = chi2 + rb[a3] * s;
+  }
+  if (chi2 < 0.0) { chi2 = 0.0; }
+  let pchi: float = stats.stat_chisq_p(chi2, float(q));
+  let pf: float = pchi;
+  let FF: float = 0.0;
+  if (df2 > 0.0) {
+    FF = chi2 / float(q);
+    pf = stats.stat_f_p(FF, float(q), df2);
+  }
+  return {
+    ok: true, reason: "", chi2: chi2, df1: q, F: FF, df2: df2,
+    p_chi2: pchi, p: pf, idx: pick
+  };
+}
+
+func rb_wald_fail(reason: string): map {
+  return {
+    ok: false, reason: reason, chi2: 0.0, df1: 0, F: 0.0, df2: 0.0,
+    p_chi2: 1.0, p: 1.0, idx: []
+  };
+}
+
+// ════════════════════════════════════════════════════════════════
+// rb_table(b, V, dist, df, level) — 系数表：est / se / 统计量 / p / CI
+//   dist = "z"（正态）或 "t"（df 传 n−p 或 G−1）
+//   字段序 est / se / stat / p / lo / hi 与 glm.lume 的 beta/se/z/pval 同序，
+//   但这里是**稳健**口径，可直接顶替摘要表里的 se/p。
+// ════════════════════════════════════════════════════════════════
+export func rb_table(b: float[], V: float[][], dist: string, df: float, level: float): map {
+  let k: int = len(b);
+  if (k == 0 || len(V) != k) { return rb_table_fail(); }
+  let se: float[] = rb_se(V);
+  if (len(se) != k) { return rb_table_fail(); }
+  let lv: float = level;
+  if (lv <= 0.0 || lv >= 1.0) { lv = 0.95; }
+  let a: float = (1.0 - lv) / 2.0;
+  let use_t: bool = (dist == "t");
+  let crit: float = 0.0 - norminv(a);
+  if (use_t) {
+    if (df <= 0.0) { return rb_table_fail(); }
+    // stat_t_ppf 要的是**双侧**尾概率（0.05 → 1.96…2.262），不是单侧 a
+    crit = stats.stat_t_ppf(1.0 - lv, df);
+  }
+  let est: float[] = [];
+  let st: float[] = [];
+  let pv: float[] = [];
+  let lo: float[] = [];
+  let hi: float[] = [];
+  for (let i = 0; i < k; i = i + 1) {
+    let s: float = se[i];
+    let bi: float = b[i];
+    push(est, bi);
+    push(lo, bi - crit * s);
+    push(hi, bi + crit * s);
+    if (s <= 0.0) { push(st, 0.0); push(pv, 1.0); }
+    else {
+      let zz: float = bi / s;
+      push(st, zz);
+      if (use_t) { push(pv, stats.stat_t_p(zz, df)); }
+      else { push(pv, stats.stat_z_p(zz)); }
+    }
+  }
+  return { ok: true, reason: "", est: est, se: se, stat: st, p: pv, lo: lo, hi: hi, df: df };
+}
+
+func rb_table_fail(): map {
+  return { ok: false, reason: "bad vcov", est: [], se: [], stat: [], p: [], lo: [], hi: [], df: 0.0 };
+}
