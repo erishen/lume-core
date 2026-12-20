@@ -8,6 +8,24 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`lib/samplesize.lume` v0.1.0：样本量 / 效能 / 最小可检出差异**。补的是
+  「**设计阶段**」这一层——此前 `lib/` 从 `dist`（分布）到 `glm`（建模）都在
+  解释已有数据，没有一处回答「这个研究该收多少例」。公式是标准正态（z 检验）
+  近似，也是医学论文「例数依据」一节的通行算法：两样本均值（支持分配比
+  k = n2/n1，k=1 退化回课本式）、单样本均值、两样本比例（未合并方差 / H0 共同
+  比例的合并方差两口径），每条同时给连续解 `*_raw` 与向上取整的**计划例数**；
+  反向给三条：给定例数算效能（均值 / 比例两口径）与算最小可检出差异。
+  两个刻意的边界：① 参数非法时不报错、不塞哨兵，按「字段存在性即契约」只回显
+  入参、`n*` 字段缺席（`get(m,"n1",-1) == -1` 即不可算）；② 入库前先讲清精度
+  **天花板是 `norminv`**——Acklam 逼近 |误差| ≲ 1.2e-9，被 `(z+z)²` 放大成 n 的
+  1e-7 量级误差，所以本库 anchors 的容差是 1e-6，而不是对拍 t 分布时的 1e-12。
+  锚点：R 4.5.2 用同一批公式逐项写出（62.7910378747927 / 47.0932784060945 /
+  31.3955189373963 / 166.570669917853 / 169.311371419669），合并方差口径另与
+  `power.prop.test`（数值反解）交叉验证，差 5.1e-10——那是 R 的求根容差。
+  门禁 `tests/samplesize_backends.sh`（已进 `make lib-backends`）：三后端逐字节
+  一致 **且** 任何一行 `FAIL` 都让门禁红（只比字节只能证明三后端错得一样）。
+  来历：这一层的方法先出现在 medical-stats 的 `engine/samplesize.lume`，
+  现在在 `lib/` 有一份带锚点、带三后端门禁的实现。
 - **内嵌模块 API：`load_module_source` / `loader_exec_module` /
   `loader_set_pre_entry`（加载器）**。补的是「模块可以不经文件」这一层：宿主
   agent-httpd 的 `builtin://visits`（内嵌 DSL 访客统计）过去是宿主
@@ -155,6 +173,12 @@ All notable changes to Lume are documented here. The format follows
   回归：`tests/dist-consistency.lume` 新增 7 输出、`tests/dist_backends.sh`
   三腿（解释器 / 文本 IR / libLLVM）逐字节一致。补齐「方差比检验 / ANOVA
   与回归整体检验」在分布层的缺口——此前只能各项目自己拼 `ibeta`。
+
+- **原生后端里 `get(m, key, null)` 的 null 默认值不可靠**：键缺失时两个原生后端
+  返回的不是 null，于是 `get(m,"k",null) != null` 这类「字段存在性」判断在
+  interp 与 native 上**结论相反**（`tests/samplesize-consistency.lume` 第一版就
+  是这么撞上的，三后端逐字节比对当场红）。要判存在性请用**数值哨兵**
+  （`get(m,"k",-1) == -1`）或 `keys(m)`，别拿 null 当哨兵。
 
 ## [0.17.2] - 2026-12-20
 ### Added
