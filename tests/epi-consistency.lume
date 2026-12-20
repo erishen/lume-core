@@ -1,0 +1,237 @@
+// epi-consistency.lume — 率的流行病学口径（趋势 / 标准化 / SMR）三后端一致性套件。
+// 运行：tests/epi_backends.sh（或 make lib-backends）
+//
+// 覆盖：① Cochran–Armitage 趋势（χ²/z/方向，与 R 的 prop.trend.test 对齐）
+//      ② Poisson 精确率 CI（chi-square 法，与 poisson.test 对齐）
+//      ③ 两率 RR 的 Katz 对数 CI ④ SMR 与精确 CI ⑤ 直接标准化（含粗率 / SR）
+//      ⑥ 间接标准化（期望数 / SMR / 调整率）⑦ 与 R 手算的逐项复核
+//      ⑧ 恒等式：χ² = z²、p 与 stat_chisq_p 一致、区间包含点估计、
+//         置信水平变宽区间变宽、直接标准化的加权恒等、调整率 = SMR × 参照总率
+//      ⑨ 退化路径（长度不符 / 空层 / 0 暴露 / 全同分值 / 0 事件 RR …）
+//
+// 锚点（R 4.5.2，base 包，无第三方依赖）：
+//   A 趋势：5 个年龄层，分值 45/55/65/75/85，患病 120/210/340/300/180，
+//     总数 800/900/850/620/380 → prop.trend.test 的 χ² = 254.51372800836148，
+//     p = 2.6942674814396038e-57，z = 15.953486390390065。
+//   B 率：47 例 / 1200 人年 → poisson.test 的 CI 0.028778193472554794 ~
+//     0.052083363617205801（与 qchisq 手算逐位相同）。
+//   C 两率：47/1200 vs 30/1150 → RR 1.5013888888888891，Katz CI 0.94968 ~ 2.37361。
+//   D SMR：O = 62、E = 48.3 → 1.2836438923395446，CI 0.98416 ~ 1.64557。
+//   E 直接标准化：事件 40/120/90，人数 300/500/250，标准权重 0.25/0.5/0.25 →
+//     标准化率 0.24333333333333332、SE 0.013148158581112188、粗率 0.23809523809523808。
+//   F 间接标准化：同一组人，参照率 0.10/0.20/0.28 → 期望 200、SMR 1.25、
+//     调整率 0.23809523809523808。
+//
+// 容差分档：直接量（χ²、SMR、粗率/标准化率、SE、期望数）用 1e-12；
+// **凡是用正态分位点的区间端点用 1e-8** —— `dist_normal_ppf` 是迭代反演，
+// qnorm(0.975) 上差 1.6e-9（相对 ~8e-10），这是已知精度，不是口径差异；
+// 走 chi-square 分位点的 Poisson 区间（chisq_ppf 误差 3e-14）仍可守 1e-12。
+
+import "../lib/epi.lume" as epi;
+import "../lib/stats.lume" as stats;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let m: float = abs(want);
+  if (m < 1.0) { m = 1.0; }
+  if (d <= tol * m) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+// ── A 趋势 ───────────────────────────────────────────────────────
+let SC: float[] = [45.0, 55.0, 65.0, 75.0, 85.0];
+let EV: float[] = [120.0, 210.0, 340.0, 300.0, 180.0];
+let TOT: float[] = [800.0, 900.0, 850.0, 620.0, 380.0];
+let tr: map = epi.epi_trend_ar(SC, EV, TOT);
+chk_true("trend.ok", get(tr, "ok", false));
+chk("trend.chi2", get(tr, "chi2", 0.0), 254.51372800836148, 1e-12);
+chk("trend.p", get(tr, "p", 0.0), 2.6942674814396038e-57, 1e-9);
+chk("trend.z", get(tr, "z", 0.0), 15.953486390390065, 1e-12);
+chk("trend.pbar", get(tr, "p_bar", 0.0), 0.323943661971831, 1e-15);
+chk("trend.T", get(tr, "T", 0.0), 5728.1690140845021, 1e-12);
+chk("trend.varT", get(tr, "var_T", 0.0), 128920.0410157833, 1e-12);
+chk_true("trend.direction", get(tr, "direction", "") == "increasing");
+chk_true("trend.df", get(tr, "df", 0.0) == 1.0);
+
+// 恒等式：χ² = z²，p 与 stat_chisq_p 同一把尺子
+chk("id.chi2_eq_z2", get(tr, "chi2", 0.0), get(tr, "z", 0.0) * get(tr, "z", 0.0), 1e-15);
+chk("id.p_eq_chisq", get(tr, "p", 0.0), stats.stat_chisq_p(get(tr, "chi2", 0.0), 1.0), 1e-15);
+
+// 独立复算 T 与 Var(T)（测试里另写一遍公式，不复用库内中间量）
+let nsum: float = 0.0;
+let esum: float = 0.0;
+for (x in TOT) { nsum = nsum + float(x); }
+for (x in EV) { esum = esum + float(x); }
+let tchk: float = 0.0;
+let vchk: float = 0.0;
+for (let i = 0; i < 5; i = i + 1) {
+  let s: float = float(SC[i]);
+  let e: float = float(EV[i]);
+  let nn: float = float(TOT[i]);
+  tchk = tchk + s * e;
+  vchk = vchk + nn * s * s;
+}
+tchk = tchk - (800.0 * 45.0 + 900.0 * 55.0 + 850.0 * 65.0 + 620.0 * 75.0 + 380.0 * 85.0) * esum / nsum;
+chk("id.T_recompute", get(tr, "T", 0.0), tchk, 1e-12);
+let sn: float = 800.0 * 45.0 + 900.0 * 55.0 + 850.0 * 65.0 + 620.0 * 75.0 + 380.0 * 85.0;
+vchk = vchk - sn * sn / nsum;
+chk("id.V_recompute", get(tr, "var_T", 0.0), vchk * get(tr, "p_bar", 0.0) * (1.0 - get(tr, "p_bar", 0.0)), 1e-12);
+
+// 把事件数整体放大 10 倍且总数不变 → 比例全变 1，应判「同比例」失败
+let flat_ev: float[] = [800.0, 900.0, 850.0, 620.0, 380.0];
+let tf: map = epi.epi_trend_ar(SC, flat_ev, TOT);
+chk_true("trend.all_same_prop.fail", not get(tf, "ok", true));
+
+// 递减方向：等总数、事件数随分值下降（R: χ² 47.619047619047649，p 5.1763090569900918e-12）
+let DC_S: float[] = [1.0, 2.0, 3.0, 4.0, 5.0];
+let DC_E: float[] = [50.0, 40.0, 30.0, 20.0, 10.0];
+let DC_N: float[] = [100.0, 100.0, 100.0, 100.0, 100.0];
+let trv: map = epi.epi_trend_ar(DC_S, DC_E, DC_N);
+chk_true("trend.decreasing", get(trv, "direction", "") == "decreasing");
+chk_true("trend.decreasing.z_neg", get(trv, "z", 0.0) < 0.0);
+chk("trend.dec.chi2", get(trv, "chi2", 0.0), 47.619047619047649, 1e-12);
+chk("trend.dec.p", get(trv, "p", 0.0), 5.1763090569900918e-12, 1e-9);
+
+// ── B Poisson 率 CI ──────────────────────────────────────────────
+let rc: map = epi.epi_rate_ci(47.0, 1200.0, 0.95);
+chk_true("rate.ok", get(rc, "ok", false));
+chk("rate.rate", get(rc, "rate", 0.0), 0.039166666666666669, 1e-15);
+chk("rate.lower", get(rc, "lower", 0.0), 0.028778193472554794, 1e-12);
+chk("rate.upper", get(rc, "upper", 0.0), 0.052083363617205801, 1e-12);
+chk_true("rate.ci_contains", get(rc, "lower", 0.0) < get(rc, "rate", 0.0) and get(rc, "upper", 0.0) > get(rc, "rate", 0.0));
+
+// 0 事件：下限必须是 0，上限仍有限
+let r0: map = epi.epi_rate_ci(0.0, 500.0, 0.95);
+chk_true("rate.zero.ok", get(r0, "ok", false));
+chk("rate.zero.lower", get(r0, "lower", -1.0), 0.0, 0.0);
+chk_true("rate.zero.upper_pos", get(r0, "upper", 0.0) > 0.0);
+chk("rate.zero.rate", get(r0, "rate", 1.0), 0.0, 0.0);
+
+// 90% 区间必须比 95% 窄（同一组数据）
+let r90: map = epi.epi_rate_ci(47.0, 1200.0, 0.90);
+let w95: float = get(rc, "upper", 0.0) - get(rc, "lower", 0.0);
+let w90: float = get(r90, "upper", 0.0) - get(r90, "lower", 0.0);
+chk_true("rate.wider_at_95", w95 > w90);
+
+// ── C 两率 RR（Katz）───────────────────────────────────────────
+let rr: map = epi.epi_rate_ratio(47.0, 1200.0, 30.0, 1150.0, 0.95);
+chk_true("rr.ok", get(rr, "ok", false));
+chk("rr.rr", get(rr, "rr", 0.0), 1.5013888888888891, 1e-12);
+chk("rr.log_rr", get(rr, "log_rr", 0.0), 0.40639060562910745, 1e-12);
+chk("rr.se", get(rr, "se", 0.0), 0.23368767421071693, 1e-12);
+chk("rr.lower", get(rr, "lower", 0.0), 0.94968130465421552, 1e-8);
+chk("rr.upper", get(rr, "upper", 0.0), 2.3736053185755499, 1e-8);
+chk("rr.z", get(rr, "z", 0.0), 1.7390331218867099, 1e-12);
+chk("rr.p", get(rr, "p", 0.0), 0.082028937022478016, 1e-12);
+chk("rr.rate1", get(rr, "rate1", 0.0), 0.039166666666666669, 1e-15);
+chk("rr.rate0", get(rr, "rate0", 0.0), 30.0 / 1150.0, 1e-15);
+chk_true("rr.ci_contains", get(rr, "lower", 0.0) < get(rr, "rr", 0.0) and get(rr, "upper", 0.0) > get(rr, "rr", 0.0));
+// 区间对称性：log(rr) − log(lower) == log(upper) − log(rr)
+chk("rr.ci_symmetric", log(get(rr, "rr", 1.0)) - log(get(rr, "lower", 1.0)),
+    log(get(rr, "upper", 1.0)) - log(get(rr, "rr", 1.0)), 1e-12);
+
+// 交换两组 → RR 取倒数
+let rr2: map = epi.epi_rate_ratio(30.0, 1150.0, 47.0, 1200.0, 0.95);
+chk("rr.reciprocal", get(rr2, "rr", 0.0), 1.0 / get(rr, "rr", 1.0), 1e-12);
+
+// ── D SMR ───────────────────────────────────────────────────────
+let sm: map = epi.epi_smr(62.0, 48.3, 0.95);
+chk_true("smr.ok", get(sm, "ok", false));
+chk("smr.smr", get(sm, "smr", 0.0), 1.2836438923395446, 1e-12);
+chk("smr.lower", get(sm, "lower", 0.0), 0.98416241172199981, 1e-12);
+chk("smr.upper", get(sm, "upper", 0.0), 1.6455735378001295, 1e-12);
+chk_true("smr.ci_contains", get(sm, "lower", 0.0) < get(sm, "smr", 0.0) and get(sm, "upper", 0.0) > get(sm, "smr", 0.0));
+
+// ── E 直接标准化 ────────────────────────────────────────────────
+let EV2: float[] = [40.0, 120.0, 90.0];
+let N2: float[] = [300.0, 500.0, 250.0];
+let W: float[] = [0.25, 0.5, 0.25];
+let sd1: map = epi.epi_std_direct(EV2, N2, W, 0.95);
+chk_true("direct.ok", get(sd1, "ok", false));
+chk("direct.crude", get(sd1, "crude", 0.0), 0.23809523809523808, 1e-15);
+chk("direct.std", get(sd1, "std", 0.0), 0.24333333333333332, 1e-15);
+chk("direct.se", get(sd1, "se", 0.0), 0.013148158581112188, 1e-12);
+chk("direct.lower", get(sd1, "lower", 0.0), 0.21756341605133217, 1e-8);
+chk("direct.upper", get(sd1, "upper", 0.0), 0.26910325061533447, 1e-8);
+chk("direct.sr", get(sd1, "sr", 0.0), 1.022, 1e-12);
+chk("direct.weights_sum", get(sd1, "weights_sum", 0.0), 1.0, 1e-15);
+let dr: float[] = get(sd1, "rates", []);
+chk_true("direct.rates_len", len(dr) == 3);
+chk("direct.r1", dr[0], 0.13333333333333333, 1e-15);
+chk("direct.r2", dr[1], 0.23999999999999999, 1e-15);
+chk("direct.r3", dr[2], 0.35999999999999999, 1e-15);
+// 恒等式：Σw·r / Σw 就是标准化率本身
+chk("id.std_weighted", (0.25 * dr[0] + 0.5 * dr[1] + 0.25 * dr[2]) / 1.0, get(sd1, "std", 0.0), 1e-15);
+// 权重全 1 时标准化率退化成粗率（等权 = 各层等权，不是按人数加权）
+let W1: float[] = [1.0, 1.0, 1.0];
+let sd2: map = epi.epi_std_direct(EV2, N2, W1, 0.95);
+chk("direct.equal_w", get(sd2, "std", 0.0), (0.13333333333333333 + 0.23999999999999999 + 0.35999999999999999) / 3.0, 1e-15);
+chk_true("direct.equal_w_ne_crude", abs(get(sd2, "std", 0.0) - get(sd2, "crude", 0.0)) > 1e-6);
+
+// ── F 间接标准化 ────────────────────────────────────────────────
+let REF: float[] = [0.10, 0.20, 0.28];
+let si: map = epi.epi_std_indirect(EV2, N2, REF, 0.95);
+chk_true("indirect.ok", get(si, "ok", false));
+chk("indirect.observed", get(si, "observed", 0.0), 250.0, 0.0);
+chk("indirect.expected", get(si, "expected", 0.0), 200.0, 1e-15);
+chk("indirect.smr", get(si, "smr", 0.0), 1.25, 1e-15);
+chk("indirect.lower", get(si, "lower", 0.0), 1.0998399781546864, 1e-12);
+chk("indirect.upper", get(si, "upper", 0.0), 1.4149385252115803, 1e-12);
+chk("indirect.ref_overall", get(si, "ref_overall", 0.0), 0.19047619047619047, 1e-15);
+chk("indirect.adj_rate", get(si, "adj_rate", 0.0), 0.23809523809523808, 1e-15);
+chk("indirect.adj_lower", get(si, "adj_lower", 0.0), 0.20949332917232119, 1e-12);
+chk("indirect.adj_upper", get(si, "adj_upper", 0.0), 0.26951210004030096, 1e-12);
+// 恒等式：调整率 = SMR × 参照总率；期望数 = Σ n_i·r_i
+chk("id.adj_rate_def", get(si, "smr", 0.0) * get(si, "ref_overall", 0.0), get(si, "adj_rate", 0.0), 1e-15);
+chk("id.expected_def", 300.0 * 0.10 + 500.0 * 0.20 + 250.0 * 0.28, get(si, "expected", 0.0), 1e-15);
+chk("id.smr_def", 250.0 / 200.0, get(si, "smr", 0.0), 1e-15);
+// 调整率与直接标准化率同量级但不相等（两套口径，别混用）
+chk_true("indirect.ne_direct", abs(get(si, "adj_rate", 0.0) - get(sd1, "std", 0.0)) > 1e-4);
+
+// ── ⑨ 退化路径 ─────────────────────────────────────────────────
+let bad1: map = epi.epi_trend_ar([1.0, 2.0], [1.0], [10.0, 10.0]);
+chk_true("deg.trend.len.fail", not get(bad1, "ok", true));
+let bad2: map = epi.epi_trend_ar([1.0], [1.0], [10.0]);
+chk_true("deg.trend.one_stratum.fail", not get(bad2, "ok", true));
+let bad3: map = epi.epi_trend_ar([1.0, 2.0], [1.0, 2.0], [10.0, 0.0]);
+chk_true("deg.trend.zero_total.fail", not get(bad3, "ok", true));
+let bad4: map = epi.epi_trend_ar([1.0, 2.0], [11.0, 2.0], [10.0, 10.0]);
+chk_true("deg.trend.events_gt_total.fail", not get(bad4, "ok", true));
+let bad5: map = epi.epi_trend_ar([3.0, 3.0, 3.0], [1.0, 2.0, 3.0], [10.0, 10.0, 10.0]);
+chk_true("deg.trend.equal_scores.fail", not get(bad5, "ok", true));
+
+let bad6: map = epi.epi_rate_ci(5.0, 0.0, 0.95);
+chk_true("deg.rate.zero_exposure.fail", not get(bad6, "ok", true));
+let bad7: map = epi.epi_rate_ci(5.0, 100.0, 1.0);
+chk_true("deg.rate.bad_level.fail", not get(bad7, "ok", true));
+let bad8: map = epi.epi_rate_ci(-1.0, 100.0, 0.95);
+chk_true("deg.rate.neg_events.fail", not get(bad8, "ok", true));
+
+let bad9: map = epi.epi_rate_ratio(0.0, 1200.0, 30.0, 1150.0, 0.95);
+chk_true("deg.rr.zero_event.fail", not get(bad9, "ok", true));
+chk_true("deg.rr.reason", get(bad9, "reason", "") != "");
+
+let bad10: map = epi.epi_smr(62.0, 0.0, 0.95);
+chk_true("deg.smr.zero_expected.fail", not get(bad10, "ok", true));
+
+let bad11: map = epi.epi_std_direct([40.0, 120.0], [300.0, 500.0], [0.5], 0.95);
+chk_true("deg.direct.len.fail", not get(bad11, "ok", true));
+let bad12: map = epi.epi_std_direct([40.0, 120.0], [300.0, 500.0], [0.0, 0.0], 0.95);
+chk_true("deg.direct.zero_weights.fail", not get(bad12, "ok", true));
+let bad13: map = epi.epi_std_direct([40.0, 120.0], [300.0, 500.0], [0.5, -0.5], 0.95);
+chk_true("deg.direct.neg_weight.fail", not get(bad13, "ok", true));
+let bad14: map = epi.epi_std_direct([400.0, 120.0], [300.0, 500.0], [0.5, 0.5], 0.95);
+chk_true("deg.direct.events_gt_sizes.fail", not get(bad14, "ok", true));
+
+let bad15: map = epi.epi_std_indirect([40.0, 120.0], [300.0, 500.0], [0.0, 0.0], 0.95);
+chk_true("deg.indirect.zero_expected.fail", not get(bad15, "ok", true));
+let bad16: map = epi.epi_std_indirect([40.0, 120.0], [300.0, 500.0], [0.5, 1.5], 0.95);
+chk_true("deg.indirect.rate_gt_one.fail", not get(bad16, "ok", true));
+
+// ── 汇总 ───────────────────────────────────────────────────────
+print("");
+print("epi: anchors, identities and degenerate paths done");
