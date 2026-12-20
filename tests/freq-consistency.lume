@@ -1,0 +1,211 @@
+// freq-consistency.lume — 分类列频次与列联表（含 χ² 前提检查）三后端套件。
+// 运行：tests/freq_backends.sh（或 make lib-backends）
+//
+// 覆盖：① 频次表（计数/占比/众数/熵，含未出现水平的 0 计数）
+//      ② 交叉计数与边际 ③ χ²（不做连续性校正，对齐 chisq.test(correct=FALSE)）
+//      ④ Cochran 前提检查：ok / caution / invalid / fisher_advised
+//      ⑤ 恒等式：占比和 = 1、计数和 = n、熵 = −Σp ln p、h_norm ≤ 1、
+//         对称表转置不变、行/列边际与表内和吻合、零列 → invalid
+//      ⑥ 退化路径。
+//
+// 锚点（R 4.5.2）：n = 200，严重度码 0–3（比例 0.30/0.35/0.25/0.10），
+// 结局 0/1（概率 0.10/0.22/0.40/0.65）。频次 75/59/45/21、熵 1.3002118618604517；
+// 4×2 表 [[69,6],[45,14],[21,24],[7,14]]、χ² 44.270846195426991（df 3，p 1.32e−09，
+// 最小期望 6.09 → verdict = ok）。
+// 另备三张小表专门压前提检查：
+//   sparse 3×3（n=9）→ 9 个格子全部 < 5、4 个 < 1 → invalid；
+//   caution 3×3（n=87）→ 1 个格子 4.9655 < 5、无 < 1、11.1% → caution；
+//   2×2 [[30,10],[12,25]] → χ² 14.047297297297304（无 Yates；R 默认 Yates 为 12.3829，
+//   本库刻意不校正，2×2 请走 stats.stat_chisq_2x2）。
+//
+// 容差：χ² / p / 期望频数 1e-12 相对；计数是整数，精确比。
+
+import "../lib/freq.lume" as fq;
+import "../lib/stats.lume" as stats;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let m: float = abs(want);
+  if (m < 1.0) { m = 1.0; }
+  if (d <= tol * m) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+func chk_int(name, got: int, want: int) {
+  if (got == want) { print("ok   ", name, "=", float(got)); }
+  else { print("FAIL ", name, " got=", float(got), " want=", float(want)); }
+}
+
+
+let FQ_SEV: int[] = [1, 0, 2, 1, 2, 0, 2, 1, 1, 2, 1, 2, 2, 1, 1, 0, 3, 0, 1, 1, 0, 0, 2, 0, 0, 2, 0, 2, 2, 3, 1, 2, 0, 0, 1, 0, 2, 0, 1, 2, 0, 2, 3, 0, 2, 1, 2, 1, 2, 2, 0, 0, 0, 1, 1, 0, 0, 1, 2, 0, 1, 0, 2, 0, 1, 1, 0, 0, 3, 3, 1, 0, 0, 0, 1, 2, 1, 1, 0, 0, 0, 1, 0, 2, 3, 1, 1, 3, 0, 2, 1, 2, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 3, 0, 0, 1, 0, 1, 0, 0, 2, 1, 2, 0, 2, 3, 1, 2, 3, 1, 2, 0, 0, 0, 1, 0, 0, 0, 1, 1, 3, 1, 2, 0, 2, 1, 0, 0, 0, 1, 2, 0, 1, 2, 2, 2, 1, 2, 1, 0, 3, 1, 0, 1, 1, 1, 2, 0, 0, 2, 0, 1, 0, 0, 3, 0, 2, 1, 0, 1, 3, 3, 3, 2, 0, 3, 0, 0, 1, 0, 1, 1, 2, 0, 2, 1, 0, 2, 0, 1, 1, 2, 3, 0, 2, 0, 0, 1, 3];
+let FQ_OUT: int[] = [0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0];
+
+// ── ① 频次表（锚点来自 R 的 tabulate）────────────────────────────
+let fc: map = fq.fq_counts(FQ_SEV, 4);
+chk_true("counts.ok", get(fc, "ok", false));
+chk_int("counts.n", get(fc, "n", 0), 200);
+chk_int("counts.k", get(fc, "k", 0), 4);
+let cnt: int[] = get(fc, "counts", []);
+chk_int("counts.c0", cnt[0], 75);
+chk_int("counts.c1", cnt[1], 59);
+chk_int("counts.c2", cnt[2], 45);
+chk_int("counts.c3", cnt[3], 21);
+let pct: float[] = get(fc, "pct", []);
+chk("pct.0", pct[0], 0.375, 1e-15);
+chk("pct.1", pct[1], 0.29499999999999998, 1e-15);
+chk("pct.2", pct[2], 0.22500000000000001, 1e-15);
+chk("pct.3", pct[3], 0.105, 1e-15);
+chk_int("counts.mode", get(fc, "mode", -1), 0);
+chk_int("counts.mode_count", get(fc, "mode_count", 0), 75);
+chk_int("counts.levels_used", get(fc, "levels_used", 0), 4);
+chk("counts.entropy", get(fc, "entropy", 0.0), 1.3002118618604517, 1e-12);
+chk("counts.h_max", get(fc, "h_max", 0.0), 1.3862943611198906, 1e-12);
+chk("counts.h_norm", get(fc, "h_norm", 0.0), 0.93790460260553987, 1e-12);
+
+// 恒等式：占比和 = 1、计数和 = n、h_norm = H/ln k
+let psum: float = 0.0;
+let csum: float = 0.0;
+for (p in pct) { psum = psum + float(p); }
+for (c in cnt) { csum = csum + float(c); }
+chk("id.pct_sum", psum, 1.0, 1e-15);
+chk("id.count_sum", csum, 200.0, 0.0);
+chk("id.h_norm_def", get(fc, "entropy", 0.0) / get(fc, "h_max", 1.0), get(fc, "h_norm", 0.0), 1e-15);
+chk_true("id.h_norm_le_1", get(fc, "h_norm", 2.0) <= 1.0);
+
+// 未出现的水平必须留成 0 计数（而不是被丢掉）
+let gap: int[] = [0, 0, 2, 2, 2];
+let fg: map = fq.fq_counts(gap, 4);
+let gc: int[] = get(fg, "counts", []);
+chk_int("gap.c0", gc[0], 2);
+chk_int("gap.c1", gc[1], 0);
+chk_int("gap.c2", gc[2], 3);
+chk_int("gap.c3", gc[3], 0);
+chk_int("gap.levels_used", get(fg, "levels_used", 0), 2);
+chk_int("gap.mode", get(fg, "mode", -1), 2);
+// 单水平：H = 0、h_max = 0、h_norm = 0（不能出 NaN）
+let f1: map = fq.fq_counts([0, 0, 0], 1);
+chk("one.entropy", get(f1, "entropy", 9.0), 0.0, 0.0);
+chk("one.h_max", get(f1, "h_max", 9.0), 0.0, 0.0);
+chk("one.h_norm", get(f1, "h_norm", 9.0), 0.0, 0.0);
+
+// ── ② 交叉计数（4×2，锚点来自 R 的 table()）────────────────────
+let ft: map = fq.fq_table(FQ_SEV, FQ_OUT, 4, 2);
+chk_true("table.ok", get(ft, "ok", false));
+chk_int("table.n", get(ft, "n", 0), 200);
+let tab: float[][] = get(ft, "table", []);
+chk_true("table.rows", len(tab) == 4);
+chk_true("table.cols", len(tab[0]) == 2);
+chk("table.00", tab[0][0], 69.0, 0.0);
+chk("table.01", tab[0][1], 6.0, 0.0);
+chk("table.10", tab[1][0], 45.0, 0.0);
+chk("table.11", tab[1][1], 14.0, 0.0);
+chk("table.20", tab[2][0], 21.0, 0.0);
+chk("table.21", tab[2][1], 24.0, 0.0);
+chk("table.30", tab[3][0], 7.0, 0.0);
+chk("table.31", tab[3][1], 14.0, 0.0);
+let rt: int[] = get(ft, "row_totals", []);
+let ct_: int[] = get(ft, "col_totals", []);
+chk_int("marg.r0", rt[0], 75);
+chk_int("marg.r3", rt[3], 21);
+chk_int("marg.c0", ct_[0], 142);
+chk_int("marg.c1", ct_[1], 58);
+chk("id.row_sum", float(rt[0] + rt[1] + rt[2] + rt[3]), 200.0, 0.0);
+chk("id.col_sum", float(ct_[0] + ct_[1]), 200.0, 0.0);
+
+// ── ③ χ² 与前提检查（4×2 → ok）────────────────────────────────
+let cx: map = fq.fq_crosstab(FQ_SEV, FQ_OUT, 4, 2);
+chk_true("crosstab.ok", get(cx, "ok", false));
+chk("x.chi2", get(cx, "chi2", 0.0), 44.270846195426991, 1e-12);
+chk("x.p", get(cx, "p", 0.0), 1.3219169131112219e-09, 1e-12);
+chk("x.df", get(cx, "df", 0.0), 3.0, 0.0);
+chk("x.min_expected", get(cx, "min_expected", 0.0), 6.0899999999999999, 1e-12);
+chk_int("x.cells_lt5", get(cx, "cells_lt5", -1), 0);
+chk_int("x.cells", get(cx, "cells", -1), 8);
+chk("x.frac_lt5", get(cx, "frac_lt5", 9.0), 0.0, 0.0);
+chk_true("x.verdict_ok", get(cx, "verdict", "") == "ok");
+chk_true("x.no_fisher", not get(cx, "fisher_advised", true));
+// 与 stats 的列联表口径必须一致（同一个实现，不该有两套）
+let st: map = stats.stat_chisq_table(tab);
+chk("id.chi2_same_stats", get(cx, "chi2", 0.0), get(st, "chi2", 0.0), 1e-15);
+chk("id.p_same_stats", get(cx, "p", 0.0), get(st, "p", 0.0), 1e-15);
+
+// ── ④ 前提检查的三档 ───────────────────────────────────────────
+// sparse 3×3（n=9）：9 个格子全 < 5、4 个 < 1 → invalid
+let SA: int[] = [0,0,0,0,0,1,1,1,2];
+let SB: int[] = [0,0,1,1,2,0,0,1,2];
+let sp: map = fq.fq_crosstab(SA, SB, 3, 3);
+chk("sparse.chi2", get(sp, "chi2", 0.0), 4.5999999999999996, 1e-12);
+chk("sparse.p", get(sp, "p", 0.0), 0.33085418428525243, 1e-12);
+chk("sparse.min_expected", get(sp, "min_expected", 0.0), 0.22222222222222221, 1e-12);
+chk_int("sparse.cells_lt5", get(sp, "cells_lt5", -1), 9);
+chk_int("sparse.cells_lt1", get(sp, "cells_lt1", -1), 4);
+chk("sparse.frac", get(sp, "frac_lt5", 0.0), 1.0, 0.0);
+chk_true("sparse.verdict_invalid", get(sp, "verdict", "") == "invalid");
+chk_true("sparse.note_present", get(sp, "note", "") != "");
+
+// caution 3×3（n=87）：1 格 < 5、无 < 1、11.1% → caution
+let CA: int[] = [];
+let CB: int[] = [];
+for (let i = 0; i < 20; i = i + 1) { push(CA, 0); push(CB, 0); }
+for (let i = 0; i < 10; i = i + 1) { push(CA, 0); push(CB, 1); }
+for (let i = 0; i < 3; i = i + 1) { push(CA, 0); push(CB, 2); }
+for (let i = 0; i < 10; i = i + 1) { push(CA, 1); push(CB, 0); }
+for (let i = 0; i < 15; i = i + 1) { push(CA, 1); push(CB, 1); }
+for (let i = 0; i < 5; i = i + 1) { push(CA, 1); push(CB, 2); }
+for (let i = 0; i < 8; i = i + 1) { push(CA, 2); push(CB, 0); }
+for (let i = 0; i < 6; i = i + 1) { push(CA, 2); push(CB, 1); }
+for (let i = 0; i < 10; i = i + 1) { push(CA, 2); push(CB, 2); }
+let ca: map = fq.fq_crosstab(CA, CB, 3, 3);
+chk("caution.chi2", get(ca, "chi2", 0.0), 13.735350105468951, 1e-12);
+chk("caution.p", get(ca, "p", 0.0), 0.0081894179426489095, 1e-12);
+chk("caution.min_expected", get(ca, "min_expected", 0.0), 4.9655172413793105, 1e-12);
+chk_int("caution.cells_lt5", get(ca, "cells_lt5", -1), 1);
+chk_int("caution.cells_lt1", get(ca, "cells_lt1", -1), 0);
+chk_true("caution.verdict", get(ca, "verdict", "") == "caution");
+
+// 2×2 [[30,10],[12,25]]：无 Yates 的 χ²，与 R 默认 Yates 值明显不同
+let BA: int[] = [];
+let BB: int[] = [];
+for (let i = 0; i < 30; i = i + 1) { push(BA, 0); push(BB, 0); }
+for (let i = 0; i < 10; i = i + 1) { push(BA, 0); push(BB, 1); }
+for (let i = 0; i < 12; i = i + 1) { push(BA, 1); push(BB, 0); }
+for (let i = 0; i < 25; i = i + 1) { push(BA, 1); push(BB, 1); }
+let tw: map = fq.fq_crosstab(BA, BB, 2, 2);
+chk("two.chi2_noyates", get(tw, "chi2", 0.0), 14.047297297297304, 1e-12);
+chk("two.p_noyates", get(tw, "p", 0.0), 0.00017826984750347966, 1e-12);
+chk("two.min_expected", get(tw, "min_expected", 0.0), 16.818181818181817, 1e-12);
+chk_true("two.verdict_ok", get(tw, "verdict", "") == "ok");
+chk_true("two.chi2_ne_yates", abs(get(tw, "chi2", 0.0) - 12.382865990990998) > 1e-3);
+
+// 转置对称：把两列对调、维度对调 → χ² 与 p 不变
+let tr_: map = fq.fq_crosstab(FQ_OUT, FQ_SEV, 2, 4);
+chk("id.transpose_chi2", get(tr_, "chi2", 0.0), get(cx, "chi2", 0.0), 1e-12);
+chk("id.transpose_p", get(tr_, "p", 0.0), get(cx, "p", 0.0), 1e-12);
+
+// 零列：结局全是 0 → 有一整列计数为 0，期望也是 0 → invalid
+// 长度必须与 BA 对齐（77），否则 fq_table 会先失败在长度检查上，测不到零列这条
+let zeros: int[] = [];
+for (let i = 0; i < 77; i = i + 1) { push(zeros, 0); }
+let zc: map = fq.fq_crosstab(BA, zeros, 2, 2);
+chk_true("zero.verdict_invalid", get(zc, "verdict", "") == "invalid");
+chk_true("zero.cells_lt1_pos", get(zc, "cells_lt1", 0) > 0);
+
+// ── ⑤ 退化路径 ─────────────────────────────────────────────────
+let e1: map = fq.fq_counts([0, 1], 0);
+chk_true("deg.counts.k0.fail", not get(e1, "ok", true));
+let e2: map = fq.fq_counts([0, 5], 3);
+chk_true("deg.counts.range.fail", not get(e2, "ok", true));
+let e3: map = fq.fq_table([0, 1], [0], 2, 2);
+chk_true("deg.table.len.fail", not get(e3, "ok", true));
+let e4: map = fq.fq_table([0, 1], [0, 1], 1, 2);
+chk_true("deg.table.ka1.fail", not get(e4, "ok", true));
+let e5: map = fq.fq_table([0, 2], [0, 1], 2, 2);
+chk_true("deg.table.col_range.fail", not get(e5, "ok", true));
+
+// ── 汇总 ───────────────────────────────────────────────────────
+print("");
+print("freq: counts, tables, chisq gates and degenerate paths done");
