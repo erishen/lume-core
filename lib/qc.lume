@@ -1,0 +1,282 @@
+// qc.lume — 数据质量体检（纯数接口，无 IO）。
+//
+// 真实数据的第一步不是建模，是先知道这张表有多脏。本库回答四个问题，
+// 全部只吃数值、不碰 CSV：
+//   ① 缺失   这一列缺了几个、还剩几个可用
+//   ② 分布   可用值上的 mean / median / sd / min / max / Q1 / Q3
+//   ③ 离群   Tukey fences 下的离群个数、前若干个值及其**行号**
+//   ④ 重复   完全相同的整行有多少、第一个重复行在第几行
+// 再加 `qc_report` 把多列 + 重复行一次算完。
+//
+// 口径（与 medical-stats `engine/quality.lume` 一致；那里判的是字符串，
+// 这里判的是数，所以「混型列」这一项本库不提供——`"12abc"` 能不能解析成数字
+// 属于 CSV 层的事，纯数接口看不见）：
+//   - 缺失用**哨兵值**表示：|x| > 1e300 视为缺失（导入时把空串写成 1e308）。
+//     1e300 已经远超任何真实测量值（哪怕是金额），阈值放在这里是为了让
+//     哨兵写歪一点（1e301 / 1e307 / 1e308）也照样被认出来。阈值是严格大于，
+//     所以 1e300 本身算有效值；反过来，1e99 这种「少写一位」的哨兵**认不出来**，
+//     导入层必须写 1e308——这是本库的口径边界，不是可以猜的事。
+//   - 离群是 Tukey fences：x < Q1 − 1.5·IQR 或 x > Q3 + 1.5·IQR，
+//     分位用 R-7 线性插值（与 `stats.stat_quantile` 同一把尺子）。
+//   - IQR = 0（过半数值相同 / 常数列）时**不判离群**：此时任何非众数值都会
+//     被围栏判成离群，报出来的数是噪声不是信号。返回里 `degenerate` 为 true，
+//     围栏退化成 Q1/Q3 本身，count 给 0。
+//   - 重复行是**逐元素精确相等**（含缺失哨兵：两行都缺同一列 → 算重复）。
+//     引擎那边是对字符串做哈希；数值侧没有哈希，只能 O(n²) 两两比 —— n 上千
+//     就慢，但体检本来就该在建模前的小表上做。
+//
+// 本库不做判断、不下结论：离群不等于错值（真实的长尾就是这样），
+// 缺失不等于要删。它只把「哪里可疑、第几行」摊开给人和下游看。
+
+import "stats.lume" as stats;
+
+export let QC_VERSION = "0.1.0";
+
+// 缺失哨兵阈值（严格大于才算缺失）。
+let QC_MISS: float = 1e300;
+// 离群值只列前这么多个，避免一次吐出整列。
+let QC_LIST_MAX: int = 10;
+
+func qc_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+func qc_ok(m: map): bool {
+  return get(m, "ok", false);
+}
+
+// 缺失哨兵判定：|x| > 1e300。注意 NaN 不落在这里（NaN 的比较全假），
+// 出现 NaN 说明上游算坏了，应该在上游拦住，而不是在体检里当缺失。
+export func qc_is_missing(x: float): bool {
+  return x > QC_MISS or x < 0.0 - QC_MISS;
+}
+
+export func qc_missing_count(xs: float[]): int {
+  let c: int = 0;
+  for (x in xs) {
+    if (qc_is_missing(float(x))) { c = c + 1; }
+  }
+  return c;
+}
+
+// 去掉缺失后的可用值，保持原顺序（离群的行号要对得上原表，所以顺序不能动）。
+export func qc_valid(xs: float[]): float[] {
+  let out: float[] = [];
+  for (x in xs) {
+    let v: float = float(x);
+    if (not qc_is_missing(v)) { push(out, v); }
+  }
+  return out;
+}
+
+// Tukey 围栏：Q1/Q3（R-7）、IQR、上下界。
+//
+// IQR = 0 时围栏退化成 Q1/Q3（不含）并把 `degenerate` 置真、count 由调用方给 0。
+// 少于 2 个可用值时不给围栏（Q1/Q3 在 n=1 上没有意义）。
+export func qc_fences(xs: float[]): map {
+  let v: float[] = qc_valid(xs);
+  let nv: int = len(v);
+  if (nv < 2) {
+    let bad: map = qc_fail("need at least 2 valid values", len(xs));
+    return bad;
+  }
+  let q1: float = stats.stat_quantile(v, 0.25);
+  let q3: float = stats.stat_quantile(v, 0.75);
+  let iqr: float = q3 - q1;
+  let deg: bool = iqr <= 0.0;
+  let low: float = q1 - 1.5 * iqr;
+  let high: float = q3 + 1.5 * iqr;
+  if (deg) { low = q1; high = q3; }
+  return {
+    "ok": true,
+    "n": len(xs),
+    "n_valid": nv,
+    "q1": q1,
+    "q3": q3,
+    "iqr": iqr,
+    "low": low,
+    "high": high,
+    "degenerate": deg,
+  };
+}
+
+// 离群清点。`positions` 是**1 起的行号**（与 R 的 which() 对齐，方便对锚点），
+// 最多列 QC_LIST_MAX 个；`truncated` 说明还有更多没列出来。
+export func qc_outliers(xs: float[]): map {
+  let f: map = qc_fences(xs);
+  if (not qc_ok(f)) { return f; }
+  let deg: bool = get(f, "degenerate", false);
+  let n: int = len(xs);
+  let low: float = get(f, "low", 0.0);
+  let high: float = get(f, "high", 0.0);
+  let cnt: int = 0;
+  let vals: float[] = [];
+  let pos: int[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let x: float = float(xs[i]);
+    if (qc_is_missing(x)) { continue; }
+    if (x < low or x > high) {
+      cnt = cnt + 1;
+      if (len(vals) < QC_LIST_MAX) {
+        push(vals, x);
+        push(pos, i + 1);
+      }
+    }
+  }
+  if (deg) {
+    return {
+      "ok": true,
+      "n": n,
+      "count": 0,
+      "values": vals,
+      "positions": pos,
+      "low": low,
+      "high": high,
+      "degenerate": true,
+      "truncated": false,
+    };
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "count": cnt,
+    "values": vals,
+    "positions": pos,
+    "low": low,
+    "high": high,
+    "degenerate": false,
+    "truncated": cnt > len(vals),
+  };
+}
+
+// 单列全量画像：缺失 + 分布 + 围栏 + 离群。
+//
+// 少于 2 个可用值就整体失败（sd / Q3 / 围栏在 n=1 上都没有定义，
+// 与其返回一堆 0 让人误读，不如直接说这列没法定量）。
+export func qc_profile(xs: float[]): map {
+  let v: float[] = qc_valid(xs);
+  let nv: int = len(v);
+  if (nv < 2) {
+    let bad: map = qc_fail("need at least 2 valid values", len(xs));
+    return bad;
+  }
+  let f: map = qc_fences(xs);
+  let o: map = qc_outliers(xs);
+  let vmin: float = float(v[0]);
+  let vmax: float = float(v[0]);
+  for (x in v) {
+    let xv: float = float(x);
+    if (xv < vmin) { vmin = xv; }
+    if (xv > vmax) { vmax = xv; }
+  }
+  let ov: float[] = get(o, "values", []);
+  let op: int[] = get(o, "positions", []);
+  return {
+    "ok": true,
+    "n": len(xs),
+    "missing": qc_missing_count(xs),
+    "n_valid": nv,
+    "mean": stats.stat_mean(v),
+    "median": stats.stat_median(v),
+    "sd": stats.stat_sd(v),
+    "min": vmin,
+    "max": vmax,
+    "q1": get(f, "q1", 0.0),
+    "q3": get(f, "q3", 0.0),
+    "iqr": get(f, "iqr", 0.0),
+    "low": get(f, "low", 0.0),
+    "high": get(f, "high", 0.0),
+    "degenerate": get(f, "degenerate", false),
+    "outliers": get(o, "count", 0),
+    "out_values": ov,
+    "out_positions": op,
+    "out_truncated": get(o, "truncated", false),
+  };
+}
+
+// 两行逐元素精确相等（缺失哨兵 == 缺失哨兵 为真，与「同一格两次都空」同义）。
+func qc_rows_equal(a: float[], b: float[]): bool {
+  if (len(a) != len(b)) { return false; }
+  let same: bool = true;
+  for (let k = 0; k < len(a); k = k + 1) {
+    if (float(a[k]) != float(b[k])) { same = false; }
+  }
+  return same;
+}
+
+// 完全重复行清点：dups = 行数 − 唯一行数，first_dup 是**第一个重复行**的 1 起行号
+// （0 表示没有重复）。O(n²) 比较，见头注。
+export func qc_duplicate_rows(rows: float[][]): map {
+  let n: int = len(rows);
+  if (n == 0) {
+    let bad: map = qc_fail("need at least 1 row", 0);
+    return bad;
+  }
+  let nc: int = len(rows[0]);
+  if (nc == 0) {
+    let bad2: map = qc_fail("rows must have at least 1 column", n);
+    return bad2;
+  }
+  for (r in rows) {
+    if (len(r) != nc) {
+      let ragged: map = qc_fail("rows must all have the same number of columns", n);
+      return ragged;
+    }
+  }
+  let dups: int = 0;
+  let first: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let hit: bool = false;
+    for (let j = 0; j < i; j = j + 1) {
+      if (not hit) {
+        if (qc_rows_equal(rows[i], rows[j])) { hit = true; }
+      }
+    }
+    if (hit) {
+      dups = dups + 1;
+      if (first == 0) { first = i + 1; }
+    }
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "cols": nc,
+    "unique": n - dups,
+    "dups": dups,
+    "first_dup": first,
+  };
+}
+
+// 整表体检：每列一个 `qc_profile`（挂上列名），加上重复行块。
+//
+// 某列可用值 < 2 时只让**那一列**的画像 ok:false，并在 `unusable` 里列出列名——
+// 一张表里有一列全空，不该让整份报告作废（沿用 bland 的 missing 约定）。
+export func qc_report(rows: float[][], names: string[]): map {
+  let d: map = qc_duplicate_rows(rows);
+  if (not qc_ok(d)) { return d; }
+  let nc: int = get(d, "cols", 0);
+  let n: int = get(d, "n", 0);
+  if (len(names) != nc) {
+    let bad: map = qc_fail("names must have one entry per column", n);
+    return bad;
+  }
+  let cols: map[] = [];
+  let skip: string[] = [];
+  for (let c = 0; c < nc; c = c + 1) {
+    let xs: float[] = [];
+    for (r in rows) { push(xs, float(r[c])); }
+    let p: map = qc_profile(xs);
+    let pv: map = p;
+    put(pv, "name", names[c]);
+    push(cols, pv);
+    if (not qc_ok(p)) { push(skip, names[c]); }
+  }
+  return {
+    "ok": true,
+    "rows": n,
+    "cols": nc,
+    "duplicates": d,
+    "columns": cols,
+    "unusable": skip,
+  };
+}

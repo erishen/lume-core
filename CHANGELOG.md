@@ -7,6 +7,22 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/qc.lume` v0.1.0：数据质量体检（缺失 / Tukey 离群 / 完全重复行）**。
+  medical-stats 的「数据体检」此前只有字符串版（`engine/quality.lume` 吃 CSV）。
+  本库把它重写成纯数接口：`qc_missing_count`、`qc_valid`、`qc_fences`、`qc_outliers`、
+  `qc_profile`、`qc_duplicate_rows`、`qc_report`。
+  口径钉死四处：缺失哨兵 1e308、判定阈值 `|x| > 1e300`（**1e99 这种少写一位的认不出来**，
+  导入层必须写 1e308）；Tukey 围栏用 R-7 分位，**IQR = 0 时不判离群**（常数列上
+  任何非众数值都会被判成离群）；重复行逐元素精确相等（两行都缺同一列算重复）；
+  重复检测 O(n²)，数值侧没有哈希可用。
+  锚点：R 4.5.2、n=200（血糖/年龄/NIHSS，2/1/0 个缺失 + 3/6/1 个围栏外），
+  第 10 行复制到 61/121/152 造 3 个重复行 → dups 3、unique 197、first_dup 61，
+  复制出来的年龄 103.11 同时被算成 4 个离群：重复行与离群各自数一遍，是这份报告最
+  容易被误读的地方，测试把这条写死。
+  交叉验证：mean/median/sd/Q1/Q3 与 `stats` 逐位相同、Σ(x−mean)=0、离群计数守恒、
+  第 61 行与第 10 行逐元素相等。
+  明说没做的：混型列检测（CSV 层的事）、MCAR/MAR 判断、离群处置建议。
+  门禁 `tests/qc_backends.sh` 已进 `make lib-backends`（33 个库，131 条断言）。
 - **`lib/diag.lume` v0.1.0：OLS 回归诊断（杠杆 / Cook / DW / BP / VIF）**。
   `glm.lume` 给 β 与 SE，但不回答「这个模型能不能信」。本库补齐诊断面：
   `dg_ols`、`dg_leverage`、`dg_std_resid`、`dg_cooks`、`dg_durbin_watson`、
