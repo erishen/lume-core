@@ -6,6 +6,8 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-20
+
 ### Added
 - **`lib/hcse.lume` v0.1.0：异方差与聚类稳健协方差（HC0–HC3 / CR0–CR1 + 联合 Wald）**。
   `glm`/`diag` 给的所有 SE 都是经典（同方差）SE：MSE·(X'X)⁻¹。
