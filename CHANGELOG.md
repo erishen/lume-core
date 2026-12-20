@@ -7,6 +7,49 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/ordinal.lume` v0.1.0：有序累积 logit（比例优势）回归 + 平行线 LM 检验**。
+  mRS、NYHA、Likert、TNM 分期这类**有序评级**结局，既不能当连续变量跑 OLS
+  （等级间距没有意义），也不该拆成多个二分类（丢信息、各切点各拟合一套系数、
+  没法给一个"总体效应"）。本库补的是这一层：`P(Y≤k|x) = expit(θ_k − x'β)`，
+  β 一个、阈值 J−1 个。入口 `or_fit(X, y, J)` / `or_fit_named`、预测
+  `or_cumprobs` / `or_probs`、逐观测分数 `or_scores`、面包 `or_bread_inv`、
+  平行线检验 `or_po_test`、以及 `or_information` / `or_gradient` / `or_loglik`；
+  拟合结果给 beta / theta / se / threshold_se / z / p / CI / `odds_ratio`=exp(β) /
+  `or_high`=exp(−β) / loglik / null_loglik / lr_chi2 / lr_df / lr_p / AIC /
+  iterations / monotone。
+  **三条契约写进头注**：① **`X` 里不要放截距列**——阈值 θ 已经吸收位置，放常数列
+  即不可识别（与 `glm.lume` 的「X[i][0]=1.0」约定正相反，这是最容易被误用的一点）；
+  ② 阈值**不重参数化**（直接估 θ，与 `MASS::polr` 的 zeta 同尺度同符号），代价是
+  迭代中可能阈值交叉，此时 `monotone:false` + `ok:false`，不会给出负概率；
+  ③ 方向**双给**——β>0 是「x 越大越倾向低等级」，哪个方向"对"取决于结局编码。
+  推断用**解析梯度 + 解析观测信息阵**（ββ / βθ / θθ 三块，θθ 只连相邻切点），
+  比引擎（`medical-stats/engine/ordinal.lume`：数值 Hessian + Levenberg 阻尼、
+  每步 O(K²) 次似然求值）快一个量级、也更准。
+  **平行线检验用 LM 分数检验而不是 Brant**：扩展模型（每切点一套 β）在受限点上
+  只求一次梯度与信息阵，`U'A⁻¹U ~ χ²((J−2)p)`；Brant 的统计量是方差差式、
+  不保证半正定——同一份强违反数据上 `brant` 包给 **−252.76（p=1）**，负 χ² 没法报。
+  与稳健方差组合必须走 v0.1.1 的 `rb_sandwich_at` / `rb_cluster_at`：累积模型的
+  面包不是某个权重向量的 X'WX，`rb_sandwich(X, ww, ...)` 那份 ww 在这里没有对应物；
+  hc2/hc3 也不要（帽子阵不是 X(X'WX)⁻¹X' 这一支）。
+  锚点：β/θ/se/logLik 对 `polr(control=list(reltol=1e-14, maxit=200))`；
+  **参数容差只能收 1e-6**——polr 默认 reltol=1e-6 时解处梯度还有 6e-4、参数差到
+  第 5–6 位，即便收到 1e-14 梯度仍有 ~1e-6，所以更硬的锚点是「解处梯度 ≈0」
+  （本库 ~1e-14）与闭式空模型似然 `Σ n_k ln(n_k/n)`；解析信息阵 25 个元素对
+  `optimHess` 的负 Hessian（在 polr 的参数点上比，相对偏差 ≤6e-6）；概率对
+  `predict(type="probs")`；分数 / 面包 / HC0 / HC1 / CR0 / CR1 对 R 里按
+  `s_i=(g_{k−1}−g_k)/π_k` 独立手算的 `B M B`（这条路不经过本库任何函数）；
+  平行线统计量对 R 侧自写的数值梯度 + 数值信息阵（data O 1.26453610450225、
+  强违反 data V 130.301364529352）。
+  门禁 `tests/ordinal_backends.sh` 已进 `make lib-backends`（25 个库，99 条断言）。
+- **`lib/robust.lume` v0.1.1：加「外部面包」入口 `rb_sandwich_at` / `rb_cluster_at`**。
+  v0.1.0 的三明治只认 X'WX 型面包（GLM），而有序累积 logit、Cox、混合模型的面包
+  都不是某个权重向量的 X'WX——每个观测同时落在多个切点/风险集上，`rb_sandwich`
+  那份 `ww` 在那里没有对应物。新入口把面包与 meat 拆开交给调用方：
+  `rb_sandwich_at(B, M)` 只做 `B M B` 与有限性检查（φ 由调用方先乘进 M），
+  `rb_cluster_at(X, B, s, g, kind, phi)` 做簇和 → M → B M B；
+  `rb_cluster` 退化为「算面包 + 委托」的薄包装，行为与 v0.1.0 一致。
+  面包尺寸与 p 不符时回 `ok:false` / `bread is not p x p`，不静默算。
+  测试补了 7 条：新入口与内建路径逐位一致（1e-14），错尺寸面包被拦。
 - **`lib/robust.lume` v0.1.0：稳健（三明治）方差 —— HC0–HC3 + 聚类 + 过度离散 φ**。
   补的是「这篇论文的 se 到底该报哪个」这一层。`lib/glm.lume` 只有 HC0，且
   binomial / poisson 的 dispersion 写死 1，而这恰好是医学稿子最常被挑的两处：
