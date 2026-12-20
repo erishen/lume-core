@@ -1,0 +1,370 @@
+// hcse.lume — OLS 的异方差稳健与聚类稳健协方差（纯数接口，无 IO）。
+//
+// `glm.lume` 与 `diag.lume` 给出的 SE 都是**经典**（同方差）SE：
+//   V_classical = MSE · (X'X)⁻¹，其中 MSE = SSE/(n−p)。
+// 它假定了 Var(u_i) 对所有 i 相同。只要残差随自变量放大（收入、剂量、住院天数几乎总是这样），
+// 经典 SE 就会**偏小**，t 值虚高、CI 偏窄、p 值偏乐观——这不是「小瑕疵」，
+// 一个本该 p=0.08 的系数会被报成 p=0.01，然后变成论文里的主要结论。
+//
+// 本库给三组替代口径，全部来自 sandwich 估计量 (X'X)⁻¹ · meat · (X'X)⁻¹：
+//
+//   HC0（White 1980）      meat = Σ u_i² x_i x_i'
+//   HC1（Stata 的 robust） = HC0 · n/(n−p)
+//   HC2                     meat = Σ u_i²/(1−h_i) · x_i x_i'
+//   HC3                     meat = Σ u_i²/(1−h_i)² · x_i x_i'
+//   CR0（聚类）             meat = Σ_g s_g s_g'，s_g = Σ_{i∈g} u_i x_i
+//   CR1（聚类 + 校正）      = CR0 · G/(G−1) · (n−1)/(n−p)
+//
+// 选哪个？说清楚，不留「看情况」：
+//   · 只有异方差、样本不小 → **HC1**（默认选择，有限样本校正，最常被审稿人认）。
+//   · 有高杠杆点（h_i 接近 1）→ **HC3**。HC2/HC3 的本质是给每个观测按 1/(1−h_i) 加权，
+//     杠杆越高的点残差被放大得越厉害，因为「模型为它弯了腰」，它的 u_i 本身被压小了。
+//     这也是 HC3 在 h→1 时会**爆炸**的原因：那不是 bug，是提醒你这个点单独决定了一个系数。
+//   · 观测按医院/科室/地区成团相关（同一个病人的多次测量、同一家医院的病人）→ **CR1**，
+//     而且聚类层级要选**政策/暴露发生的那一层**，不是随便找一列 ID。
+//   · HC0 只用来做参照和教学：无校正，在小样本里几乎总是偏小，别拿它当最终结果。
+//
+// 口径与坑（逐条对齐 R 的 `sandwich::vcovHC` / `vcovCL` / `lmtest::coeftest`）：
+//   ① **X 必须自己带截距列**（第一列全 1.0），与 `glm.lume`、`diag.lume` 一致；
+//      不带截距时 classical 与 robust 的差别会被截距项吸收，读数完全变形。
+//   ② p 值用 t(n−p) 双侧（`lmtest::coeftest` 默认），**Wald 联合检验用 χ²(k) 而不是 F**
+//      （`lmtest::waldtest` 默认给 F，数值不同，别把两者混着报）。
+//   ③ 聚类稳健的 p 值这里仍用 t(n−p)，而文献（Cameron–Miller）建议 G 少时用 t(G−1)：
+//      G < 30 左右时真实拒绝率会高于名义水平。本库只做点估计与 SE，p 值请自行按 G 调整。
+//   ④ HC0/HC1/CR0/CR1 的 meat 只依赖残差；HC2/HC3 还依赖杠杆 h，
+//      而 h 只由 X 决定——所以 HC2/HC3 在**同一个设计**下是可比的，跨设计不可比。
+//   ⑤ 正规方程求 β 与 (X'X)⁻¹ 继承 `diag.lume` 的病态风险：自变量量级差 10⁶ 以上先标准化。
+//   ⑥ 稳健 SE 修的是**方差**，不修**函数形式**：遗漏变量、非线性、内生性它一概不管。
+//      换个稳健 SE 就以为模型「稳健」了，是这套方法最常见的误用。
+
+import "stats.lume" as stats;
+import "diag.lume" as dg;
+
+export let HCSE_VERSION = "0.1.0";
+
+let HC_SINGULAR: float = 1e-14;
+
+func hc_fail(reason: string): map {
+  return {"ok": false, "reason": reason};
+}
+
+// 数组不能下标赋值（见 Known issues），换行一律重建整表。
+func hc_setrow(M: float[][], idx: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let i = 0; i < len(M); i = i + 1) {
+    if (i == idx) { push(out, row); } else { push(out, M[i]); }
+  }
+  return out;
+}
+
+// Gauss–Jordan 求逆（部分主元）。奇异 → ok:false，**不**除零：
+// `linalg.mat_inv` 在奇异矩阵上是除零致命，Wald 检验必须能软失败
+// （共线的两个系数做联合检验时，子矩阵本来就可能是奇异的）。
+func hc_inv(a: float[][]): map {
+  let p: int = len(a);
+  let m: float[][] = [];
+  for (let i = 0; i < p; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      push(row, a[i][j]);
+    }
+    for (let k = 0; k < p; k = k + 1) {
+      if (k == i) { push(row, 1.0); } else { push(row, 0.0); }
+    }
+    push(m, row);
+  }
+  for (let c = 0; c < p; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(m[c][c]);
+    for (let r = c + 1; r < p; r = r + 1) {
+      let v: float = abs(m[r][c]);
+      if (v > best) {
+        best = v;
+        piv = r;
+      }
+    }
+    if (best < HC_SINGULAR) {
+      return hc_fail("matrix is singular: drop redundant coefficients before the joint test");
+    }
+    if (piv != c) {
+      let tmp: float[] = m[c];
+      m = hc_setrow(m, c, m[piv]);
+      m = hc_setrow(m, piv, tmp);
+    }
+    let d: float = m[c][c];
+    let nr: float[] = [];
+    for (let j2 = 0; j2 < 2 * p; j2 = j2 + 1) {
+      push(nr, m[c][j2] / d);
+    }
+    m = hc_setrow(m, c, nr);
+    for (let r2 = 0; r2 < p; r2 = r2 + 1) {
+      if (r2 != c) {
+        let f: float = m[r2][c];
+        if (f != 0.0) {
+          let rr: float[] = [];
+          for (let j3 = 0; j3 < 2 * p; j3 = j3 + 1) {
+            push(rr, m[r2][j3] - f * m[c][j3]);
+          }
+          m = hc_setrow(m, r2, rr);
+        }
+      }
+    }
+  }
+  let inv: float[][] = [];
+  for (let i2 = 0; i2 < p; i2 = i2 + 1) {
+    let row2: float[] = [];
+    for (let j4 = 0; j4 < p; j4 = j4 + 1) {
+      push(row2, m[i2][p + j4]);
+    }
+    push(inv, row2);
+  }
+  return {"ok": true, "inv": inv};
+}
+
+// (X'X)⁻¹ · meat · (X'X)⁻¹，meat 以行优先平铺传入（长度 p·p）。
+func hc_sandwich(inv: float[][], meat: float[], p: int): float[][] {
+  let out: float[][] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < p; b = b + 1) {
+      let s: float = 0.0;
+      for (let c = 0; c < p; c = c + 1) {
+        for (let d = 0; d < p; d = d + 1) {
+          s = s + inv[a][c] * meat[c * p + d] * inv[d][b];
+        }
+      }
+      push(row, s);
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+func hc_scale(V: float[][], f: float, p: int): float[][] {
+  let out: float[][] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < p; b = b + 1) {
+      push(row, V[a][b] * f);
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+// HC0/HC1/HC2/HC3 的 meat。HC2/HC3 的权重按 1/(1−h_i) 放大——
+// 杠杆高意味着模型为了贴住这个点弯了腰，所以它的残差被压小了，得放大回来。
+func hc_meat_hc(X: float[][], resid: float[], h: float[], n: int, p: int, kind: string): float[] {
+  let out: float[] = [];
+  let w2: bool = kind == "HC2";
+  let w3: bool = kind == "HC3";
+  for (let c = 0; c < p; c = c + 1) {
+    for (let d = 0; d < p; d = d + 1) {
+      let s: float = 0.0;
+      for (let i = 0; i < n; i = i + 1) {
+        let w: float = resid[i] * resid[i];
+        if (w2) {
+          w = w / (1.0 - h[i]);
+        }
+        if (w3) {
+          let one_mh: float = 1.0 - h[i];
+          w = w / (one_mh * one_mh);
+        }
+        s = s + w * X[i][c] * X[i][d];
+      }
+      push(out, s);
+    }
+  }
+  return out;
+}
+
+// 聚类 meat：Σ_g (Σ_{i∈g} u_i x_i)(Σ_{i∈g} u_i x_i)'。
+// 关键在于**先按簇求和再平方**：簇内残差同向时它们互相叠加而不是互相抵消，
+// 这正是「成团相关」让普通 SE 失效、也让聚类 SE 变大的来源。
+func hc_meat_cluster(X: float[][], resid: float[], ids: int[], n: int, p: int): map {
+  let gids: int[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let seen: bool = false;
+    for (let j = 0; j < len(gids); j = j + 1) {
+      if (gids[j] == ids[i]) { seen = true; }
+    }
+    if (not seen) { push(gids, ids[i]); }
+  }
+  let G: int = len(gids);
+  let out: float[] = [];
+  for (let c = 0; c < p; c = c + 1) {
+    for (let d = 0; d < p; d = d + 1) {
+      let s: float = 0.0;
+      for (let a = 0; a < G; a = a + 1) {
+        let sc: float = 0.0;
+        let sd: float = 0.0;
+        for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+          if (ids[i2] == gids[a]) {
+            sc = sc + resid[i2] * X[i2][c];
+            sd = sd + resid[i2] * X[i2][d];
+          }
+        }
+        s = s + sc * sd;
+      }
+      push(out, s);
+    }
+  }
+  return {"meat": out, "G": G};
+}
+
+// 由 V 出 SE / t / 双侧 p（t(n−p)），并打包返回。G 只在聚类口径下有意义，其余传 0。
+func hc_finish(V: float[][], beta: float[], n: int, p: int, df: float, kind: string, G: int): map {
+  let se: float[] = [];
+  let t: float[] = [];
+  let pv: float[] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let v: float = V[a][a];
+    let s: float = 0.0;
+    if (v > 0.0) { s = sqrt(v); }
+    push(se, s);
+    let tv: float = 0.0;
+    if (s > 0.0) { tv = beta[a] / s; }
+    push(t, tv);
+    push(pv, stats.stat_t_p(tv, df));
+  }
+  return {
+    "ok": true,
+    "kind": kind,
+    "n": n,
+    "p": p,
+    "df": df,
+    "G": G,
+    "beta": beta,
+    "vcov": V,
+    "se": se,
+    "t": t,
+    "p_value": pv
+  };
+}
+
+// 异方差稳健协方差。kind ∈ "classical" | "HC0" | "HC1" | "HC2" | "HC3"。
+// "classical" 在这里也提供，是为了让「稳健 vs 经典」的比较不必跨库、不必自己乘 MSE。
+export func hc_vcov(X: float[][], y: float[], kind: string): map {
+  let valid: bool = false;
+  if (kind == "classical") { valid = true; }
+  if (kind == "HC0") { valid = true; }
+  if (kind == "HC1") { valid = true; }
+  if (kind == "HC2") { valid = true; }
+  if (kind == "HC3") { valid = true; }
+  if (not valid) {
+    return hc_fail("kind must be one of classical, HC0, HC1, HC2, HC3");
+  }
+  let o: map = dg.dg_ols(X, y);
+  if (not get(o, "ok", false)) {
+    return o;
+  }
+  let n: int = int(get(o, "n", 0));
+  let p: int = int(get(o, "p", 0));
+  let beta: float[] = get(o, "beta", []);
+  let resid: float[] = get(o, "resid", []);
+  let inv: float[][] = get(o, "inv_xtx", []);
+  let mse: float = get(o, "mse", 0.0);
+  let df: float = float(n - p);
+  let V: float[][] = [];
+  if (kind == "classical") {
+    for (let a = 0; a < p; a = a + 1) {
+      let row: float[] = [];
+      for (let b = 0; b < p; b = b + 1) {
+        push(row, mse * inv[a][b]);
+      }
+      push(V, row);
+    }
+    return hc_finish(V, beta, n, p, df, kind, 0);
+  }
+  let lev: map = dg.dg_leverage(X);
+  if (not get(lev, "ok", false)) {
+    return lev;
+  }
+  let h: float[] = get(lev, "h", []);
+  let meat: float[] = hc_meat_hc(X, resid, h, n, p, kind);
+  V = hc_sandwich(inv, meat, p);
+  if (kind == "HC1") {
+    let f: float = float(n) / df;
+    V = hc_scale(V, f, p);
+  }
+  return hc_finish(V, beta, n, p, df, kind, 0);
+}
+
+// 聚类稳健协方差。kind ∈ "CR0" | "CR1"（CR1 = CR0 · G/(G−1) · (n−1)/(n−p)，即 sandwich::vcovCL 的默认校正）。
+// cluster 是**每行一个簇 ID**（任意整数，不要求 0..G−1，也不要求连续或有序）。
+export func hc_vcov_cluster(X: float[][], y: float[], cluster: int[], kind: string): map {
+  let cr0: bool = kind == "CR0";
+  let cr1: bool = kind == "CR1";
+  if (not cr0) {
+    if (not cr1) {
+      return hc_fail("kind must be CR0 or CR1");
+    }
+  }
+  let o: map = dg.dg_ols(X, y);
+  if (not get(o, "ok", false)) {
+    return o;
+  }
+  let n: int = int(get(o, "n", 0));
+  let p: int = int(get(o, "p", 0));
+  if (len(cluster) != n) {
+    return hc_fail("cluster must have exactly one id per row");
+  }
+  let beta: float[] = get(o, "beta", []);
+  let resid: float[] = get(o, "resid", []);
+  let inv: float[][] = get(o, "inv_xtx", []);
+  let df: float = float(n - p);
+  let mc: map = hc_meat_cluster(X, resid, cluster, n, p);
+  let meat: float[] = get(mc, "meat", []);
+  let G: int = int(get(mc, "G", 0));
+  if (G < 2) {
+    return hc_fail("need at least 2 clusters (with one cluster the meat cannot be estimated)");
+  }
+  let V: float[][] = hc_sandwich(inv, meat, p);
+  if (cr1) {
+    let f: float = (float(G) / float(G - 1)) * (float(n - 1) / df);
+    V = hc_scale(V, f, p);
+  }
+  return hc_finish(V, beta, n, p, df, kind, G);
+}
+
+// 所有斜率（beta[1..p−1]）联合为零的 Wald 检验：W = b' V⁻¹ b ~ χ²(k)，k = p−1。
+// 刻意**不用 F**：稳健协方差不保证与 F 的假设相容，χ² 是 sandwich 文献的默认口径。
+// 也刻意只支持「截距之外全部为零」这一种假设——支持任意线性约束会把本库变成一个小型假设检验框架，
+// 而调用方真正想问的九成就是「这组自变量合起来有没有用」。
+export func hc_wald_slopes(beta: float[], vcov: float[][]): map {
+  let p: int = len(beta);
+  if (len(vcov) != p) {
+    return hc_fail("vcov must be len(beta) rows");
+  }
+  let k: int = p - 1;
+  if (k < 1) {
+    return hc_fail("need at least one slope (beta[0] is read as the intercept)");
+  }
+  let sub: float[][] = [];
+  for (let a = 0; a < k; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < k; b = b + 1) {
+      push(row, vcov[a + 1][b + 1]);
+    }
+    push(sub, row);
+  }
+  let iv: map = hc_inv(sub);
+  if (not get(iv, "ok", false)) {
+    return iv;
+  }
+  let inv: float[][] = get(iv, "inv", []);
+  let chi2: float = 0.0;
+  for (let a2 = 0; a2 < k; a2 = a2 + 1) {
+    for (let b2 = 0; b2 < k; b2 = b2 + 1) {
+      chi2 = chi2 + beta[a2 + 1] * inv[a2][b2] * beta[b2 + 1];
+    }
+  }
+  let dfw: float = float(k);
+  return {
+    "ok": true,
+    "chi2": chi2,
+    "df": dfw,
+    "p": stats.stat_chisq_p(chi2, dfw),
+    "k": k
+  };
+}
