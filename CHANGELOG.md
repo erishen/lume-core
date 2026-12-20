@@ -7,6 +7,23 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/epi.lume` v0.1.0：率的流行病学口径（趋势 / 精确 CI / 标准化）**。
+  引擎里既没有趋势检验也没有率的标准化的纯数实现。本库补上：
+  `epi_trend_ar`（Cochran–Armitage）、`epi_rate_ci`（Poisson 精确 CI）、
+  `epi_rate_ratio`（Katz 对数 CI）、`epi_smr`、`epi_std_direct`、`epi_std_indirect`。
+  口径钉死六处：趋势检验的分值必须**事先**定（不等宽分类用序号等于假设等距，结论会反）；
+  趋势只答线性趋势，不答层间差异；率/SMR 区间走 chi-square 法（与 `poisson.test` 逐位一致，
+  O=0 下限给 0）；RR 的 Katz 近似**两组都要有事件**，0 事件直接失败而不给假装的正态区间；
+  直接标准化的 SE 用层内二项方差（只适合比例，发病率要走 Poisson 口径）；
+  标准化率只在同一套权重下可比。
+  锚点（R 4.5.2 base）：χ² 254.51372800836148（p 2.69e-57，z 15.9535）、
+  率 47/1200 → 0.0287782~0.0520834、RR 1.50139（0.94968~2.37361）、
+  SMR 62/48.3 = 1.28364（0.98416~1.64557）、直接标准化 0.243333（SE 0.013148、SR 1.022）、
+  间接标准化期望 200 / SMR 1.25 / 调整率 0.238095。
+  容差分档写进测试头注：走正态分位点的区间端点用 1e-8（`dist_normal_ppf` 在 qnorm(0.975)
+  上差 1.6e-9，是迭代反演的已知精度），chi-square 分位点仍守 1e-12。
+  明说没做的：精确条件 RR、人年口径的直接标准化、Kitagawa 分解。
+  门禁 `tests/epi_backends.sh` 已进 `make lib-backends`（34 个库，92 条断言）。
 - **`lib/qc.lume` v0.1.0：数据质量体检（缺失 / Tukey 离群 / 完全重复行）**。
   medical-stats 的「数据体检」此前只有字符串版（`engine/quality.lume` 吃 CSV）。
   本库把它重写成纯数接口：`qc_missing_count`、`qc_valid`、`qc_fences`、`qc_outliers`、

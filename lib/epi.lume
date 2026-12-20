@@ -1,0 +1,307 @@
+// epi.lume — 率的流行病学口径（纯数接口，无 IO）。
+//
+// 临床上最常见的两种比较，恰好都不是「两组均值差」：
+//   ① 「患病率随年龄层升高而上升吗？」—— 分组比例的趋势，不是两两卡方
+//   ② 「这个医院的死亡率比标准人口高吗？」—— 率要标准化之后才能跨人群比
+// 本库给这两件事的标准工具：
+//   - `epi_trend_ar`     Cochran–Armitage 趋势检验（分层比例 × 有序分值）
+//   - `epi_rate_ci`      Poisson 率的精确 CI（chi-square 法，Clopper–Pearson 的利率版）
+//   - `epi_rate_ratio`   两个率的 RR，Katz 对数 CI
+//   - `epi_smr`          标准化死亡/发病比 SMR（O/E）与精确 CI
+//   - `epi_std_direct`   直接标准化率（按标准人口权重加权）+ 二项方差 CI
+//   - `epi_std_indirect` 间接标准化（用参照人群的分层率算期望数）→ SMR + 调整率
+//
+// 口径（全部与 R 的 base 函数对齐，锚点逐位复核）：
+//   - 趋势检验用 **Cochran–Armitage 线性分**版本，与 `prop.trend.test(x, n, score=)` 同一公式：
+//       T = Σ s_i·x_i − (Σ n_i·s_i)(Σ x_i)/Σ n_i
+//       Var(T) = p̄(1−p̄)·[Σ n_i·s_i² − (Σ n_i·s_i)²/Σ n_i]
+//       z = T/√Var(T)，χ² = z² ~ χ²(1)
+//     分值是要**事先定**的（年龄中位数、剂量等级），不是事后挑的；等距分类用序号即可，
+//     但如果分类宽度不等（<40 / 40–59 / 60+），用序号等于假设等距，这一步错了结论就会反。
+//   - 率的精确 CI 走 chi-square 法：下限 χ²_{α/2, 2O}/(2E)、上限 χ²_{1−α/2, 2O+2}/(2E)，
+//     与 `poisson.test()` 的 conf.int 完全一致；O = 0 时下限为 0。
+//   - RR 的 CI 是 **Katz 对数近似**（Var(log RR) ≈ 1/a + 1/c），两组事件数都必须 > 0；
+//     有 0 事件时该用精确条件法，本库不做，直接失败而不是给个假装宽一点的正态区间。
+//   - 直接标准化的 CI 用**层内二项方差** Σ w_i²·r_i(1−r_i)/n_i / (Σ w_i)²。
+//     **这只适合患病率/比例**。发病率（分子是事件数、分母是人年）的层内方差是
+//     Poisson 的 r_i/n_i，要那套请用 `epi_rate_ci` 或 `epi_smr`，别拿这个凑。
+//   - 标准化率只在**同一套标准权重**下可比：换权重结论就会变，报告里必须写明权重来源。
+//
+// 输入都是已经算好的计数（分层事件数 / 人数 / 分值 / 参照率），
+// 分层的构造（年龄切点、人年累计）属于调用方的事。
+
+import "stats.lume" as stats;
+import "dist.lume" as dist;
+
+export let EPI_VERSION = "0.1.0";
+
+func epi_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+func epi_ok(m: map): bool {
+  return get(m, "ok", false);
+}
+
+func epi_level_ok(level: float): bool {
+  return level > 0.0 and level < 1.0;
+}
+
+func epi_alpha(level: float): float {
+  return 1.0 - level;
+}
+
+// 双侧正态分位点（1 − α/2），用来做 Wald 型区间。
+func epi_z(level: float): float {
+  return dist.dist_normal_ppf(1.0 - epi_alpha(level) / 2.0, 0.0, 1.0);
+}
+
+// Poisson 精确 CI 的公共内核：给定事件数 o 与暴露 E，返回 (lower, upper)。
+// 走 chi-square 法：χ²_{α/2,2o}/(2E) 与 χ²_{1−α/2,2o+2}/(2E)。
+// o = 0 时下限给 0（χ² 在 df = 0 上没有定义，也不该硬算）。
+func epi_poisson_ci(o: float, exposure: float, level: float): map {
+  let a: float = epi_alpha(level);
+  let lo: float = 0.0;
+  if (o > 0.0) {
+    lo = dist.dist_chisq_ppf(a / 2.0, 2.0 * o) / (2.0 * exposure);
+  }
+  let hi: float = dist.dist_chisq_ppf(1.0 - a / 2.0, 2.0 * o + 2.0) / (2.0 * exposure);
+  return {"ok": true, "lower": lo, "upper": hi};
+}
+
+// Cochran–Armitage 趋势检验：有序分层里的**比例**是否随分值单调变化。
+//
+// `scores` 是分层的分值（年龄中位数、剂量等级…），`events`/`totals` 是每层的事件数与总数。
+// 返回 z 的符号就是方向（z > 0 → 比例随分值上升），χ² = z²。
+// 这不是「两两卡方」的替代品：它只答「有没有线性趋势」，答不了「第 3 层和第 4 层差多少」。
+export func epi_trend_ar(scores: float[], events: float[], totals: float[]): map {
+  let k: int = len(scores);
+  if (len(events) != k or len(totals) != k) {
+    return epi_fail("scores, events and totals must have the same length", k);
+  }
+  if (k < 2) {
+    return epi_fail("need at least 2 strata", k);
+  }
+  let sum_e: float = 0.0;
+  let sum_n: float = 0.0;
+  let sum_se: float = 0.0;
+  let sum_sn: float = 0.0;
+  let sum_s2n: float = 0.0;
+  for (let i = 0; i < k; i = i + 1) {
+    let s: float = float(scores[i]);
+    let e: float = float(events[i]);
+    let n: float = float(totals[i]);
+    if (n <= 0.0) { return epi_fail("totals must be positive", k); }
+    if (e < 0.0 or e > n) { return epi_fail("events must lie in [0, totals]", k); }
+    sum_e = sum_e + e;
+    sum_n = sum_n + n;
+    sum_se = sum_se + s * e;
+    sum_sn = sum_sn + s * n;
+    sum_s2n = sum_s2n + s * s * n;
+  }
+  let p_bar: float = sum_e / sum_n;
+  let t: float = sum_se - sum_sn * sum_e / sum_n;
+  let v: float = sum_s2n - sum_sn * sum_sn / sum_n;
+  if (v <= 0.0) {
+    return epi_fail("scores must not all be equal (trend variance is zero)", k);
+  }
+  let var_t: float = v * p_bar * (1.0 - p_bar);
+  if (var_t <= 0.0) {
+    // 全体同结局（全患病或全不患病）：趋势无从谈起，不是 p = 1 的「无趋势」。
+    return epi_fail("all strata share the same proportion (variance is zero)", k);
+  }
+  let z: float = t / sqrt(var_t);
+  let chi2: float = z * z;
+  let dir: string = "flat";
+  if (z > 0.0) { dir = "increasing"; }
+  if (z < 0.0) { dir = "decreasing"; }
+  return {
+    "ok": true,
+    "n": k,
+    "p_bar": p_bar,
+    "T": t,
+    "var_T": var_t,
+    "z": z,
+    "chi2": chi2,
+    "df": 1.0,
+    "p": stats.stat_chisq_p(chi2, 1.0),
+    "direction": dir,
+  };
+}
+
+// Poisson 率与精确 CI：rate = events/exposure（exposure 可以是人年、人月、床位日）。
+export func epi_rate_ci(events: float, exposure: float, level: float): map {
+  if (exposure <= 0.0) { return epi_fail("exposure must be positive", 0); }
+  if (events < 0.0) { return epi_fail("events must be non-negative", 0); }
+  if (not epi_level_ok(level)) { return epi_fail("level must lie in (0, 1)", 0); }
+  let rate: float = events / exposure;
+  let ci: map = epi_poisson_ci(events, exposure, level);
+  return {
+    "ok": true,
+    "events": events,
+    "exposure": exposure,
+    "rate": rate,
+    "lower": get(ci, "lower", 0.0),
+    "upper": get(ci, "upper", 0.0),
+    "level": level,
+  };
+}
+
+// 两个率的 RR 与 Katz 对数 CI。任何一组事件数为 0 时直接失败：
+// 对数区间需要 1/a，0 事件必须走精确条件法（那是另一套算法，不在这里假装）。
+export func epi_rate_ratio(e1: float, t1: float, e0: float, t0: float, level: float): map {
+  if (t1 <= 0.0 or t0 <= 0.0) { return epi_fail("exposures must be positive", 0); }
+  if (e1 <= 0.0 or e0 <= 0.0) {
+    return epi_fail("Katz CI needs non-zero events in both groups (use an exact method)", 0);
+  }
+  if (not epi_level_ok(level)) { return epi_fail("level must lie in (0, 1)", 0); }
+  let r1: float = e1 / t1;
+  let r0: float = e0 / t0;
+  let rr: float = r1 / r0;
+  let lr: float = log(rr);
+  let se: float = sqrt(1.0 / e1 + 1.0 / e0);
+  let zc: float = epi_z(level);
+  let z: float = lr / se;
+  // stat_z_p 本身就是双侧 p，别在这里再乘 2。
+  let p: float = stats.stat_z_p(z);
+  return {
+    "ok": true,
+    "rate1": r1,
+    "rate0": r0,
+    "rr": rr,
+    "log_rr": lr,
+    "se": se,
+    "lower": exp(lr - zc * se),
+    "upper": exp(lr + zc * se),
+    "z": z,
+    "p": p,
+    "level": level,
+  };
+}
+
+// SMR（标准化死亡/发病比）= 观察数 / 期望数，期望数由参照人群分层率算出。
+// 精确 CI 与 `poisson.test(O, T = E)` 一致；E 必须 > 0。
+export func epi_smr(observed: float, expected: float, level: float): map {
+  if (expected <= 0.0) { return epi_fail("expected count must be positive", 0); }
+  if (observed < 0.0) { return epi_fail("observed count must be non-negative", 0); }
+  if (not epi_level_ok(level)) { return epi_fail("level must lie in (0, 1)", 0); }
+  let smr: float = observed / expected;
+  let ci: map = epi_poisson_ci(observed, expected, level);
+  return {
+    "ok": true,
+    "observed": observed,
+    "expected": expected,
+    "smr": smr,
+    "lower": get(ci, "lower", 0.0),
+    "upper": get(ci, "upper", 0.0),
+    "level": level,
+  };
+}
+
+// 直接标准化率：把每层的率按**标准人口权重**加权，得到「如果这套人群的年龄结构和
+// 标准人口一样，率会是多少」。
+//
+// 返回 `crude`（粗率 Σe/Σn）与 `sr`（标准化率 / 粗率）：sr 偏离 1 就说明
+// 年龄结构本身在推着粗率走。`se` 用的是层内二项方差（见头注：只适合比例）。
+export func epi_std_direct(events: float[], sizes: float[], weights: float[], level: float): map {
+  let k: int = len(events);
+  if (len(sizes) != k or len(weights) != k) {
+    return epi_fail("events, sizes and weights must have the same length", k);
+  }
+  if (k < 1) { return epi_fail("need at least 1 stratum", k); }
+  if (not epi_level_ok(level)) { return epi_fail("level must lie in (0, 1)", k); }
+  let sum_e: float = 0.0;
+  let sum_n: float = 0.0;
+  let sum_w: float = 0.0;
+  for (let i = 0; i < k; i = i + 1) {
+    let n: float = float(sizes[i]);
+    let e: float = float(events[i]);
+    let w: float = float(weights[i]);
+    if (n <= 0.0) { return epi_fail("sizes must be positive", k); }
+    if (e < 0.0 or e > n) { return epi_fail("events must lie in [0, sizes]", k); }
+    if (w < 0.0) { return epi_fail("weights must be non-negative", k); }
+    sum_e = sum_e + e;
+    sum_n = sum_n + n;
+    sum_w = sum_w + w;
+  }
+  if (sum_w <= 0.0) { return epi_fail("weights must not all be zero", k); }
+  let rates: float[] = [];
+  let num: float = 0.0;
+  let vsum: float = 0.0;
+  for (let j = 0; j < k; j = j + 1) {
+    let n2: float = float(sizes[j]);
+    let r: float = float(events[j]) / n2;
+    let w2: float = float(weights[j]);
+    push(rates, r);
+    num = num + w2 * r;
+    vsum = vsum + w2 * w2 * r * (1.0 - r) / n2;
+  }
+  let std: float = num / sum_w;
+  let var_std: float = vsum / (sum_w * sum_w);
+  let se: float = sqrt(var_std);
+  let zc: float = epi_z(level);
+  let crude: float = sum_e / sum_n;
+  let sr: float = 0.0;
+  if (crude > 0.0) { sr = std / crude; }
+  return {
+    "ok": true,
+    "n": k,
+    "crude": crude,
+    "rates": rates,
+    "std": std,
+    "se": se,
+    "lower": std - zc * se,
+    "upper": std + zc * se,
+    "sr": sr,
+    "weights_sum": sum_w,
+    "level": level,
+  };
+}
+
+// 间接标准化：用**参照人群**的分层率算出这组人的期望事件数，得到 SMR；
+// 再把 SMR 乘回参照人群的总率，得到「调整率」——这就是不同医院之间可以直接比的那个数。
+//
+// 间接标准化在层内事件数很小时比直接法稳（不需要层内率自己的方差），
+// 代价是调整率依赖参照人群的总体水平，跨参照人群不可比。
+export func epi_std_indirect(events: float[], sizes: float[], ref_rates: float[], level: float): map {
+  let k: int = len(events);
+  if (len(sizes) != k or len(ref_rates) != k) {
+    return epi_fail("events, sizes and ref_rates must have the same length", k);
+  }
+  if (k < 1) { return epi_fail("need at least 1 stratum", k); }
+  if (not epi_level_ok(level)) { return epi_fail("level must lie in (0, 1)", k); }
+  let obs: float = 0.0;
+  let exp_ct: float = 0.0;
+  let sum_n: float = 0.0;
+  for (let i = 0; i < k; i = i + 1) {
+    let n: float = float(sizes[i]);
+    let e: float = float(events[i]);
+    let r: float = float(ref_rates[i]);
+    if (n <= 0.0) { return epi_fail("sizes must be positive", k); }
+    if (e < 0.0 or e > n) { return epi_fail("events must lie in [0, sizes]", k); }
+    if (r < 0.0 or r > 1.0) { return epi_fail("ref_rates must lie in [0, 1]", k); }
+    obs = obs + e;
+    exp_ct = exp_ct + n * r;
+    sum_n = sum_n + n;
+  }
+  if (exp_ct <= 0.0) {
+    return epi_fail("expected count is zero (ref_rates are all zero in these strata)", k);
+  }
+  let smr: float = obs / exp_ct;
+  let ci: map = epi_poisson_ci(obs, exp_ct, level);
+  let ref_overall: float = exp_ct / sum_n;
+  return {
+    "ok": true,
+    "n": k,
+    "observed": obs,
+    "expected": exp_ct,
+    "smr": smr,
+    "lower": get(ci, "lower", 0.0),
+    "upper": get(ci, "upper", 0.0),
+    "ref_overall": ref_overall,
+    "adj_rate": smr * ref_overall,
+    "adj_lower": get(ci, "lower", 0.0) * ref_overall,
+    "adj_upper": get(ci, "upper", 0.0) * ref_overall,
+    "level": level,
+  };
+}
