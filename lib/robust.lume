@@ -53,7 +53,7 @@
 import "linalg.lume" as la;
 import "stats.lume" as stats;
 
-export let ROBUST_VERSION = "0.1.0";
+export let ROBUST_VERSION = "0.1.1";
 
 let RB_H_EPS: float = 1e-12;
 let RB_BIG: float = 1e300;
@@ -330,6 +330,19 @@ export func rb_sandwich(X: float[][], ww: float[], s: float[], kind: string, phi
   return out;
 }
 
+// ════════════════════════════════════════════════════════════════
+// rb_sandwich_at(B, M) — 用**外部面包**的三明治：B M B（φ 由调用方先乘进 M）
+//   给非 X'WX 型模型用：有序累积 logit（A⁻¹ 的 β 块）、Cox、混合模型等的
+//   面包不是某个 w 的 X'WX，套不进 rb_sandwich——那就把 B 和 M 各自算好，
+//   这里只负责三次相乘与有限性检查。
+// ════════════════════════════════════════════════════════════════
+export func rb_sandwich_at(B: float[][], M: float[][]): float[][] {
+  if (len(B) == 0 || len(M) == 0) { return []; }
+  let V: float[][] = la.mat_mul(la.mat_mul(B, M), B);
+  if (rb_mat_bad(V)) { return []; }
+  return V;
+}
+
 // 聚类标签去重 → 逐观测簇下标（按首次出现顺序）。
 func rb_groups(g: float[]): int[] {
   let uniq: float[] = [];
@@ -372,12 +385,18 @@ func rb_labels(g: float[], gidx: int[]): float[] {
 //   ⚠ 聚类推论的 df 是 **G−1**，不是 n−p。
 // ════════════════════════════════════════════════════════════════
 export func rb_cluster(X: float[][], ww: float[], s: float[], g: float[], kind: string, phi: float): map {
+  let p: int = rb_cols(X);
+  let B: float[][] = rb_bread(X, ww);
+  if (len(B) == 0) { return rb_fail("singular bread", len(X), p, 0); }
+  return rb_cluster_at(X, B, s, g, kind, phi);
+}
+
+export func rb_cluster_at(X: float[][], B: float[][], s: float[], g: float[], kind: string, phi: float): map {
   let n: int = len(X);
   let p: int = rb_cols(X);
   if (n == 0 || p == 0) { return rb_fail("empty input", 0, 0, 0); }
+  if (len(B) != p) { return rb_fail("bread is not p x p", n, p, 0); }
   if (len(s) != n || len(g) != n) { return rb_fail("length mismatch", n, p, 0); }
-  let B: float[][] = rb_bread(X, ww);
-  if (len(B) == 0) { return rb_fail("singular bread", n, p, 0); }
   let S: float[][] = rb_scores(X, s);
   if (len(S) != n) { return rb_fail("bad scores", n, p, 0); }
   let gidx: int[] = rb_groups(g);
