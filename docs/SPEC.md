@@ -1148,8 +1148,8 @@ print(str(abs(0 - 9223372036854775807 - 1)));  // 9.22337e+18
 - **恒返回 `float`**，与 §6.6 数学组一致；列表参数宽松（数字列表），返回值不松散。
 - **`nan` 是数据属性，不是错误**：#48 起统一为「零 σ / 零下行 / 零方差基准 / 零 β /
   零损失侧 / 零回撤 / 非正价格 / 空赢侧 / 零方差」→ **三后端均返回 `nan`**。
-- **无效参数才报错**：如 `percentile` 的 `q`、`value_at_risk` 一族的 `level` 必须
-  ∈(0,1)、`norminv` 的 `p` ∈(0,1)——解释器侧 `vm_set_error`（可 `try()` 接住），
+- **无效参数才报错**：如 `percentile` 的 `p` 必须 ∈[0,100]（见 §6.7a 该行的更正）、
+  `value_at_risk` 一族的 `level` ∈(0,1)、`norminv` 的 `p` ∈(0,1)——解释器侧 `vm_set_error`（可 `try()` 接住），
   原生侧无错误通道，返回 `nan`（同 §6.0「报错一律是运行时错误」的家族惯例）。
 - **`rolling_*` 输出前 `window−1` 个槽位为 `nan`**；`window` 是整数语义参数，运行时截断。
 - **RNG 是确定性的**：PCG32（O'Neill, XSH-RR），未 `seed()` 时用固定默认状态
@@ -1162,7 +1162,7 @@ print(str(abs(0 - 9223372036854775807 - 1)));  // 9.22337e+18
 | --- | --- | --- | --- |
 | `mean` / `variance` / `stddev` | 1 参 | `float` | 样本方差/标准差（`n−1` 分母，Welford）；`n<2` 报错 |
 | `median` | 1 参 | `float` | 排序取中位；偶数长取中间两值平均 |
-| `percentile(xs, q)` | 2 参 | `float` | 排序后线性插值（pandas 口径）；`q∈(0,1)`，越界报错/原生 `nan` |
+| `percentile(xs, p)` | 2 参 | `float` | 排序后线性插值（pandas 口径，`r = p/100·(n−1)`）；**`p∈[0,100]`**（不是 0–1，2026-12-20 更正本文档旧写法），越界报错/原生 `nan` |
 | `covariance(a, b)` / `correlation(a, b)` | 2 参 | `float` | joint-Welford；不等长报错；相关 |r|≤1 由 fuzz 断言；零方差 `nan` |
 | `linreg(xs, ys)` | 2 参 | `float` | 最小二乘斜率；零方差 `nan` |
 | `pct_change(xs)` | 1 参 | `float[]` | `x[i]/x[i−1]−1`；**首槽 `nan`**（无前值） |
