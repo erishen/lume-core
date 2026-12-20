@@ -32,6 +32,19 @@ All notable changes to Lume are documented here. The format follows
   crr 的稳健 SE 是 0.4057，本库 0.3695，小 9%，区间因此偏窄——文档与
   测试头注都写明，想要 crr / Stata `vce(robust)` 那一档得等后续版本。
 
+- **`lib/agreement.lume` v0.1.0：Bland–Altman + ICC**。补的是「两套测量能不能
+  互换」这一层：`ag_bland_altman` 给偏倚与其 95%CI、一致性界限及其 95%CI
+  （SE≈√(3SD²/n)）、界限外比例、比例偏倚回归、异方差线索、非参数 LoA 与
+  百分比口径；`ag_icc(m, model)` 给单向随机 / 双向随机 / 双向混合三档的
+  single 与 average，区间按模型选型（F 型 vs McGraw & Wong 的 A/B/ν 形）。
+  两处刻意的口径写进文档：① ICC 对系统偏倚几乎不敏感，必须和 Bland–Altman
+  并看（测试里钉了「恒高 3 个单位 ⇒ agreement 0.52 / consistency 0.91」）；
+  ② `stat_t_p` 是双尾 p，`stat_t_ppf` 的入参也是双尾——95% 区间取 0.05，
+  写成 0.025 会拿到 t_{0.9875}，带宽凭空大 18%（本轮真踩过一次）。
+  锚点：Bland–Altman 逐项对 R 重算（qt/lm/cor/quantile type=7），ICC 三档
+  点估计与区间对 R `irr::icc`（8×3 矩阵，区间 1e-6 内一致）。
+  门禁 `tests/agreement_backends.sh` 已进 `make lib-backends`。
+
 - **`lib/samplesize.lume` v0.1.0：样本量 / 效能 / 最小可检出差异**。补的是
   「**设计阶段**」这一层——此前 `lib/` 从 `dist`（分布）到 `glm`（建模）都在
   解释已有数据，没有一处回答「这个研究该收多少例」。公式是标准正态（z 检验）

@@ -1,0 +1,343 @@
+// ════════════════════════════════════════════════════════════════
+// agreement.lume — 方法间一致性（agreement）：Bland–Altman + 组内相关系数
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：同一批受试者身上两套测量（两台设备 / 两个评估者 / 新方法对老方法 /
+//       同一评分者的两次评定）能不能直接互换。**不做 CSV 解析、不做分组编码**：
+//       输入一律是平行数组（Bland–Altman）或「受试者 × 评估者」矩阵（ICC）。
+//
+// 与配对检验的分工（这是最常被混用的地方）：
+//   配对 t / Wilcoxon 问「两列有没有**系统**差异」——只答偏倚，不答个体波动；
+//   Bland–Altman     问「个体层面差多少、差值的波动能否接受」——偏倚 + 一致性界限；
+//   ICC              问「**区分受试者**的能力有多强」——相关系数型，对系统偏倚
+//                    几乎不敏感（两人一个恒高 3 个单位也能 ICC≈1），所以 ICC 高
+//                    不等于可互换，两套必须一起看。
+//
+// ════════════════════════════════════════════════════════════════
+// 一、Bland–Altman（ag_bland_altman）
+//
+//   bias      = mean(a − b)                 系统偏倚
+//   sd_diff   = sd(a − b)（n−1）            个体差值波动
+//   LoA       = bias ± 1.96·sd_diff         一致性界限，约 95% 的个体差值落在带内
+//   LoA 的 CI = LoA ± t·√(3·sd²/n)          Bland & Altman 1986/1999 的近似 SE，
+//                                           样本小时带宽和 LoA 自己一样是估计值
+//   比例偏倚  = 差值对均值的 OLS 斜率       斜率显著≠0 ⇒ 差值随测量水平变化，
+//                                           单一 LoA 不够，要按水平分层或做回归
+//   非参数 LoA= 差值的 2.5/97.5 百分位      差值偏态/有离群值时替代 1.96·SD
+//   百分比口径= 100·(a−b)/mean              测量值跨数量级时用，避免 LoA 被大值主导
+//
+// 契约：a/b 不等长按最短截断；n<3 只回 n（没法估 SD）；差值全相同（SD=0）时
+//       偏倚照给、与尺度有关的字段全部缺席（字段存在性即契约，不塞哨兵）。
+//
+// ════════════════════════════════════════════════════════════════
+// 二、ICC（ag_icc）
+//
+//   m 是「受试者 × 评估者」矩阵（每行一个受试者，每列一个评估者/重复测量）。
+//   model 决定用哪个方差分解（Shrout & Fleiss 1979 / McGraw & Wong 1996）：
+//     "1" 单向随机：评估者之间不区分（不同评估者测的不是「同一批我认为可互换
+//         的工具」，而是随机抽到的一批评分者）——只有 MSBS 与残差
+//     "2" 双向随机：评估者是随机抽的、结论想外推到「同类评估者」
+//     "3" 双向混合：评估者就是这几个、结论只对这几个成立
+//   每个 model 同时给 single（单个评估者）与 average（k 个评估者均值）两档：
+//   临床上「一次测量」看 single，「测三次取平均」看 average。
+//
+//   方差分解（双向）：SSS = k·Σ(行均值−总均值)²、SSR = n·Σ(列均值−总均值)²、
+//   SSE = SST − SSS − SSR；MSBS = SSS/(n−1)、MSJ = SSR/(k−1)、MSE = SSE/((n−1)(k−1))。
+//   单向的 MSW = (SST − SSS)/(n(k−1))。
+//
+//   区间：model "1"/"3" 用 F 型区间（MSW / MSE 当分母）；
+//         model "2" 用 McGraw & Wong 的 A/B/ν 形式（同时含 MSJ 与 MSE，
+//         因为「评估者之间有无系统差」在双向随机模型里也是随机量）。
+//   icc ≤ 0 或 ≥ 1 时区间公式退化，此时只给点估计（不塞 nan）。
+// ════════════════════════════════════════════════════════════════
+
+import "dist.lume" as dist;
+import "stats.lume" as stats;
+
+export let AGREEMENT_VERSION = "0.1.0";
+
+let AG_Z_LOA: float = 1.959963985;
+
+func ag_push(a: float[], v: float): float[] { return push(a, v); }
+
+// ─────────────── Bland–Altman ───────────────
+
+// 两套测量的 Bland–Altman 一致性分析。
+// 返回：n / mean_a / mean_b / bias / sd_diff / se / df / t / p /
+//       ci_low / ci_high / loa_low / loa_high / loa_se /
+//       loa_low_ci_low / loa_low_ci_high / loa_high_ci_low / loa_high_ci_high /
+//       n_outside / pct_outside / slope / slope_intercept / slope_se / slope_t /
+//       slope_p / hetero_rho / hetero_p / loa_np_low / loa_np_high /
+//       pct_bias / pct_sd / pct_loa_low / pct_loa_high
+export func ag_bland_altman(a: float[], b: float[]): map {
+  let n: int = len(a);
+  if (len(b) < n) { n = len(b); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+
+  let av: float[] = [];
+  let bv: float[] = [];
+  let means: float[] = [];
+  let diffs: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let x: float = float(a[i]);
+    let y: float = float(b[i]);
+    av = ag_push(av, x);
+    bv = ag_push(bv, y);
+    means = ag_push(means, 0.5 * (x + y));
+    diffs = ag_push(diffs, x - y);
+  }
+  let mean_a: float = stats.stat_mean(av);
+  let mean_b: float = stats.stat_mean(bv);
+  let bias: float = stats.stat_mean(diffs);
+  put(out, "mean_a", mean_a);
+  put(out, "mean_b", mean_b);
+  put(out, "bias", bias);
+  if (n < 3) { return out; }
+
+  let sd: float = stats.stat_sd(diffs);
+  put(out, "sd_diff", sd);
+  put(out, "loo_multiplier", AG_Z_LOA);
+
+  // 非参数 LoA 与百分比口径不依赖 SD，放到前面（退化路径也要有）
+  put(out, "loa_np_low", stats.stat_quantile(diffs, 0.025));
+  put(out, "loa_np_high", stats.stat_quantile(diffs, 0.975));
+
+  if (sd <= 0.0 || sd != sd) {
+    // 差值全相同：偏倚可算，但 LoA 退化成一条线，其余字段缺席。
+    put(out, "constant_diff", true);
+    return out;
+  }
+
+  let nf: float = float(n);
+  let se: float = sd / sqrt(nf);
+  let df: int = n - 1;
+  // 注意口径：stat_t_p 给的是**双尾** p，所以 stat_t_ppf 的入参也是双尾概率——
+  // 95% 区间的临界值取 0.05，不是 0.025（写成 0.025 会拿到 t_{0.9875}，带宽大 18%）。
+  let tc: float = stats.stat_t_ppf(0.05, float(df));
+  let tval: float = bias / se;
+  put(out, "se", se);
+  put(out, "df", df);
+  put(out, "t", tval);
+  put(out, "p", stats.stat_t_p(tval, float(df)));
+  put(out, "ci_low", bias - tc * se);
+  put(out, "ci_high", bias + tc * se);
+
+  let loa_low: float = bias - AG_Z_LOA * sd;
+  let loa_high: float = bias + AG_Z_LOA * sd;
+  let loa_se: float = sqrt(3.0 * sd * sd / nf);
+  put(out, "loa_low", loa_low);
+  put(out, "loa_high", loa_high);
+  put(out, "loa_se", loa_se);
+  put(out, "loa_low_ci_low", loa_low - tc * loa_se);
+  put(out, "loa_low_ci_high", loa_low + tc * loa_se);
+  put(out, "loa_high_ci_low", loa_high - tc * loa_se);
+  put(out, "loa_high_ci_high", loa_high + tc * loa_se);
+
+  let outside: int = 0;
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let d: float = diffs[i2];
+    if (d < loa_low || d > loa_high) { outside = outside + 1; }
+  }
+  put(out, "n_outside", outside);
+  put(out, "pct_outside", 100.0 * float(outside) / nf);
+
+  // 比例偏倚：differences ~ means 的一元 OLS
+  let mx: float = stats.stat_mean(means);
+  let sxx: float = 0.0;
+  let sxy: float = 0.0;
+  for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+    let dx: float = means[i3] - mx;
+    sxx = sxx + dx * dx;
+    sxy = sxy + dx * (diffs[i3] - bias);
+  }
+  if (sxx > 0.0 && n > 2) {
+    let slope: float = sxy / sxx;
+    let intercept: float = bias - slope * mx;
+    let sse: float = 0.0;
+    for (let i4 = 0; i4 < n; i4 = i4 + 1) {
+      let fit: float = intercept + slope * means[i4];
+      let res: float = diffs[i4] - fit;
+      sse = sse + res * res;
+    }
+    let slope_se: float = sqrt(sse / float(n - 2) / sxx);
+    let slope_t: float = 0.0;
+    if (slope_se > 0.0) { slope_t = slope / slope_se; }
+    put(out, "slope", slope);
+    put(out, "slope_intercept", intercept);
+    put(out, "slope_se", slope_se);
+    put(out, "slope_t", slope_t);
+    put(out, "slope_p", stats.stat_t_p(slope_t, float(n - 2)));
+  }
+
+  // 异方差线索：|差值| 与测量水平的相关（显著 ⇒ LoA 应随水平变）
+  if (n >= 5) {
+    let absd: float[] = [];
+    for (let i5 = 0; i5 < n; i5 = i5 + 1) {
+      let ad: float = diffs[i5];
+      if (ad < 0.0) { ad = 0.0 - ad; }
+      absd = ag_push(absd, ad);
+    }
+    let rho: float = stats.stat_spearman(absd, means);
+    put(out, "hetero_rho", rho);
+    let rp: float = 1.0;
+    if (abs(rho) < 1.0 && n > 2) {
+      let tt: float = rho * sqrt(float(n - 2) / (1.0 - rho * rho));
+      rp = stats.stat_t_p(tt, float(n - 2));
+    }
+    put(out, "hetero_p", rp);
+  }
+
+  // 百分比口径：只在所有均值都远离 0 时给
+  let pct_ok: bool = true;
+  for (let i6 = 0; i6 < n; i6 = i6 + 1) {
+    if (abs(means[i6]) < 0.000001) { pct_ok = false; }
+  }
+  if (pct_ok) {
+    let pd: float[] = [];
+    for (let i7 = 0; i7 < n; i7 = i7 + 1) {
+      pd = ag_push(pd, 100.0 * diffs[i7] / means[i7]);
+    }
+    let pb: float = stats.stat_mean(pd);
+    let ps: float = stats.stat_sd(pd);
+    put(out, "pct_bias", pb);
+    put(out, "pct_sd", ps);
+    put(out, "pct_loa_low", pb - AG_Z_LOA * ps);
+    put(out, "pct_loa_high", pb + AG_Z_LOA * ps);
+  }
+  return out;
+}
+
+// ─────────────── ICC ───────────────
+
+// 一致性 ICC。m：受试者 × 评估者矩阵；model："1"/"2"/"3"（规则见文件头）。
+// 返回：n / k / df1 / df2 / msb / msw / msj / mse / F / p /
+//       model / icc_single / icc_avg，以及（模型该给时）ci_low / ci_high。
+export func ag_icc(m: float[][], model: string): map {
+  let n: int = len(m);
+  let out: map = { n: n, model: str(model) };
+  if (n < 2) { return out; }
+  let k: int = len(m[0]);
+  for (let r = 1; r < n; r = r + 1) {
+    if (len(m[r]) < k) { k = len(m[r]); }
+  }
+  put(out, "k", k);
+  if (k < 2 || n < 3) { return out; }
+
+  let nf: float = float(n);
+  let kf: float = float(k);
+  let grand: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    for (let j = 0; j < k; j = j + 1) { grand = grand + float(m[i][j]); }
+  }
+  grand = grand / (nf * kf);
+
+  let row_mean: float[] = [];
+  let col_mean: float[] = [];
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let s: float = 0.0;
+    for (let j2 = 0; j2 < k; j2 = j2 + 1) { s = s + float(m[i2][j2]); }
+    row_mean = ag_push(row_mean, s / kf);
+  }
+  for (let j3 = 0; j3 < k; j3 = j3 + 1) {
+    let s2: float = 0.0;
+    for (let i3 = 0; i3 < n; i3 = i3 + 1) { s2 = s2 + float(m[i3][j3]); }
+    col_mean = ag_push(col_mean, s2 / nf);
+  }
+
+  let sst: float = 0.0;
+  for (let i4 = 0; i4 < n; i4 = i4 + 1) {
+    for (let j4 = 0; j4 < k; j4 = j4 + 1) {
+      let d: float = float(m[i4][j4]) - grand;
+      sst = sst + d * d;
+    }
+  }
+  let sss: float = 0.0;
+  for (let i5 = 0; i5 < n; i5 = i5 + 1) {
+    let d2: float = row_mean[i5] - grand;
+    sss = sss + kf * d2 * d2;
+  }
+  let ssr: float = 0.0;
+  for (let j5 = 0; j5 < k; j5 = j5 + 1) {
+    let d3: float = col_mean[j5] - grand;
+    ssr = ssr + nf * d3 * d3;
+  }
+  let sse: float = sst - sss - ssr;
+  if (sse < 0.0) { sse = 0.0; }
+
+  let msb: float = sss / (nf - 1.0);
+  let msj: float = ssr / (kf - 1.0);
+  let mse: float = sse / ((nf - 1.0) * (kf - 1.0));
+  let msw: float = (sst - sss) / (nf * (kf - 1.0));
+  put(out, "msb", msb);
+  put(out, "msw", msw);
+  put(out, "msj", msj);
+  put(out, "mse", mse);
+  put(out, "df1", n - 1);
+  put(out, "df2", (n - 1) * (k - 1));
+
+  let icc_single: float = 0.0;
+  let icc_avg: float = 0.0;
+  let fval: float = 0.0;
+  let df2f: float = float((n - 1) * (k - 1));
+  if (model == "1") {
+    if (msb + (kf - 1.0) * msw != 0.0) {
+      icc_single = (msb - msw) / (msb + (kf - 1.0) * msw);
+    }
+    if (msb != 0.0) { icc_avg = (msb - msw) / msb; }
+    if (msw > 0.0) { fval = msb / msw; }
+    df2f = nf * (kf - 1.0);
+  } else if (model == "3") {
+    let denom: float = msb + (kf - 1.0) * mse;
+    if (denom != 0.0) { icc_single = (msb - mse) / denom; }
+    if (msb != 0.0) { icc_avg = (msb - mse) / msb; }
+    if (mse > 0.0) { fval = msb / mse; }
+  } else {
+    let denom2: float = msb + (kf - 1.0) * mse + kf * (msj - mse) / nf;
+    if (denom2 != 0.0) { icc_single = (msb - mse) / denom2; }
+    let denom3: float = msb + (msj - mse) / nf;
+    if (denom3 != 0.0) { icc_avg = (msb - mse) / denom3; }
+    if (mse > 0.0) { fval = msb / mse; }
+  }
+  put(out, "icc_single", icc_single);
+  put(out, "icc_avg", icc_avg);
+  if (fval > 0.0) {
+    put(out, "F", fval);
+    put(out, "p", stats.stat_f_p(fval, nf - 1.0, df2f));
+  }
+
+  // —— 区间 ——
+  let ci_ok: bool = icc_single > 0.0 && icc_single < 1.0 && fval > 0.0;
+  if (model == "2") {
+    // McGraw & Wong（1996）双向随机 single 的区间
+    let a: float = kf * icc_single / (nf * (1.0 - icc_single));
+    let b: float = 1.0 + kf * icc_single * (nf - 1.0) / (nf * (1.0 - icc_single));
+    let num: float = a * msj + b * mse;
+    let den: float = 0.0;
+    if (kf > 1.0) { den = den + a * msj * a * msj / (kf - 1.0); }
+    if (df2f > 0.0) { den = den + b * mse * b * mse / df2f; }
+    if (ci_ok && den > 0.0 && num > 0.0) {
+      let v: float = num * num / den;
+      let fu: float = dist.dist_f_ppf(0.975, nf - 1.0, v);
+      let fl: float = dist.dist_f_ppf(0.975, v, nf - 1.0);
+      let mix: float = kf * msj + (kf * nf - kf - nf) * mse;
+      let lo: float = nf * (msb - fu * mse) / (fu * mix + nf * msb);
+      let hi: float = nf * (fl * msb - mse) / (mix + nf * fl * msb);
+      put(out, "ci_low", lo);
+      put(out, "ci_high", hi);
+    }
+  } else {
+    // F 型区间：L = (F/FU − 1)/(F/FU + k − 1)，U = (F/FL − 1)/(F/FL + k − 1)
+    if (ci_ok && df2f > 0.0) {
+      let fu2: float = dist.dist_f_ppf(0.975, nf - 1.0, df2f);
+      let fl2: float = dist.dist_f_ppf(0.025, nf - 1.0, df2f);
+      if (fu2 > 0.0 && fl2 > 0.0) {
+        let r1: float = fval / fu2;
+        let r2: float = fval / fl2;
+        put(out, "ci_low", (r1 - 1.0) / (r1 + kf - 1.0));
+        put(out, "ci_high", (r2 - 1.0) / (r2 + kf - 1.0));
+      }
+    }
+  }
+  return out;
+}
