@@ -34,6 +34,17 @@ trap 'kill $(cat "$tmp"/*.pid 2>/dev/null) 2>/dev/null || true; rm -rf "$tmp"' 0
 fail() { echo "FAIL gc-request-boundary-gate: $*" >&2; exit 1; }
 pass() { echo "ok   gc-request-boundary-gate: $*"; }
 
+# 客户端用 lume 自己的 http_get，所以这条门禁要求构建里有 HTTP 客户端。
+# Windows/mingw 的构建没开 LUME_HAS_HTTP（那边 serve 走另一套），http_* 直接
+# 报 "unavailable" —— 跳过而不是失败，和缺 clang / 缺 libLLVM 同一口径。
+# 探针打一个必然没人监听的端口：有 HTTP 时是连接被拒（快），没有时是能力报错。
+probe=$("$BIN" tests/gc-request-boundary-client.lume 1 2>&1 || true)
+case "$probe" in
+    *"without LUME_HAS_HTTP"*)
+        echo "ok   gc-request-boundary-gate: skipped (this build has no HTTP client)"
+        exit 0 ;;
+esac
+
 # $1 = 端口, $2 = 阈值, $3 = 标签。就绪 = 服务端打出 listening 那行（它先 bind 再打印）。
 start_server() {
     LUME_GC_REQUEST_BYTES=$2 "$BIN" tests/gc-request-boundary.lume "$1" \
