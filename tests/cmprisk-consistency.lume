@@ -1,0 +1,129 @@
+// cmprisk-consistency.lume — 竞争风险库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/cmprisk_backends.sh（或 make lib-backends）
+//
+// 覆盖：Aalen–Johansen 累积发生率的点估计 / Aalen 方差 / log(−log) 区间、
+//       两原因之和 + 全因生存 = 1 的恒等式、单原因退化成 1−KM、
+//       阶梯取点（cr_cif_at / cr_cif_ci_at）、以及四条退化路径。
+//
+// 锚点两个来源，区别写在注释里，别混为一谈：
+//   ① **R survival::survfit**（真包）：单原因场景 CIF 必须等于 1−KM，
+//      这是本库最重要的外部校验（Aalen–Johansen 在无竞争事件时就是 1−KM）。
+//   ② **R 4.5.2 里逐行重写的 Aalen 公式**（不是包）：本机没有 cmprsk /
+//      mstate，所以两原因例子的 CIF/方差是把上面的公式在 R 里独立重写一遍
+//      算出来的。它能抓住下标/累加/风险集错位这一类实现错误，但抓不到
+//      「公式本身写错了」——这一点和方法页的引用一起兜。
+//
+// 容差 1e-12：这条链只有 + − × ÷ 和 sqrt，没有迭代、没有 norminv，
+// 两端都是同一批浮点运算，实测相对差 < 1e-15。
+
+import "../lib/cmprisk.lume" as cr;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+// ── 案例 A：10 例，原因 1 在 2/5/8，原因 2 在 3/6，删失 1/4/7/9/10 ──
+// R（逐行重写公式）：t = 2 3 5 6 8
+//   cif1 = 1/9, 1/9, 0.240740740740741, 0.240740740740741, 0.41358024691358
+//   var1 = 0.0109739368998628, 0.0109739368998628, 0.0219838608613186,
+//          0.0219838608613186, 0.0319153490227513
+//   cif2 = 0, 1/9, 1/9, 0.240740740740741, 0.240740740740741
+//   S    = 0.888888888888889, 0.777777777777778, 0.648148148148148,
+//          0.518518518518518, 0.345679012345679
+//   风险集 n(t) = 9 8 6 5 3，每点 d = 1
+let tA: float[] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+let sA: float[] = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 0.0];
+
+let A = cr.cr_cif(tA, sA, 1.0);
+let tAv: float[] = get(A, "t", []);
+let cAv: float[] = get(A, "cif", []);
+let vAv: float[] = get(A, "var", []);
+let rAv: float[] = get(A, "at_risk", []);
+print("A n=", get(A, "n", 0), " n_cause=", get(A, "n_cause", 0), " n_other=", get(A, "n_other", 0), " n_cens=", get(A, "n_censored", 0));
+chk("A t1", tAv[1], 2.0, 1e-15);
+chk("A t5", tAv[5], 8.0, 1e-15);
+chk("A cif1", cAv[1], 0.111111111111111, 1e-12);
+chk("A cif3", cAv[3], 0.240740740740741, 1e-12);
+chk("A cif5", cAv[5], 0.41358024691358, 1e-12);
+chk("A var1", vAv[1], 0.0109739368998628, 1e-12);
+chk("A var3", vAv[3], 0.0219838608613186, 1e-12);
+chk("A var5", vAv[5], 0.0319153490227513, 1e-12);
+chk("A n_at_2", rAv[1], 9.0, 1e-15);
+chk("A n_at_8", rAv[5], 3.0, 1e-15);
+chk("A surv", get(A, "survival", 0.0), 0.345679012345679, 1e-12);
+
+// 最后一个点的 log(−log) 区间
+let ciA = cr.cr_cif_ci_at(A, 8.0);
+chk("A ci cif", get(ciA, "cif", 0.0), 0.41358024691358, 1e-12);
+chk("A ci se", get(ciA, "se", 0.0), 0.178648674841856, 1e-12);
+// 区间端点用 1e-9：库里按 lib/survival.lume 的惯例用常数 1.959963985，
+// 而 R 用 qnorm 全精度 1.959963984540054，经 exp(−exp(·)) 传出来后
+// 相对差在 1e-10 量级——比 CIF/方差的 1e-15 宽，但不是实现误差。
+chk("A ci lo", get(ciA, "lo", 0.0), 0.0999236616312203, 1e-9);
+chk("A ci hi", get(ciA, "hi", 0.0), 0.712889717353009, 1e-9);
+
+// ── 案例 B：原因 2 同一条数据 → 各原因 CIF 之和 + S = 1（每点都要成立）──
+let B = cr.cr_cif(tA, sA, 2.0);
+let cBv: float[] = get(B, "cif", []);
+let sv: float[] = get(B, "survival", []);
+chk("B cif0", cBv[0], 0.0, 1e-15);
+chk("B cif2", cBv[2], 0.111111111111111, 1e-12);
+chk("B cif4", cBv[4], 0.240740740740741, 1e-12);
+// S(t) 单点复算：0.88888... 与 cif1+cif2 = 0.1111+0 → 和为 1
+chk("B sum_at2", cAv[1] + cBv[1] + 0.888888888888889, 1.0, 1e-12);
+chk("B sum_at3", cAv[2] + cBv[2] + 0.777777777777778, 1.0, 1e-12);
+chk("B sum_at8", cAv[5] + cBv[5] + 0.345679012345679, 1.0, 1e-12);
+chk("B surv", get(B, "survival", 0.0), get(A, "survival", 0.0), 1e-15);
+
+// ── 案例 C：单原因 = 1−KM（R survival::survfit 口径）──
+// t2 = 2 3 4 5 6 7 8 9 10 11，事件在 2/4/5/8/9
+// R survfit：1−KM = 0.1, 0.2125, 0.325, 0.49375, 0.6625
+let tC: float[] = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0];
+let sC: float[] = [1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0];
+let C = cr.cr_cif(tC, sC, 1.0);
+let tCv: float[] = get(C, "t", []);
+let cCv: float[] = get(C, "cif", []);
+chk("C t1", tCv[1], 2.0, 1e-15);
+chk("C t5", tCv[5], 9.0, 1e-15);
+chk("C cif1", cCv[1], 0.1, 1e-12);
+chk("C cif2", cCv[2], 0.2125, 1e-12);
+chk("C cif3", cCv[3], 0.325, 1e-12);
+chk("C cif4", cCv[4], 0.49375, 1e-12);
+chk("C cif5", cCv[5], 0.6625, 1e-12);
+
+// ── 案例 D：全员发生事件（无删失、无竞争）→ CIF 必到 1，区间退化成 [1,1] ──
+let D = cr.cr_cif([1.0, 2.0, 3.0], [1.0, 1.0, 1.0], 1.0);
+let dDv: float[] = get(D, "cif", []);
+chk("D cif_last", dDv[3], 1.0, 1e-15);
+let ciD = cr.cr_cif_ci_at(D, 3.0);
+chk("D lo", get(ciD, "lo", -1.0), 1.0, 1e-15);
+chk("D hi", get(ciD, "hi", -1.0), 1.0, 1e-15);
+
+// ── 退化路径 ──
+// E：目标原因一例都没有 → 只有 (0,0) 一个点，S 仍按其它原因下降
+let E = cr.cr_cif(tA, sA, 9.0);
+let eEv: float[] = get(E, "t", []);
+let eCv: float[] = get(E, "cif", []);
+print("E points=", len(eEv), " cif0=", eCv[0], " n_cause=", get(E, "n_cause", -1), " n_other=", get(E, "n_other", -1), " surv=", get(E, "survival", 0.0));
+// F：空输入 → 只回 n
+let e_t: float[] = [];
+let e_s: float[] = [];
+let F = cr.cr_cif(e_t, e_s, 1.0);
+print("F n=", get(F, "n", -1), " points=", len(get(F, "t", e_t)));
+// G：输入不等长 → 按最短截断（time 3 个、status 2 个 → 只用前 2 例）
+let G = cr.cr_cif([1.0, 2.0, 3.0], [0.0, 1.0], 1.0);
+print("G n=", get(G, "n", -1), " n_events=", get(G, "d", [])[1]);
+// H：阶梯取点边界（t < 0 给 0；t 大于最后一点给终值）
+chk("H at_neg", cr.cr_cif_at(A, -1.0), 0.0, 1e-15);
+chk("H at_99", cr.cr_cif_at(A, 99.0), 0.41358024691358, 1e-12);
+chk("H at_4", cr.cr_cif_at(A, 4.0), 0.111111111111111, 1e-12);
+
+print("version=", cr.CMPRISK_VERSION);

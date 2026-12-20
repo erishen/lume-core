@@ -1,0 +1,257 @@
+// ════════════════════════════════════════════════════════════════
+// cmprisk.lume — 竞争风险：累积发生率函数（CIF / Aalen–Johansen）
+// 版本：v0.1.0（2026-12-20）
+//
+// 为什么不直接用 1−KM：把「死亡」当成删失，等于假设死者「以后仍可能发生
+// 目标事件」，1−KM 会**系统性高估**目标事件发生率，竞争事件越多高估越大；
+// 两组 1−KM 之差还可能只是两组死亡构成不同造成的。竞争风险下的正确估计是
+// 每个结局各算一条 CIF（各原因 CIF 之和 + 全因生存 = 1）。
+//
+// 口径（可直接写进方法学段落）：
+//   ① CIF_k(t) = Σ_{s≤t} Ŝ(s−)·d_k(s)/n(s)，Ŝ 为**全因**生存（所有原因的
+//      事件都会让它下降，删失不影响）；
+//   ② 方差用 Aalen 解析式（含 CIF 与 Ŝ 的协方差项）：
+//        var(C_k(t)) = Σ_{s≤t} [ (C_k(t)−C_k(s))²·d_k(s)/n(s)²
+//                              + Ŝ(s−)²·(n(s)−d_k(s))·d_k(s)/n(s)³
+//                              − 2(C_k(t)−C_k(s))·Ŝ(s−)·d_k(s)/n(s)² ]
+//      负值截到 0（数值上只在空风险集的极端点出现）；
+//   ③ 95%CI 在 **log(−log)** 尺度构造：CIF = exp(−exp(L))，L 的上下限
+//      对应 CIF 的下上限（与 lib/survival.lume 的 log-log 带同一套路，
+//      不用线性口径——它在 CIF→1 时会给超过 1 的上界）。
+//
+// 契约（与 lib/survival.lume 一致）：
+//   - 平行数组，不用 map[]：`t / cif / var / se / lo / hi / at_risk / d / d_cause`；
+//   - 首个点固定是 (0, 0, …)，即 t=0 处 CIF=0；其后每个点是**一个事件时刻**
+//     （任何原因），`cif` 取该时刻跳变**之后**的值（右连续阶梯）；
+//   - `status` 里 0 = 删失，其余值为原因码；`cause` 指定要估哪一类。
+//     不认识的码一律当「其它原因」计入全因生存（不报错，也不静默当删失）；
+//   - 三条输入不等长时按最短截断；曲线恒为 0 时（该原因一例都没发生）
+//     只回 (0,0) 一个点——不是错误，是「没有可估的跳变」。
+//   - 本库只做**估计**：次分布风险（Fine–Gray）回归还未入库，组间比较目前
+//     请组合本库与 lib/stats.lume（例如把 CIF 当比例做区间比较），或等下一个版本。
+// ════════════════════════════════════════════════════════════════
+
+export let CMPRISK_VERSION = "0.1.0";
+
+func cm_push(a: float[], v: float): float[] { return push(a, v); }
+
+// 唯一值 + 计数（输入须已排序）。counts 用 float 存，下游直接参与算术。
+func cm_unique_counts(sorted: float[]): map {
+  let vals: float[] = [];
+  let counts: float[] = [];
+  let i: int = 0;
+  while (i < len(sorted)) {
+    let v: float = sorted[i];
+    let c: int = 0;
+    while (i < len(sorted) && sorted[i] == v) { c = c + 1; i = i + 1; }
+    vals = cm_push(vals, v);
+    counts = cm_push(counts, float(c));
+  }
+  return { vals: vals, counts: counts };
+}
+
+// 单点 log(−log) 区间。CIF 为 0 或 1 时该变换退化，区间就是它自己。
+func cm_ci(c: float, v: float): map {
+  let cc: float = c;
+  let vv: float = v;
+  if (vv < 0.0) { vv = 0.0; }
+  let se: float = sqrt(vv);
+  if (cc <= 0.0) { return { se: 0.0, lo: 0.0, hi: 0.0 }; }
+  if (cc >= 1.0) { return { se: se, lo: 1.0, hi: 1.0 }; }
+  let lc: float = ln(cc);
+  let lg: float = ln(0.0 - lc);
+  let se_lg: float = se / (abs(lc) * cc);
+  let lo: float = exp(0.0 - exp(lg + 1.959963985 * se_lg));
+  let hi: float = exp(0.0 - exp(lg - 1.959963985 * se_lg));
+  if (lo < 0.0) { lo = 0.0; }
+  if (hi > 1.0) { hi = 1.0; }
+  return { se: se, lo: lo, hi: hi };
+}
+
+// 平行数组的下标替换（.lume 列表不能下标赋值）。
+func cm_set(a: float[], i: int, v: float): float[] {
+  let out: float[] = [];
+  for (let k = 0; k < len(a); k = k + 1) {
+    if (k == i) { out = cm_push(out, v); } else { out = cm_push(out, a[k]); }
+  }
+  return out;
+}
+
+// Aalen–Johansen 累积发生率（单一原因）。
+// 返回 { n, n_cause, n_other, n_censored, t, cif, var, se, lo, hi,
+//         at_risk, d, d_cause } —— 结尾恒有 survival（全因生存终值）。
+export func cr_cif(time: float[], status: float[], cause: float): map {
+  let n: int = len(time);
+  if (len(status) < n) { n = len(status); }
+  let out: map = { n: n, cause: cause };
+  if (n == 0) { return out; }
+
+  let all_t: float[] = [];
+  let ev_t: float[] = [];
+  let tg_t: float[] = [];
+  let n_cause: int = 0;
+  let n_events: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let ti: float = float(time[i]);
+    let si: float = float(status[i]);
+    all_t = cm_push(all_t, ti);
+    if (si != 0.0) {
+      ev_t = cm_push(ev_t, ti);
+      n_events = n_events + 1;
+      if (si == cause) {
+        tg_t = cm_push(tg_t, ti);
+        n_cause = n_cause + 1;
+      }
+    }
+  }
+  all_t = sort(all_t);
+
+  // 首点 (0, 0)：t=0 处没人发生事件。
+  let ts: float[] = [0.0];
+  let cs: float[] = [0.0];
+  let vs: float[] = [0.0];
+  let ses: float[] = [0.0];
+  let los: float[] = [0.0];
+  let his: float[] = [0.0];
+  let risks: float[] = [float(n)];
+  let das: float[] = [0.0];
+  let dks: float[] = [0.0];
+  // 方差公式要回看每个事件点的 (d_k, n, Ŝ(s−), C(s))，故先留一份。
+  let sbef: float[] = [1.0];
+
+  if (n_cause == 0) {
+    // 目标原因一例都没发生：CIF 恒 0，没有可估的跳变，只回起点。
+    put(out, "n_cause", 0);
+    put(out, "n_other", n_events);
+    put(out, "n_censored", n - n_events);
+    put(out, "t", ts);
+    put(out, "cif", cs);
+    put(out, "var", vs);
+    put(out, "se", ses);
+    put(out, "lo", los);
+    put(out, "hi", his);
+    put(out, "at_risk", risks);
+    put(out, "d", das);
+    put(out, "d_cause", dks);
+    put(out, "survival", 1.0);
+    return out;
+  }
+
+  if (n_events == 0) {
+    put(out, "n_cause", 0);
+    put(out, "n_other", 0);
+    put(out, "n_censored", n);
+    put(out, "t", ts);
+    put(out, "cif", cs);
+    put(out, "var", vs);
+    put(out, "se", ses);
+    put(out, "lo", los);
+    put(out, "hi", his);
+    put(out, "at_risk", risks);
+    put(out, "d", das);
+    put(out, "d_cause", dks);
+    put(out, "survival", 1.0);
+    return out;
+  }
+
+  let ue: map = cm_unique_counts(sort(ev_t));
+  let ets: float[] = get(ue, "vals", []);
+  let edc: float[] = get(ue, "counts", []);
+  let ug: map = cm_unique_counts(sort(tg_t));
+  let gts: float[] = get(ug, "vals", []);
+  let gdc: float[] = get(ug, "counts", []);
+
+  let s: float = 1.0;      // 全因生存（当前）
+  let cif: float = 0.0;
+  let ptr: int = 0;
+  let g: int = 0;
+  for (let j = 0; j < len(ets); j = j + 1) {
+    let tj: float = ets[j];
+    while (ptr < n && all_t[ptr] < tj) { ptr = ptr + 1; }
+    let nj: int = n - ptr;
+    if (nj <= 0) { continue; }
+    let da: int = int(edc[j]);
+    while (g < len(gts) && gts[g] < tj) { g = g + 1; }
+    let dk: int = 0;
+    if (g < len(gts) && gts[g] == tj) { dk = int(gdc[g]); }
+    let nf: float = float(nj);
+    // Ŝ(s−)·d_k/n 累到 CIF；随后再用**全部**事件更新 S。
+    cif = cif + s * float(dk) / nf;
+    ts = cm_push(ts, tj);
+    cs = cm_push(cs, cif);
+    vs = cm_push(vs, 0.0);
+    ses = cm_push(ses, 0.0);
+    los = cm_push(los, 0.0);
+    his = cm_push(his, 0.0);
+    risks = cm_push(risks, nf);
+    das = cm_push(das, float(da));
+    dks = cm_push(dks, float(dk));
+    sbef = cm_push(sbef, s);
+    s = s * (1.0 - float(da) / nf);
+  }
+
+  // 第二遍：Aalen 方差（每点对之前的全部事件点求和），再给 se/CI。
+  let m: int = len(ts) - 1;
+  let q: int = 1;
+  while (q <= m) {
+    let cq: float = cs[q];
+    let v: float = 0.0;
+    let jj: int = 1;
+    while (jj <= q) {
+      let diff: float = cq - cs[jj];
+      let nn: float = risks[jj];
+      let ss: float = sbef[jj];
+      let d1: float = dks[jj];
+      v = v + diff * diff * d1 / (nn * nn);
+      v = v + ss * ss * (nn - d1) * d1 / (nn * nn * nn);
+      v = v - 2.0 * diff * ss * d1 / (nn * nn);
+      jj = jj + 1;
+    }
+    if (v < 0.0) { v = 0.0; }
+    let ci: map = cm_ci(cq, v);
+    vs = cm_set(vs, q, v);
+    ses = cm_set(ses, q, float(get(ci, "se", 0.0)));
+    los = cm_set(los, q, float(get(ci, "lo", 0.0)));
+    his = cm_set(his, q, float(get(ci, "hi", 0.0)));
+    q = q + 1;
+  }
+
+  put(out, "n_cause", n_cause);
+  put(out, "n_other", n_events - n_cause);
+  put(out, "n_censored", n - n_events);
+  put(out, "t", ts);
+  put(out, "cif", cs);
+  put(out, "var", vs);
+  put(out, "se", ses);
+  put(out, "lo", los);
+  put(out, "hi", his);
+  put(out, "at_risk", risks);
+  put(out, "d", das);
+  put(out, "d_cause", dks);
+  put(out, "survival", s);
+  return out;
+}
+
+// 阶梯取点：返回 CIF 在 t 处的值（最后一个 t_i ≤ t 的跳变之后的值）。
+// t < 0 或曲线为空时返回 0.0（CIF 的定义域从 0 起）。
+export func cr_cif_at(curve: map, t: float): float {
+  let ts: float[] = get(curve, "t", []);
+  let cs: float[] = get(curve, "cif", []);
+  let val: float = 0.0;
+  let i: int = 0;
+  while (i < len(ts) && ts[i] <= t) { val = cs[i]; i = i + 1; }
+  return val;
+}
+
+// 区间取点：返回 { cif, se, lo, hi }（同一条阶梯语义）。
+export func cr_cif_ci_at(curve: map, t: float): map {
+  let ts: float[] = get(curve, "t", []);
+  let cs: float[] = get(curve, "cif", []);
+  let ses: float[] = get(curve, "se", []);
+  let los: float[] = get(curve, "lo", []);
+  let his: float[] = get(curve, "hi", []);
+  let idx: int = 0;
+  let i: int = 0;
+  while (i < len(ts) && ts[i] <= t) { idx = i; i = i + 1; }
+  return { cif: cs[idx], se: ses[idx], lo: los[idx], hi: his[idx] };
+}
