@@ -1,0 +1,311 @@
+// paired.lume — 配对设计：同一批对象的「治疗前 vs 治疗后」两列
+// ════════════════════════════════════════════════════════════════
+//
+// 定位：NIHSS 入院 vs 出院、MMSE vs MoCA、溶栓前后收缩压、同一标本两台仪器
+// 的读数……这些是**配对**数据。按独立样本处理会丢掉"同一个体"这条信息：
+// 差值 d = a − b 的方差通常远小于两组各自方差之和，配对 t 反而更容易显著，
+// 但用错检验（独立样本 t）会把 df 从 n−1 抬到 2n−2、se 抬大，于是本来显著的
+// 差异被判成不显著——两种错都见过。
+//
+// 本库只吃数组（不做 CSV、不做列名匹配），四个检验分开给：
+//   ① pr_t(a, b, level)       配对 t：d̄ 是否为 0，t = d̄/(s_d/√n)、df = n−1，
+//                             顺带给 95%CI（t 分位随 df 变，正态近似在 n 小时偏窄）
+//                             与 Cohen's dz = d̄/s_d（配对设计的效应量口径）。
+//   ② pr_wilcoxon(a, b, cc)   Wilcoxon 符号秩：只用差值的**符号与秩**。
+//                             差值偏态、有极端值、或结局本身就是等级（mRS）时用它。
+//                             W⁺ = 正差值的秩和；正态近似 + **并列校正**
+//                             （V = m(m+1)(2m+1)/24 − Σ(t³−t)/48）；cc=true 加
+//                             连续性校正（R 的 correct=TRUE）。
+//   ③ pr_sign(a, b)           符号检验：最粗糙也最稳，只数正负号。
+//                             **精确二项双侧 p**（不是正态近似），m 小时才敢报。
+//   ④ pr_mcnemar(a, b, cc)    配对二分类（治疗前/后是否达标）：只看**不一致对**
+//                             b01/b10，χ² = (|b01−b10|−1)²/(b01+b10)，df = 1；
+//                             另给精确二项 p（b01 ~ Bin(b01+b10, 1/2)）。
+//
+// 三条口径写在这里，因为都是会静默出错的地方：
+//   · **d 的方向**：一律 d = a − b。想让"正值=好转"，就把治疗后的列当 a、
+//     治疗前的列当 b（本库不认识"前后"，只认 a/b）。t 的符号跟着 d 走，
+//     双侧 p 与符号无关，但 d̄ / CI / dz 会整个反号。
+//   · **零差值**：Wilcoxon 与符号检验都**剔除 d = 0 的对**（这是标准做法，
+//     不是我们的简化）：零差值不含方向信息，留在秩里会把 p 拉向 0.5 以外。
+//     剔除对数单独回 `n_zero`，Wilcoxon 的有效对数是 m 不是 n，正态近似的
+//     方差按 m 算。配对 t 则**保留**零差值（它们是真实的 d̄ 的一部分）。
+//   · **精确二项的口径**：p 按 R `binom.test` 的 "sum of probabilities ≤ p_obs"
+//     定义（带 1e-7 fuzz），不是简单的 2×单尾——二者在小 m 时会差一点，
+//     拿错的定义去对锚点会以为算错了。
+//
+// 与 medical-stats 引擎（`engine/paired.lume`）的差别：引擎走 CSV 且在内部
+// 用二分求 t 分位、只报 W⁺ 与近似 p；本库是纯数（t 分位用 `stats.stat_t_ppf`，
+// 与 `stat_t_test_paired` 同一套 t 分布），并多了 Cohen's dz、连续性校正档、
+// 符号检验、McNemar（引擎没有配对二分类）。
+//
+// 退化路径：n < 2、长度不符以外的形状问题、s_d = 0（全对差值相同）、
+// m = 0（全是零差值）、McNemar 取值不在 {0,1} → `ok:false` + `reason`，
+// 不抛错、不返回 nan（lume 没有 nan）。
+
+import "stats.lume" as stats;
+
+export let PAIRED_VERSION = "0.1.0";
+
+func pr_fail(reason: string, n: int): map {
+  return { ok: false, reason: reason, n: n };
+}
+
+// 逐对差值 d = a − b（长度取短边；a/b 的对齐由调用方保证）
+func pr_diffs(a: float[], b: float[]): map {
+  let n: int = len(a);
+  if (len(b) < n) { n = len(b); }
+  let d: float[] = [];
+  let nz: int = 0;
+  let sa: float = 0.0;
+  let sb: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let av: float = float(a[i]);
+    let bv: float = float(b[i]);
+    let v: float = av - bv;
+    if (v == 0.0) { nz = nz + 1; }
+    sa = sa + av;
+    sb = sb + bv;
+    push(d, v);
+  }
+  let ma: float = 0.0;
+  let mb: float = 0.0;
+  if (n > 0) { ma = sa / float(n); mb = sb / float(n); }
+  return { ok: true, n: n, d: d, n_zero: nz, mean_a: ma, mean_b: mb };
+}
+
+// 平均秩（并列取组内平均，等价 R 的 rank(ties.method="average")）
+func pr_rank(x: float[]): float[] {
+  let n: int = len(x);
+  let r: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let less: float = 0.0;
+    let eq: float = 0.0;
+    for (let j = 0; j < n; j = j + 1) {
+      if (x[j] < x[i]) { less = less + 1.0; }
+      if (x[j] == x[i]) { eq = eq + 1.0; }
+    }
+    push(r, less + (eq + 1.0) / 2.0);
+  }
+  return r;
+}
+
+// 并列校正项 Σ(t³−t)：t 为每个并结组的观测个数
+// 注意：lume 的数组不能下标赋值，所以"只数第一次出现的值"靠前扫判断，
+// 不用 seen[] 标记（写 seen[j] = true 会直接编译报 invalid assignment target）。
+func pr_tie_term(x: float[]): float {
+  let n: int = len(x);
+  let s: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let first: bool = true;
+    for (let j = 0; j < i; j = j + 1) {
+      if (x[j] == x[i]) { first = false; }
+    }
+    if (!first) { continue; }
+    let cnt: float = 0.0;
+    for (let k = 0; k < n; k = k + 1) {
+      if (x[k] == x[i]) { cnt = cnt + 1.0; }
+    }
+    if (cnt > 1.0) { s = s + cnt * cnt * cnt - cnt; }
+  }
+  return s;
+}
+
+// 精确二项双侧 p（R binom.test 的定义：把 dbinom(k) ≤ dbinom(x)·(1+1e-7)
+// 的 k 全部加起来）
+func pr_binom_2s(k: int, m: int): float {
+  if (m <= 0) { return 1.0; }
+  if (k < 0 || k > m) { return 0.0; }
+  let lnc: float = lgamma(float(m) + 1.0);
+  let lnh: float = float(m) * ln(2.0);
+  let ln_obs: float = lnc - lgamma(float(k) + 1.0) - lgamma(float(m - k) + 1.0) - lnh;
+  let thr: float = exp(ln_obs) * (1.0 + 1e-7);
+  let tot: float = 0.0;
+  for (let j2 = 0; j2 <= m; j2 = j2 + 1) {
+    let lnp: float = lnc - lgamma(float(j2) + 1.0) - lgamma(float(m - j2) + 1.0) - lnh;
+    let pj: float = exp(lnp);
+    if (pj <= thr) { tot = tot + pj; }
+  }
+  if (tot > 1.0) { tot = 1.0; }
+  return tot;
+}
+
+// ════════════════════════════════════════════════════════════════
+// ① 配对 t
+// ════════════════════════════════════════════════════════════════
+// { ok, n, n_zero, mean_a, mean_b, mean_diff, sd_diff, se, t, df, p,
+//   ci_lo, ci_hi, level, dz, median_diff }
+export func pr_t(a: float[], b: float[], level: float): map {
+  let g: map = pr_diffs(a, b);
+  let n: int = get(g, "n", 0);
+  if (n < 2) { return pr_fail("need at least 2 pairs", n); }
+  let d: float[] = get(g, "d", []);
+  let nz: int = get(g, "n_zero", 0);
+  let s: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) { s = s + d[i]; }
+  let md: float = s / float(n);
+  let ss: float = 0.0;
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let e: float = d[i2] - md;
+    ss = ss + e * e;
+  }
+  let df: float = float(n - 1);
+  let sd: float = sqrt(ss / df);
+  let out: map = { ok: true, n: n, n_zero: nz, df: df };
+  put(out, "mean_a", get(g, "mean_a", 0.0));
+  put(out, "mean_b", get(g, "mean_b", 0.0));
+  put(out, "mean_diff", md);
+  put(out, "sd_diff", sd);
+  put(out, "median_diff", stats.stat_median(d));
+  if (sd <= 1e-12) {
+    put(out, "ok", false);
+    put(out, "reason", "zero sd_diff: all pairs shifted by the same amount");
+    return out;
+  }
+  let lev: float = level;
+  if (lev <= 0.0 || lev >= 1.0) { lev = 0.95; }
+  let se: float = sd / sqrt(float(n));
+  let t: float = md / se;
+  put(out, "level", lev);
+  put(out, "se", se);
+  put(out, "t", t);
+  put(out, "p", stats.stat_t_p(t, df));
+  put(out, "dz", md / sd);
+  let tc: float = stats.stat_t_ppf(1.0 - lev, df);
+  put(out, "ci_lo", md - tc * se);
+  put(out, "ci_hi", md + tc * se);
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// ② Wilcoxon 符号秩（正态近似 + 并列校正）
+// ════════════════════════════════════════════════════════════════
+// { ok, n, n_zero, m, w_plus, w_minus, expected, variance, tie_term,
+//   z, p, cc, exact_note }
+export func pr_wilcoxon(a: float[], b: float[], cc: bool): map {
+  let g: map = pr_diffs(a, b);
+  let n: int = get(g, "n", 0);
+  if (n < 3) { return pr_fail("need at least 3 pairs", n); }
+  let d: float[] = get(g, "d", []);
+  let nz: int = get(g, "n_zero", 0);
+  let ad: float[] = [];
+  let sg: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    if (d[i] != 0.0) {
+      push(ad, abs(d[i]));
+      push(sg, d[i]);
+    }
+  }
+  let m: int = len(ad);
+  let out: map = { ok: true, n: n, n_zero: nz, m: m, cc: cc };
+  if (m < 1) {
+    put(out, "ok", false);
+    put(out, "reason", "all differences are zero: signed-rank test undefined");
+    return out;
+  }
+  let rk: float[] = pr_rank(ad);
+  let wp: float = 0.0;
+  let wm: float = 0.0;
+  for (let i2 = 0; i2 < m; i2 = i2 + 1) {
+    if (sg[i2] > 0.0) { wp = wp + rk[i2]; } else { wm = wm + rk[i2]; }
+  }
+  let fm: float = float(m);
+  let mu: float = fm * (fm + 1.0) / 4.0;
+  let tie: float = pr_tie_term(ad);
+  let vr: float = fm * (fm + 1.0) * (2.0 * fm + 1.0) / 24.0 - tie / 48.0;
+  put(out, "w_plus", wp);
+  put(out, "w_minus", wm);
+  put(out, "expected", mu);
+  put(out, "tie_term", tie);
+  put(out, "variance", vr);
+  if (vr <= 0.0) {
+    put(out, "ok", false);
+    put(out, "reason", "zero variance: every |d| identical");
+    return out;
+  }
+  let num: float = wp - mu;
+  if (cc) {
+    if (num > 0.0) { num = num - 0.5; } else if (num < 0.0) { num = num + 0.5; }
+  }
+  let z: float = num / sqrt(vr);
+  put(out, "z", z);
+  put(out, "p", stats.stat_z_p(z));
+  if (m < 5) {
+    put(out, "exact_note", "m<5: normal approximation unreliable, report the sign test");
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// ③ 符号检验（精确二项双侧）
+// ════════════════════════════════════════════════════════════════
+// { ok, n, n_zero, m, n_pos, n_neg, p_exact, z, p_norm }
+export func pr_sign(a: float[], b: float[]): map {
+  let g: map = pr_diffs(a, b);
+  let n: int = get(g, "n", 0);
+  let d: float[] = get(g, "d", []);
+  let nz: int = get(g, "n_zero", 0);
+  let kp: int = 0;
+  let kn: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    if (d[i] > 0.0) { kp = kp + 1; }
+    if (d[i] < 0.0) { kn = kn + 1; }
+  }
+  let m: int = kp + kn;
+  let out: map = { ok: true, n: n, n_zero: nz, m: m, n_pos: kp, n_neg: kn };
+  if (m < 1) {
+    put(out, "ok", false);
+    put(out, "reason", "all differences are zero: sign test undefined");
+    return out;
+  }
+  put(out, "p_exact", pr_binom_2s(kp, m));
+  let fm: float = float(m);
+  let z: float = (float(kp) - fm / 2.0) / sqrt(fm / 4.0);
+  put(out, "z", z);
+  put(out, "p_norm", stats.stat_z_p(z));
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// ④ McNemar（配对二分类）
+// ════════════════════════════════════════════════════════════════
+// a/b 取 0/1（1 = 阳性/达标）。只看不一致对：
+//   b01 = #{a=0, b=1}、b10 = #{a=1, b=0}
+//   χ² = (|b01 − b10| − 1)² / (b01 + b10)   （cc=true）
+//   χ² = (b01 − b10)² / (b01 + b10)         （cc=false）
+// { ok, n, n_disc, b01, b10, chi2, df, p, p_exact, cc }
+export func pr_mcnemar(a: float[], b: float[], cc: bool): map {
+  let n: int = len(a);
+  if (len(b) < n) { n = len(b); }
+  if (n < 1) { return pr_fail("empty input", n); }
+  let b01: int = 0;
+  let b10: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let av: float = float(a[i]);
+    let bv: float = float(b[i]);
+    if ((av != 0.0 && av != 1.0) || (bv != 0.0 && bv != 1.0)) {
+      return pr_fail("mcnemar needs 0/1 codes in both columns", n);
+    }
+    if (av == 0.0 && bv == 1.0) { b01 = b01 + 1; }
+    if (av == 1.0 && bv == 0.0) { b10 = b10 + 1; }
+  }
+  let nd: int = b01 + b10;
+  let out: map = { ok: true, n: n, n_disc: nd, b01: b01, b10: b10, df: 1.0, cc: cc };
+  if (nd < 1) {
+    put(out, "ok", false);
+    put(out, "reason", "no discordant pairs: McNemar undefined");
+    return out;
+  }
+  let fnd: float = float(nd);
+  let diff: float = abs(float(b01) - float(b10));
+  let num: float = diff * diff;
+  if (cc && diff >= 1.0) {
+    let d2: float = diff - 1.0;
+    num = d2 * d2;
+  }
+  let chi2: float = num / fnd;
+  put(out, "chi2", chi2);
+  put(out, "p", stats.stat_chisq_p(chi2, 1.0));
+  put(out, "p_exact", pr_binom_2s(b01, nd));
+  return out;
+}
