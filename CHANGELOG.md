@@ -40,6 +40,23 @@ All notable changes to Lume are documented here. The format follows
   数值列上对拍——均值/标准差/中位数/四分位 max|Δ| ≤ 3.6e-15，Pearson/Spearman
   ≤ 3.3e-16，60 个 (x, df) 组合上的 t / F / χ² 尾概率 max|Δ| ≤ 4.4e-16，BH 完全一致。
 
+- **`lib/survival.lume` v0.2.0：Cox 比例风险**。`surv_cox(time, event, X)` 走 **Efron**
+  并列事件处理（`Σ_t Σ_{l<d_t} log(S0 − (l/d_t)·D0)`），Newton–Raphson + 步长减半，
+  `|Δβ|<1e-9` 或 `|Δll|<1e-12` 收敛；输出 β / se / Wald z / p / HR / HR 95%CI、
+  loglik / null_loglik / 似然比 χ² 与迭代次数。
+  与 **R survival 3.8.3** 的卵巢癌数据逐项对上：单协变量 coef 0.1616199、se 0.0497401、
+  z 3.249285、ll −27.83815、LR 14.2936；把随访时间取整制造大量并列后 coef 变成
+  0.1500025 / −0.7202719（Breslow 会给出 0.1463423 / −0.7705446，这条断言就是
+  Efron 的判别用例）。
+  实现细节：累加器用 map 而非 `float[]`（列表不能下标赋值，重建数组会把每个
+  个体的 p² 累加放大成 O(p³) 拷贝）；信息矩阵**先自判可逆再解**——解释器在零主元上
+  抛 VM error、原生后端只给 inf/nan，两条路不一致，预先判掉才能三后端一致地标
+  `singular` 并停手（共线/完全分离时不输出 se 系数组）。
+  性能：n=1000、p=5、并列密集时 3 轮收敛约 4.0s（≈1.3s/轮），比 medical-stats
+  引擎的同规模 cox（4 轮 9.0s，≈2.3s/轮）快约 1.7×/轮；同一数据上 max|Δcoef| 1e-9、
+  max|Δse| 5e-13、ll 与 LR 完全一致。**结论没变：p≥40 或要 bootstrap 仍需 C 快路径，
+  但 p≤20 的常规回顾性队列纯 .lume 够用。**
+
 ### Fixed
 
 - **`docs/SPEC.md` §6.7a：`percentile` 的参数域写错了**。文档说 `q∈(0,1)`，
