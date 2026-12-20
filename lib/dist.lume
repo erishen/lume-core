@@ -1,21 +1,22 @@
 // ════════════════════════════════════════════════════════════════
 // dist.lume — 连续概率分布库（PDF / CDF / PPF）
-// 版本：v0.1.0（2026-11-06，补「信息与计算科学」统计分布缺口）
+// 版本：v0.2.0（2026-12-20，补 F 分布；医学/AB 实验里最常见的方差比检验）
+//        v0.1.0（2026-11-06，补「信息与计算科学」统计分布缺口）
 //
 // 设计：纯 .lume 实现，复用 C 内建 erf / lgamma / igamma / ibeta /
 //       normcdf / norminv / tdist_cdf / chisq_cdf；三后端天然一致
 //       （浮点运算顺序由 lume 显式控制，同份 AST 三后端等价）。
 //
 // 覆盖分布：uniform / normal / exponential / gamma / beta / chi-square /
-//           student-t / lognormal。
+//           student-t / F / lognormal。
 //
 // PPF（分位数 / 逆 CDF）：uniform / exponential 用解析式，正态用内置
-//       norminv；gamma / beta / chi-square / student-t / lognormal 各自
-//       内联 120–160 次 bisection 就地调用自身 CDF 反解（不抽通用内核）。
+//       norminv；gamma / beta / chi-square / student-t / F / lognormal 各自
+//       内联 120–200 次 bisection 就地调用自身 CDF 反解（不抽通用内核）。
 //
 // 约定：所有 CDF 单调递增；PPF 对 q∈(0,1) 定义，边界处做安全 clamp，
 //       避免 q=0/1 映射到 ±∞。igamma/ibeta 为「正则化」不完全
-//       gamma/beta（见 src/rt.c），故 gamma/beta/chi-square/t 的 CDF
+//       gamma/beta（见 src/rt.c），故 gamma/beta/chi-square/t/F 的 CDF
 //       可直接套用。
 // ───────────────────────────────────────────────────────────────────
 
@@ -69,6 +70,21 @@ export func dist_student_t_pdf(x: float, df: float): float {
   return exp(logp);
 }
 
+// F 分布（Fisher–Snedecor，df1 分子自由度、df2 分母自由度）。
+//   密度：f(x) = (1/B(h1,h2)) · (d1/d2)^h1 · x^(h1−1) · (1 + d1·x/d2)^(−(h1+h2))
+//         其中 h1=d1/2、h2=d2/2，按对数域算以避开大自由度下的溢出。
+//   分布：F(x) = I_{d1x/(d1x+d2)}(h1, h2)，直接套正则化不完全 beta。
+//   PPF：内联二分反解（与 gamma/beta/χ²/t 同一做法，闭包限制见文件头）。
+export func dist_f_pdf(x: float, d1: float, d2: float): float {
+  if (x <= 0.0 || d1 <= 0.0 || d2 <= 0.0) { return 0.0; }
+  let h1: float = d1 / 2.0;
+  let h2: float = d2 / 2.0;
+  let logp: float = h1 * log(d1 / d2) + (h1 - 1.0) * log(x)
+                    - (h1 + h2) * log(1.0 + d1 * x / d2)
+                    - (lgamma(h1) + lgamma(h2) - lgamma(h1 + h2));
+  return exp(logp);
+}
+
 export func dist_lognormal_pdf(x: float, mu: float, sigma: float): float {
   if (x <= 0.0) { return 0.0; }
   let z: float = (log(x) - mu) / sigma;
@@ -113,6 +129,16 @@ export func dist_student_t_cdf(x: float, df: float): float {
 export func dist_lognormal_cdf(x: float, mu: float, sigma: float): float {
   if (x <= 0.0) { return 0.0; }
   return normcdf((log(x) - mu) / sigma);
+}
+
+// F 分布 CDF：F(x) = I_z(d1/2, d2/2)，z = d1·x/(d1·x + d2)。
+// 先算分子 d1·x 再作 z，保持与 ibeta 的 0/1 端一致；x=0 单独返回 0，
+// 其余交给 ibeta 的正则化不完全 beta（与 beta/χ² 同一 C 内核）。
+export func dist_f_cdf(x: float, d1: float, d2: float): float {
+  if (d1 <= 0.0 || d2 <= 0.0) { return 0.0; }
+  if (x <= 0.0) { return 0.0; }
+  let z: float = d1 * x;
+  return ibeta(d1 / 2.0, d2 / 2.0, z / (z + d2));
 }
 
 // ── PPF（分位数 / 逆 CDF）─────────────────────────────────────
@@ -185,6 +211,21 @@ export func dist_student_t_ppf(q: float, df: float): float {
   for (let i = 0; i < 140; i = i + 1) {
     let m: float = 0.5 * (lo + hi);
     if (dist_student_t_cdf(m, df) < qq) { lo = m; } else { hi = m; }
+  }
+  return 0.5 * (lo + hi);
+}
+
+// F 分布 PPF：内联二分反解。上界按 df2 自适应——df2 很大时 F 的 0.999 分位
+// 仍远小于 1e5，而 df2 很小时尾部极重，故 hi 随 df2 放大，避免区间把根关在外面。
+export func dist_f_ppf(q: float, d1: float, d2: float): float {
+  let qq: float = q;
+  if (qq < 1e-12) { qq = 1e-12; }
+  if (qq > 1.0 - 1e-12) { qq = 1.0 - 1e-12; }
+  let lo: float = 0.0;
+  let hi: float = 1e6 * (d2 + 1.0);
+  for (let i = 0; i < 200; i = i + 1) {
+    let m: float = 0.5 * (lo + hi);
+    if (dist_f_cdf(m, d1, d2) < qq) { lo = m; } else { hi = m; }
   }
   return 0.5 * (lo + hi);
 }
