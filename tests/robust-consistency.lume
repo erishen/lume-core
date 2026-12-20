@@ -438,3 +438,28 @@ let Vneg: float[][] = [[-1.0, 0.0], [0.0, 4.0]];
 let sneg: float[] = rb.rb_se(Vneg);
 chk("se.neg", sneg[0], 0.0, 1e-15);
 chk("se.pos", sneg[1], 2.0, 1e-15);
+
+// ── 外部面包入口（v0.1.1）：rb_sandwich_at / rb_cluster_at 与内建路径逐位等价 ──
+// 存在意义：有序累积 logit、Cox、混合模型的面包不是某个 w 的 X'WX，
+// 套不进 rb_sandwich / rb_cluster；但它们都能给出 A⁻¹ 与逐观测分数。
+let Xo: float[][] = [[1.0, 0.5], [1.0, -0.5], [1.0, 1.5], [1.0, -1.5], [1.0, 0.0]];
+let wo: float[] = [1.0, 2.0, 1.0, 0.5, 1.5];
+let so: float[] = [0.3, -0.7, 1.1, -0.2, 0.4];
+let Bo: float[][] = rb.rb_bread(Xo, wo);
+let V1o: float[][] = rb.rb_sandwich(Xo, wo, so, "hc0", 1.0);
+let V2o: float[][] = rb.rb_sandwich_at(Bo, rb.rb_meat(Xo, wo, so, "hc0"));
+chk("at.sandwich.11", V2o[0][0], V1o[0][0], 1e-14);
+chk("at.sandwich.12", V2o[0][1], V1o[0][1], 1e-14);
+chk("at.sandwich.22", V2o[1][1], V1o[1][1], 1e-14);
+let go: float[] = [1.0, 1.0, 2.0, 2.0, 2.0];
+let C1o: map = rb.rb_cluster(Xo, wo, so, go, "cr1", 1.0);
+let C2o: map = rb.rb_cluster_at(Xo, Bo, so, go, "cr1", 1.0);
+let Vc1: float[][] = get(C1o, "vcov", []);
+let Vc2o: float[][] = get(C2o, "vcov", []);
+chk("at.cluster.11", Vc2o[0][0], Vc1[0][0], 1e-14);
+chk("at.cluster.22", Vc2o[1][1], Vc1[1][1], 1e-14);
+chk("at.cluster.G", float(get(C2o, "G", 0)), 2.0, 1e-15);
+// 面包尺寸不对 → ok:false，不静默算
+let Bbig: float[][] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+let Cbad: map = rb.rb_cluster_at(Xo, Bbig, so, go, "cr1", 1.0);
+chk_true("at.cluster.bad.bread", !get(Cbad, "ok", true));
