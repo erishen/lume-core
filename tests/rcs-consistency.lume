@@ -1,0 +1,196 @@
+// rcs-consistency.lume — 限制性立方样条库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/rcs_backends.sh（或 make lib-backends）
+//
+// 覆盖：Harrell 百分位结点（k=3/4/5）、基函数（含结点外线性段）、
+//       连续结局的嵌套 F 检验（overall / nonlin）、二值结局的 LR 检验、
+//       相对参考值的 delta 法曲线（两种结局各五点）、以及四条退化路径。
+//
+// 锚点来源：R 4.5.2 + **Hmisc::rcspline.eval(inclx=TRUE, norm=2)**（真包，
+// 独立实现，正是 rms::rcs 的底座）：
+//   ① 结点 = quantile(type=7) 的 Harrell 百分位；
+//   ② 基函数逐元素对 Hmisc（本库的 /(t_k−t_1)² 归一化即它 norm=2 的口径）；
+//   ③ 两个 P 值分别对 `anova(m_lin, m_spl)` 与 `anova(m_null, m_spl)`
+//      （连续结局走 F，二值结局走 `test="Chisq"` 的 LR）；
+//   ④ 曲线对「模型矩阵对比向量 d = (0, 基(x)−基(ref), 0…)」的 delta 法
+//      （x'Vx 用完整 vcov），与 predict 的 se 同口径。
+//
+// 注意：整数取值一律写成 `1.0`/`0.0`——`float[]` 字面量里的整数元素在
+// 两个编译后端会被当 int 存、读出来是次正规数（见 CHANGELOG Known issues）。
+
+import "../lib/rcs.lume" as rcs;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+// ── 60 例：x 连续暴露（10~90），cov 二值协变量，y 连续（x 的二次型），yb 二值 ──
+let X: float[] = [65.8939, 54.5224, 21.2112, 32.8579, 54.4295, 12.0105, 47.2984, 78.8809, 30.2001, 56.4645, 10.4747, 65.3493, 28.49, 77.8826, 22.3068, 38.5447, 53.6164, 10.0958, 35.426, 11.3831, 37.3246, 37.4751, 28.605, 14.9095, 42.9901, 24.841, 42.8538, 21.2065, 10.4348, 58.1391, 82.8808, 24.029, 68.495, 11.2926, 56.8893, 44.0655, 26.8393, 48.176, 70.3859, 45.7463, 39.6961, 79.9823, 44.7678, 45.2109, 16.5565, 12.7695, 84.2922, 33.5653, 51.5379, 28.9117, 87.7448, 60.6009, 86.6615, 80.9083, 51.8547, 67.2733, 69.2514, 13.6717, 86.6234, 26.0909];
+let COV: float[] = [0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+let Y: float[] = [4.9109, 1.0764, 16.8771, 5.5858, -1.342, 28.5913, -1.154, 17.8349, 7.3374, 1.484, 32.2645, 4.7175, 11.1006, 15.2018, 15.7817, 2.1473, 2.8861, 32.5346, 3.9047, 31.1105, 2.0577, 5.1464, 8.4994, 23.5701, 0.9275, 14.0087, 1.5103, 16.321, 32.4839, 3.7393, 20.1644, 15.4634, 6.8664, 30.9464, -0.8751, 0.4438, 10.2695, -0.4238, 7.7344, 0.7313, 3.3397, 17.9849, 0.3197, -0.6529, 23.3652, 28.284, 22.4548, 7.3831, -1.1219, 8.3423, 27.0216, 1.5541, 26.5333, 19.6393, -0.6422, 5.7683, 7.631, 27.5658, 29.1142, 10.864];
+let YB: float[] = [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+let COVS: float[][] = [COV];
+
+// ── ① 结点（Harrell 百分位，quantile type=7）──
+let k4 = rcs.rcs_knots(X, 4);
+let kn4: float[] = get(k4, "knots", []);
+chk("knots4.k", float(get(k4, "k", 0)), 4.0, 0.0);
+chk("knots4.t1", kn4[0], 11.251705, 1e-12);
+chk("knots4.t2", kn4[1], 31.92767, 1e-12);
+chk("knots4.t3", kn4[2], 53.900985, 1e-12);
+chk("knots4.t4", kn4[3], 84.40876, 1e-12);
+let k3 = rcs.rcs_knots(X, 3);
+let kn3: float[] = get(k3, "knots", []);
+chk("knots3.t1", kn3[0], 12.6936, 1e-12);
+chk("knots3.t2", kn3[1], 43.5278, 1e-12);
+chk("knots3.t3", kn3[2], 80.0749, 1e-12);
+let k5 = rcs.rcs_knots(X, 5);
+let kn5: float[] = get(k5, "knots", []);
+chk("knots5.len", float(len(kn5)), 5.0, 0.0);
+chk("knots5.t2", kn5[1], 27.2107075, 1e-12);
+chk("knots5.t4", kn5[3], 57.857895, 1e-12);
+
+// ── ② 基函数（k=5 时 4 列，k=4 时 3 列）──
+let B4: float[][] = rcs.rcs_basis(X, kn4);
+chk("basis4.cols", float(len(B4)), 3.0, 0.0);
+chk("basis4.rows", float(len(B4[0])), 60.0, 0.0);
+chk("basis4.c0.r1", B4[0][0], 65.8939, 1e-12);
+chk("basis4.c1.r1", B4[1][0], 29.7111301332629, 1e-9);
+chk("basis4.c2.r1", B4[2][0], 6.76755858050913, 1e-9);
+chk("basis4.c0.r60", B4[0][59], 26.0909, 1e-12);
+chk("basis4.c1.r60", B4[1][59], 0.610546290741408, 1e-9);
+chk("basis4.c2.r60", B4[2][59], 0.0, 0.0);
+let B5: float[][] = rcs.rcs_basis(X, kn5);
+chk("basis5.cols", float(len(B5)), 4.0, 0.0);
+let B3: float[][] = rcs.rcs_basis(X, kn3);
+chk("basis3.cols", float(len(B3)), 2.0, 0.0);
+// 单点基与整列基的第一个元素必须一致（同一套公式）
+let pt1: float[] = rcs.rcs_point(X[0], kn4);
+chk("point.c0", pt1[0], B4[0][0], 1e-15);
+chk("point.c1", pt1[1], B4[1][0], 1e-15);
+chk("point.c2", pt1[2], B4[2][0], 1e-15);
+// 结点外线性：基在 t_k 之外的二阶列线性延伸（差分比恒定）
+let px1: float[] = rcs.rcs_point(88.0, kn4);
+let px2: float[] = rcs.rcs_point(89.0, kn4);
+let px3: float[] = rcs.rcs_point(90.0, kn4);
+chk("basis4.linear_tail", (px3[2] - px2[2]) - (px2[2] - px1[2]), 0.0, 1e-9);
+
+// ── ③ 连续结局：嵌套 F 检验 ──
+let fl = rcs.rcs_lm(Y, X, kn4, COVS);
+let lb: float[] = get(fl, "beta", []);
+let ls: float[] = get(fl, "se", []);
+chk("lm.n", float(get(fl, "n", 0)), 60.0, 0.0);
+chk("lm.df", float(get(fl, "df", 0)), 3.0, 0.0);
+chk("lm.df2", float(get(fl, "df2", 0)), 55.0, 0.0);
+chk("lm.b0", lb[0], 44.8333124843323, 1e-9);
+chk("lm.b1", lb[1], -1.27918118526112, 1e-9);
+chk("lm.b2", lb[2], 1.85570641010808, 1e-9);
+chk("lm.b3", lb[3], -1.43453611204116, 1e-9);
+chk("lm.b4_cov", lb[4], -0.365081975459514, 1e-9);
+chk("lm.se0", ls[0], 0.780674207363395, 1e-9);
+chk("lm.se1", ls[1], 0.0378332082553889, 1e-9);
+chk("lm.se2", ls[2], 0.151037411491564, 1e-9);
+chk("lm.se3", ls[3], 0.387380094704142, 1e-9);
+chk("lm.se4_cov", ls[4], 0.333142474366846, 1e-9);
+chk("lm.f_nonlin", get(fl, "f_nonlin", 0.0), 2073.07851268015, 1e-7);
+chk("lm.p_nonlin", get(fl, "p_nonlin", 0.0), 1.64941073551041e-52, 1e-6);
+chk("lm.f_overall", get(fl, "f_overall", 0.0), 1472.36332215176, 1e-7);
+chk("lm.p_overall", get(fl, "p_overall", 0.0), 1.7632537688739e-52, 1e-6);
+
+// ── ④ 二值结局：嵌套 LR 检验 ──
+let fg = rcs.rcs_logit(YB, X, kn4, COVS);
+let gb: float[] = get(fg, "beta", []);
+let getse: float[] = get(fg, "se", []);
+chk("logit.n_events", float(get(fg, "n_events", 0)), 15.0, 0.0);
+chk("logit.b0", gb[0], -2.7016002628566751, 1e-8);
+chk("logit.b1", gb[1], -0.055619528973871596, 1e-8);
+chk("logit.b2", gb[2], 0.60987152198575723, 1e-8);
+chk("logit.b3", gb[3], -1.7413483786758148, 1e-8);
+chk("logit.b4_cov", gb[4], 1.1131511495629254, 1e-8);
+chk("logit.se1", getse[1], 0.11174089916240647, 1e-8);
+chk("logit.chi_nonlin", get(fg, "chi_nonlin", 0.0), 8.22934750595611, 1e-9);
+chk("logit.p_nonlin", get(fg, "p_nonlin", 0.0), 0.016331267567817696, 1e-7);
+chk("logit.chi_overall", get(fg, "chi_overall", 0.0), 15.8738661844572, 1e-9);
+chk("logit.p_overall", get(fg, "p_overall", 0.0), 0.0012035420485427388, 1e-7);
+
+// ── ⑤ 曲线（delta 法，参考值 = 中位数 43.5278）──
+let REF: float = 43.5278;
+let GX: float[] = [10.4537525, 26.124578, 43.5278, 60.490119, 86.6434025];
+let cl = rcs.rcs_curve(fl, kn4, REF, GX);
+let clEst: float[] = get(cl, "est", []);
+let clSe: float[] = get(cl, "se", []);
+let clLo: float[] = get(cl, "lo", []);
+let clHi: float[] = get(cl, "hi", []);
+chk("curve.lm.est1", clEst[0], 31.0676727574915, 1e-9);
+chk("curve.lm.se1", clSe[0], 0.546074762384491, 1e-9);
+chk("curve.lm.lo1", clLo[0], 29.9973858901005, 1e-9);
+chk("curve.lm.hi1", clHi[0], 32.1379596248825, 1e-9);
+chk("curve.lm.est2", clEst[1], 12.1625739029515, 1e-9);
+chk("curve.lm.est4", clEst[3], 2.101673314896, 1e-9);
+chk("curve.lm.se4", clSe[3], 0.301472556977113, 1e-9);
+chk("curve.lm.est5", clEst[4], 25.2851710262385, 1e-9);
+chk("curve.lm.hi5", clHi[4], 26.4197903809644, 1e-9);
+// 参考点处必须恰好为 0（连续）/ 1（二值）：这是最好的自检
+chk("curve.lm.ref_zero", clEst[2], 0.0, 0.0);
+chk("curve.lm.ref_se_zero", clSe[2], 0.0, 0.0);
+
+let co = rcs.rcs_curve(fg, kn4, REF, GX);
+let coEst: float[] = get(co, "est", []);
+let coSe: float[] = get(co, "se", []);
+let coLo: float[] = get(co, "lo", []);
+let coHi: float[] = get(co, "hi", []);
+chk("curve.or.est1", coEst[0], 0.22671610213175244, 1e-7);
+chk("curve.or.se1", coSe[0], 1.7488432601435291, 1e-7);
+chk("curve.or.lo2", coLo[1], 0.040371797486371264, 1e-7);
+chk("curve.or.hi2", coHi[1], 0.47146712320247663, 1e-7);
+chk("curve.or.est4", coEst[3], 6.2740503280517723, 1e-7);
+chk("curve.or.hi4", coHi[3], 26.496550954140712, 1e-7);
+chk("curve.or.est5", coEst[4], 0.87448881102646825, 1e-7);
+chk("curve.or.ref_one", coEst[2], 1.0, 0.0);
+
+// ── ⑥ 网格 ──
+let gr: float[] = rcs.rcs_grid(X, 5);
+chk("grid.len", float(len(gr)), 5.0, 0.0);
+chk("grid.lo", gr[0], 10.4537525, 1e-12);
+chk("grid.hi", gr[4], 86.6434025, 1e-12);
+
+// ── ⑦ 退化路径 ──
+// 暴露几乎恒定：结点去重后不足 k 个
+let XC: float[] = [];
+for (let i1 = 0; i1 < 30; i1 = i1 + 1) { XC = push(XC, 5.0); }
+let kc = rcs.rcs_knots(XC, 4);
+chk_true("deg.knots_constant", get(kc, "degenerate", false));
+// 结点不足 3 个：基只回原样 x 一列
+let kn2: float[] = [1.0, 2.0];
+let b2: float[][] = rcs.rcs_basis(X, kn2);
+chk("deg.basis_two_knots", float(len(b2)), 1.0, 0.0);
+chk("deg.basis_two_knots_len", float(len(b2[0])), 60.0, 0.0);
+// 空输入
+let XE: float[] = [];
+let YE: float[] = [];
+let CE: float[][] = [];
+let kE = rcs.rcs_knots(XE, 4);
+chk("deg.knots_empty", float(get(kE, "n", -1)), 0.0, 0.0);
+let lE = rcs.rcs_lm(YE, XE, kn4, CE);
+chk("deg.lm_empty", float(get(lE, "n", -1)), 0.0, 0.0);
+let gE = rcs.rcs_logit(YE, XE, kn4, CE);
+chk("deg.logit_empty", float(get(gE, "n", -1)), 0.0, 0.0);
+let cE = rcs.rcs_curve(lE, kn4, REF, GX);
+chk_true("deg.curve_not_ok", get(cE, "degenerate", false));
+// 二值结局恒定：LR 无定义
+let Y1: float[] = [];
+for (let i2 = 0; i2 < 60; i2 = i2 + 1) { Y1 = push(Y1, 1.0); }
+let gC = rcs.rcs_logit(Y1, X, kn4, COVS);
+chk_true("deg.logit_constant", get(gC, "degenerate", false));
+chk("deg.logit_events", float(get(gC, "n_events", 0)), 60.0, 0.0);
