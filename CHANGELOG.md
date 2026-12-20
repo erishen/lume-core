@@ -7,6 +7,26 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/paired.lume` v0.1.0：配对设计 —— 配对 t / Wilcoxon 符号秩 / 符号检验 / McNemar**。
+  同一批对象的「治疗前 vs 治疗后」两列（NIHSS 入院 vs 出院、MMSE vs MoCA、同一样本
+  两台仪器）按独立样本处理会丢掉「同一个体」这条信息：df 从 n−1 涨到 2n−2、se 被抬大，
+  本来显著的差异被判成不显著。本库吃两个等长数组，四个检验分开给：
+  `pr_t(a, b, level)`（d̄ / s_d / se / t / df / 双侧 p / **t 分位 CI** / **Cohen's dz** /
+  中位数 / 零差值对数）、`pr_wilcoxon(a, b, cc)`（W⁺ / W⁻ / 期望 / **并列校正**方差 /
+  正态近似 p，cc=true 即 R 的 correct=TRUE）、`pr_sign(a, b)`（**精确二项双侧 p**）、
+  `pr_mcnemar(a, b, cc)`（不一致对 b01/b10、χ²、df=1、精确二项 p）。
+  **三条口径写进头注**：① d 一律 `a − b`，p 与符号无关但 d̄/CI/dz 整体反号；
+  ② Wilcoxon 与符号检验**剔除 d=0 的对**（有效对数是 m 不是 n，方差按 m 算），
+  配对 t 保留零差值；③ 精确二项按 R `binom.test` 的「sum of P(k) ≤ P(x)」定义
+  （带 1e-7 fuzz），不是 2×单尾——定义拿错会把对的判成错的。
+  比引擎（`engine/paired.lume`，走 CSV、内部二分求 t 分位、只报 W⁺ 与近似 p）多了
+  Cohen's dz、连续性校正档、符号检验、McNemar（引擎没有配对二分类）。
+  锚点：R 4.5.2 的 `t.test(paired=TRUE)`、`wilcox.test(exact=FALSE, correct=FALSE/TRUE)`、
+  `binom.test`、`mcnemar.test(correct=TRUE/FALSE)`；数据是 n=64 的整数 NIHSS 评分
+  （大量并列 + 10 对零差值，专为逼出并列校正与零差值剔除两条路径）。
+  容差分档写进测试头注：矩 1e-12、p 值 1e-8（ibeta/normcdf/lgamma 与 pbeta/pnorm/dbinom
+  之间的实现底噪）、CI 端点 1e-9（`stat_t_ppf` 200 轮二分）。
+  门禁 `tests/paired_backends.sh` 已进 `make lib-backends`（26 个库，62 条断言）。
 - **`lib/ordinal.lume` v0.1.0：有序累积 logit（比例优势）回归 + 平行线 LM 检验**。
   mRS、NYHA、Likert、TNM 分期这类**有序评级**结局，既不能当连续变量跑 OLS
   （等级间距没有意义），也不该拆成多个二分类（丢信息、各切点各拟合一套系数、

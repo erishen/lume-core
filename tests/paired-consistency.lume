@@ -1,0 +1,175 @@
+// paired-consistency.lume — 配对设计（配对 t / Wilcoxon 符号秩 / 符号检验 / McNemar）
+// 三后端一致性套件：解释器 / 文本 IR / LLVM 输出逐字节一致。
+// 运行：tests/paired_backends.sh（或 make lib-backends）
+//
+// 覆盖：① 配对 t 对 R `t.test(paired=TRUE)`（d̄ / s_d / se / t / df / p / 95%CI /
+//      Cohen's dz / 中位数 / 零差值对数）② Wilcoxon 符号秩对
+//      `wilcox.test(exact=FALSE, correct=FALSE/TRUE)`（W⁺ / 并列校正 / 方差 / p）
+//      ③ 符号检验对 `binom.test` 的精确双侧 p ④ McNemar 对 `mcnemar.test`
+//      （校正 / 不校正）与 `binom.test`（精确）⑤ 退化路径 ⑥ 恒等式自检。
+//
+// 锚点数据（R 4.5.2，set.seed(20261220)）：NIHSS 风格的入院/出院评分，n = 64、
+// 整数评分（因此有大量并列）、其中 6 对人为置零、叠上随机的 4 对零点
+// 共 10 对零差值（逼出"零差值剔除"这条路径：有效对数 m = 54）。
+// d = a − b 取 a = 治疗前、b = 治疗后 → 平均差 +1.875（分值下降 = 好转）。
+//
+// 容差分档：
+//   · 矩（d̄ / s_d / se / W⁺ / 方差 / dz / 中位数）：1e-12 — 两侧都是同一条
+//     公式、同一份双精度输入，差只来自求和顺序。
+//   · p 值：1e-8（相对）— 本库走 `ibeta` / `normcdf` / `lgamma` 的内建实现，
+//     R 走 pbeta / pnorm / dbinom；同一分布的不同实现之间本来就有 1e-12 级差，
+//     拿 1e-14 去卡会变成"实现细节对不上"而不是"算法错了"。
+//   · t 分位（CI 端点）：1e-9 — `stat_t_ppf` 是 200 轮二分。
+//
+// 三条口径（都写在 lib/paired.lume 头注）：
+//   · d 一律 a − b，双侧 p 与符号无关，但 d̄ / CI / dz 会整个反号；
+//   · Wilcoxon 与符号检验**剔除 d = 0 的对**，有效对数是 m 不是 n；配对 t 保留；
+//   · 精确二项按 R `binom.test` 的 "sum of P(k) ≤ P(x)" 定义（带 1e-7 fuzz）。
+//
+// 注意：整数取值一律写成 `1.0`/`0.0`（`float[]` 字面量的整数元素在两个编译后端
+// 会变成次正规数，见 CHANGELOG Known issues）。
+
+import "../lib/paired.lume" as pr;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let m: float = abs(want);
+  if (m < 1.0) { m = 1.0; }
+  if (d <= tol * m) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chkr(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  if (d <= tol * abs(want)) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+// ── 数据：入院（PR_PRE）vs 出院（PR_POST）NIHSS，n = 64 ────────────────
+let PR_POST: float[] = [10.0, 14.0, 16.0, 15.0, 9.0, 6.0, 15.0, 6.0, 14.0, 2.0, 9.0, 11.0, 14.0, 18.0, 17.0, 7.0, 8.0, 5.0, 15.0, 7.0, 12.0, 21.0, 2.0, 9.0, 8.0, 9.0, 10.0, 12.0, 10.0, 21.0, 5.0, 16.0, 3.0, 8.0, 15.0, 7.0, 9.0, 6.0, 12.0, 10.0, 7.0, 8.0, 18.0, 5.0, 11.0, 9.0, 15.0, 14.0, 8.0, 17.0, 0.0, 8.0, 10.0, 11.0, 7.0, 7.0, 2.0, 11.0, 21.0, 14.0, 7.0, 15.0, 4.0, 8.0];
+let PR_PRE: float[] = [10.0, 14.0, 16.0, 15.0, 9.0, 6.0, 16.0, 9.0, 18.0, 6.0, 13.0, 14.0, 13.0, 12.0, 17.0, 10.0, 13.0, 5.0, 17.0, 8.0, 11.0, 20.0, 14.0, 14.0, 15.0, 12.0, 11.0, 10.0, 12.0, 17.0, 9.0, 15.0, 9.0, 11.0, 17.0, 5.0, 13.0, 9.0, 10.0, 11.0, 12.0, 11.0, 19.0, 9.0, 13.0, 9.0, 17.0, 22.0, 7.0, 13.0, 8.0, 12.0, 12.0, 10.0, 9.0, 11.0, 7.0, 13.0, 19.0, 14.0, 10.0, 13.0, 11.0, 13.0];
+
+let n: int = len(PR_PRE);
+chk("data.n", float(n), 64.0, 1e-15);
+
+// ── ① 配对 t（a = 治疗前，b = 治疗后 → d̄ > 0 表示好转）──────────────
+let t: map = pr.pr_t(PR_PRE, PR_POST, 0.95);
+chk_true("t.ok", get(t, "ok", false));
+chk("t.n", float(get(t, "n", 0)), 64.0, 1e-15);
+chk("t.nzero", float(get(t, "n_zero", 0)), 10.0, 1e-15);
+chk("t.mean.diff", get(t, "mean_diff", 0.0), 1.875, 1e-12);
+chk("t.sd.diff", get(t, "sd_diff", 0.0), 3.1797973380564852, 1e-12);
+chk("t.se", get(t, "se", 0.0), 0.39747466725706065, 1e-12);
+chk("t.stat", get(t, "t", 0.0), 4.7172817652486323, 1e-12);
+chk("t.df", get(t, "df", 0.0), 63.0, 1e-15);
+chkr("t.p", get(t, "p", 0.0), 1.3704943342701466e-05, 1e-8);
+chk("t.ci.lo", get(t, "ci_lo", 0.0), 1.0807102577952743, 1e-9);
+chk("t.ci.hi", get(t, "ci_hi", 0.0), 2.6692897422047253, 1e-9);
+chk("t.dz", get(t, "dz", 0.0), 0.58966022065607904, 1e-12);
+chk("t.median", get(t, "median_diff", 0.0), 2.0, 1e-15);
+chk("t.mean.a", get(t, "mean_a", 0.0), 12.1875, 1e-12);
+chk("t.mean.b", get(t, "mean_b", 0.0), 10.3125, 1e-12);
+chk("t.level", get(t, "level", 0.0), 0.95, 1e-15);
+// 恒等式：t = dz·√n、d̄ = mean_a − mean_b、CI 关于 d̄ 对称
+chk("t.identity.dz", get(t, "dz", 0.0) * sqrt(float(n)), get(t, "t", 0.0), 1e-12);
+chk("t.identity.mean", get(t, "mean_a", 0.0) - get(t, "mean_b", 0.0), get(t, "mean_diff", 0.0), 1e-12);
+chk("t.ci.symmetry",
+    get(t, "ci_lo", 0.0) + get(t, "ci_hi", 0.0) - 2.0 * get(t, "mean_diff", 0.0), 0.0, 1e-12);
+// 99% CI 必须比 95% 宽（t 分位随 level 上去）
+let t99: map = pr.pr_t(PR_PRE, PR_POST, 0.99);
+chk_true("t.ci99.wider",
+         get(t99, "ci_hi", 0.0) - get(t99, "ci_lo", 0.0) > get(t, "ci_hi", 0.0) - get(t, "ci_lo", 0.0));
+// level 越界 → 回落到 0.95，不报错
+let tbad: map = pr.pr_t(PR_PRE, PR_POST, 1.5);
+chk("t.level.fallback", get(tbad, "level", 0.0), 0.95, 1e-15);
+
+// ── ② Wilcoxon 符号秩（m = 54，含大量并列）──────────────────────────
+let w: map = pr.pr_wilcoxon(PR_PRE, PR_POST, false);
+chk_true("w.ok", get(w, "ok", false));
+chk("w.m", float(get(w, "m", 0)), 54.0, 1e-15);
+chk("w.nzero", float(get(w, "n_zero", 0)), 10.0, 1e-15);
+chk("w.plus", get(w, "w_plus", 0.0), 1235.5, 1e-12);
+chk("w.minus", get(w, "w_minus", 0.0), 249.5, 1e-12);
+chk("w.expected", get(w, "expected", 0.0), 742.5, 1e-12);
+chk("w.tie", get(w, "tie_term", 0.0), 5136.0, 1e-12);
+chkr("w.p", get(w, "p", 0.0), 2.0281006633098826e-05, 1e-8);
+let wc: map = pr.pr_wilcoxon(PR_PRE, PR_POST, true);
+chkr("w.p.cc", get(wc, "p", 0.0), 2.0676986849644415e-05, 1e-8);
+chk_true("w.cc.wider", get(wc, "p", 0.0) > get(w, "p", 0.0));
+// W⁺ + W⁻ = m(m+1)/2；W⁺ − E = z·√V
+chk("w.sum.ranks", get(w, "w_plus", 0.0) + get(w, "w_minus", 0.0),
+    float(get(w, "m", 0)) * float(get(w, "m", 0) + 1) / 2.0, 1e-12);
+chk("w.z.identity", get(w, "z", 0.0) * sqrt(get(w, "variance", 0.0)),
+    get(w, "w_plus", 0.0) - get(w, "expected", 0.0), 1e-10);
+chk_true("w.m.ge5.no.note", get(w, "exact_note", "") == "");
+
+// ── ③ 符号检验（精确二项）──────────────────────────────────────────
+let s: map = pr.pr_sign(PR_PRE, PR_POST);
+chk_true("s.ok", get(s, "ok", false));
+chk("s.npos", float(get(s, "n_pos", 0)), 40.0, 1e-15);
+chk("s.nneg", float(get(s, "n_neg", 0)), 14.0, 1e-15);
+chk("s.m", float(get(s, "m", 0)), 54.0, 1e-15);
+chkr("s.p", get(s, "p_exact", 0.0), 0.00053543550285706405, 1e-6);
+chk_true("s.p.norm.agrees", get(s, "p_norm", 0.0) < 1e-3);
+
+// ── ④ McNemar（b01 = 18、b10 = 5）─────────────────────────────────
+let ma: float[] = [];
+let mb: float[] = [];
+for (let i = 0; i < 18; i = i + 1) { push(ma, 0.0); push(mb, 1.0); }
+for (let i2 = 0; i2 < 5; i2 = i2 + 1) { push(ma, 1.0); push(mb, 0.0); }
+for (let i3 = 0; i3 < 60; i3 = i3 + 1) { push(ma, 0.0); push(mb, 0.0); }
+for (let i4 = 0; i4 < 37; i4 = i4 + 1) { push(ma, 1.0); push(mb, 1.0); }
+let mc: map = pr.pr_mcnemar(ma, mb, true);
+chk_true("mc.ok", get(mc, "ok", false));
+chk("mc.n", float(get(mc, "n", 0)), 120.0, 1e-15);
+chk("mc.b01", float(get(mc, "b01", 0)), 18.0, 1e-15);
+chk("mc.b10", float(get(mc, "b10", 0)), 5.0, 1e-15);
+chk("mc.ndisc", float(get(mc, "n_disc", 0)), 23.0, 1e-15);
+chk("mc.chi2", get(mc, "chi2", 0.0), 6.2608695652173916, 1e-12);
+chkr("mc.p", get(mc, "p", 0.0), 0.012343360353455029, 1e-8);
+chkr("mc.p.exact", get(mc, "p_exact", 0.0), 0.010622024536132821, 1e-8);
+let mcn: map = pr.pr_mcnemar(ma, mb, false);
+chk("mcn.chi2", get(mcn, "chi2", 0.0), 7.3478260869565215, 1e-12);
+chkr("mcn.p", get(mcn, "p", 0.0), 0.0067143897855494825, 1e-8);
+chk_true("mcn.p.smaller", get(mcn, "p", 1.0) < get(mc, "p", 1.0));
+
+// ── ⑤ 退化路径 ─────────────────────────────────────────────────────
+let one_a: float[] = [1.0];
+let one_b: float[] = [2.0];
+let t1: map = pr.pr_t(one_a, one_b, 0.95);
+chk_true("deg.t.n1", !get(t1, "ok", true));
+let z3: float[] = [5.0, 5.0, 5.0, 5.0];
+let z4: float[] = [5.0, 5.0, 5.0, 5.0];
+let t2: map = pr.pr_t(z3, z4, 0.95);
+chk_true("deg.t.all.zero", !get(t2, "ok", true));
+chk("deg.t.zero.count", float(get(t2, "n_zero", 0)), 4.0, 1e-15);
+let shift_a: float[] = [10.0, 11.0, 12.0, 13.0];
+let shift_b: float[] = [7.0, 8.0, 9.0, 10.0];
+let t3: map = pr.pr_t(shift_a, shift_b, 0.95);
+chk_true("deg.t.zero.sd", !get(t3, "ok", true));
+let w2: map = pr.pr_wilcoxon(z3, z4, false);
+chk_true("deg.w.all.zero", !get(w2, "ok", true));
+let sg2: map = pr.pr_sign(z3, z4);
+chk_true("deg.sign.all.zero", !get(sg2, "ok", true));
+// 非 0/1 编码 → McNemar 直接拒
+let bad_codes: float[] = [0.0, 1.0, 2.0];
+let mc_b: map = pr.pr_mcnemar(bad_codes, bad_codes, true);
+chk_true("deg.mc.codes", !get(mc_b, "ok", true));
+// 没有不一致对 → 拒
+let cc_a: float[] = [1.0, 1.0, 0.0, 0.0];
+let cc_b: float[] = [1.0, 1.0, 0.0, 0.0];
+let mc_c: map = pr.pr_mcnemar(cc_a, cc_b, true);
+chk_true("deg.mc.no.disc", !get(mc_c, "ok", true));
+// 长度不等：按短边配对，不猜对齐
+let short_b: float[] = [1.0, 2.0, 3.0];
+let t4: map = pr.pr_t(shift_a, short_b, 0.95);
+chk("deg.length.short", float(get(t4, "n", 0)), 3.0, 1e-15);
+// m < 5：Wilcoxon 给近似 p 但附告警
+let sm_a: float[] = [1.0, 2.0, 3.0, 10.0];
+let sm_b: float[] = [0.0, 1.0, 2.0, 8.0];
+let w3: map = pr.pr_wilcoxon(sm_a, sm_b, false);
+chk_true("deg.w.m4.note", get(w3, "exact_note", "") != "");
