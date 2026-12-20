@@ -7,6 +7,24 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/hcse.lume` v0.1.0：异方差与聚类稳健协方差（HC0–HC3 / CR0–CR1 + 联合 Wald）**。
+  `glm`/`diag` 给的所有 SE 都是经典（同方差）SE：MSE·(X'X)⁻¹。
+  真实数据里残差几乎总随自变量放大（收入、剂量、住院天数），经典 SE 就偏小，
+  一个本该 p=0.08 的系数被报成 p=0.01，然后成了主要结论。
+  本库把 sandwich 估计量补齐：`hc_vcov` 给 classical/HC0/HC1/HC2/HC3，
+  `hc_vcov_cluster` 给 CR0/CR1，`hc_wald_slopes` 给「斜率全为零」的联合检验。
+  刻意写进文档的选择规则：只有异方差用 HC1；有高杠杆点用 HC3（1/(1−h) 权重在 h→1 爆炸
+  不是 bug，而是提示这个点单独决定了一个系数）；成团相关用 CR1，且聚类层级要选暴露发生那一层。
+  两处口径容易混：p 值用 t(n−p)（对齐 coeftest），但联合检验用 χ²(k) 而非 F（waldtest 默认 F）。
+  稳健 SE 只修方差、不修函数形式，这条也写进了头注。
+  锚点（R 4.5.2 + sandwich）：n=60 异方差 + 8 簇；classical/HC0/HC3 的 se[1]
+  0.2676472877344529 / 0.2904303795493498 / 0.32513402862657759，
+  vcovHC[1,1] 0.084349805365179401，Wald HC0 120.3784887415452 / HC3 98.450370103233212，
+  CR0/CR1 的 se[1] 0.40379065694097022 / 0.44308212679874348。
+  恒等式：HC1 = HC0·n/(n−p)、HC3 ≥ HC2 ≥ HC0（对角）、V 对称、CR1 校正因子逐位、
+  簇 ID 重新编号不变、classical = MSE·(X'X)⁻¹。
+  明说没做的：Driscoll–Kraay、双向聚类、面板 HAC、bootstrap SE、任意线性约束的 Wald。
+  门禁 `tests/hcse_backends.sh` 已进 `make lib-backends`（37 个库，60 条断言）。
 - **`lib/freq.lume` v0.1.0：分类列频次、列联表与 χ² 前提检查**。
   `qc.lume` / `shape.lume` 管连续变量，分类变量一直只有 `stats` 里那份列联表 χ²。
   本库补 `fq_counts`（计数/占比/众数/熵）、`fq_table`（交叉计数 + 边际）、
