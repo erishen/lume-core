@@ -888,6 +888,18 @@ vm-reuse-test: $(VM_REUSE)
 	@set -e; ./$(VM_REUSE); \
 	echo "ok vm-reuse-test: failed run does not gate/poison the next run on the same VM"
 
+# 内嵌模块 API（load_module_source / loader_exec_module / loader_set_pre_entry）
+# 的回归。宿主的 `builtin://visits` 以前是 lang/loader.c 里的 fork，lume-core 的
+# 加载器因此永远同步不进去；现在宿主改成「注册一个前入口钩子」，这份测试就是
+# 那三个契约的证明：内存模块能加载、能被执行、必须在 entry 之前跑、路径 import
+# 被拒、--check 不触发、同一 VM 第二次 run 仍触发。
+LOADER_HOOK := $(if $(filter 1,$(IS_WINDOWS)),out/loader-hook-test.exe,out/loader-hook-test)
+$(LOADER_HOOK): tests/loader_hook.c $(CORE_OBJS) | out
+	$(CC) $(CFLAGS) -o $@ tests/loader_hook.c $(CORE_OBJS) $(LDFLAGS) -lm
+
+loader-hook-test: $(LOADER_HOOK)
+	@./$(LOADER_HOOK)
+
 # --- P4 AI self-verification gate (make ai-verify) -----------------------
 # Deterministic acceptance for an LLM-generated .lume program ("AI writes,
 # machine verifies", TODO P4): type check + three-backend output
@@ -1182,7 +1194,7 @@ ZLIB_TEST := zlib-test
 endif
 
 test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity ssrf-parity files-parity \
-      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends std-import-gate fs-fileops-parity $(HTTP_TESTS)
+      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends std-import-gate loader-hook-test fs-fileops-parity $(HTTP_TESTS)
 
 # `std:` 是 lib/ 的**名字**入口（`import "std:stats"`），让仓库外的程序不必按
 # 相对路径跳到 ../lume-core/lib —— 那正是"每个仓各自 vendored 一份统计库"的

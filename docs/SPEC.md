@@ -1546,6 +1546,22 @@ name only ...`）。它是名字查找，不是一条能爬出搜索路径的相
 （`make std-import-gate`）。Windows 上目录取自 `GetModuleFileNameA`（实现在
 `os_win32.c`，因为 `loader.c` 不能 include `<windows.h>`）。
 
+### 7.5 内嵌模块与前入口钩子（宿主 API）
+
+三个函数给「模块文本不在文件里」的宿主用（agent-httpd 的 `builtin://visits`）：
+
+- `load_module_source(vm, name, src, err, n)` —— 从内存加载 + 类型检查。
+  `name` 是模块身份与注册表键，**必须带 scheme**（`builtin://x`）；裸名字会被
+  拒绝，因为它与文件路径无法区分。
+- `loader_exec_module(vm, m, err, n)` —— 执行一个已加载模块（`loader_run` 对
+  entry 做的就是这件事）。由调用方决定时机，宿主据此让内嵌模块跑到 entry 之前。
+- `loader_set_pre_entry(fn)` —— 前入口注入点：`loader_run` 在 entry 绑定之后、
+  顶层执行之前调用，`--check` 不调用，且不随 per-run 重置清空（宿主配置）。
+
+内存模块**没有目录**，所以它内部的路径 `import` 会被拒绝，只能用 `std:`——否则
+一个名字键控的模块就能对着进程 CWD 悄悄读任意文件。回归：
+`tests/loader_hook.c`（`make loader-hook-test`）。
+
 ---
 
 ## 8. 三后端一致性（可执行的不变式）
