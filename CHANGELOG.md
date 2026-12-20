@@ -16,7 +16,21 @@ All notable changes to Lume are documented here. The format follows
   小样本用 R 4.5.2 里逐行重写的 Aalen 公式（本机无 cmprsk/mstate，所以
   那条腿抓实现错、不抓公式错，测试头注已如实标注）。门禁
   `tests/cmprisk_backends.sh` 已进 `make lib-backends`，除三后端逐字节外
-  任何 `FAIL` 行也判红。**Fine–Gray 次分布风险回归未入库**（文档里写明）
+  任何 `FAIL` 行也判红。Fine–Gray 见下一条（v0.2.0）。
+
+- **`lib/cmprisk.lume` v0.2.0：Fine–Gray 次分布风险回归**。`cr_fg(time,
+  status, cause, X, names)` 走加权偏似然（Breslow 并列）：竞争事件者按
+  删失分布 KM 的倒数加权后留在风险集里，S0(t) = A0(t) + Ĝ(t)·B0(t)
+  ——写成 Ĝ(t)·B 的好处是权重随 t 变化时不必逐人重算。Newton–Raphson +
+  步长减半，信息阵先判可逆再解（奇异时标 `singular`，不抛错也不给 nan）。
+  锚点三条，都不是"自己再算一遍"：① 点估计对 R `cmprsk::crr` 的 coef
+  （24 例两原因小样本，差 1.3e-11）；② 无竞争事件时 FG 与**本仓
+  `surv_cox`** 逐位一致（B 集为空 ⇒ 加权偏似然退化成 Cox，与 Ĝ 的取点
+  约定无关，所以这条最硬）；③ 方差对 R 里对加权偏似然做数值二阶导
+  （−1/∂²ℓ/∂β² = 0.369541，本库同值）。
+  **方差是模型型**（观测信息阵逆），不含 Ĝ 被估计出来那一项；同例
+  crr 的稳健 SE 是 0.4057，本库 0.3695，小 9%，区间因此偏窄——文档与
+  测试头注都写明，想要 crr / Stata `vce(robust)` 那一档得等后续版本。
 
 - **`lib/samplesize.lume` v0.1.0：样本量 / 效能 / 最小可检出差异**。补的是
   「**设计阶段**」这一层——此前 `lib/` 从 `dist`（分布）到 `glm`（建模）都在

@@ -18,6 +18,7 @@
 // 两端都是同一批浮点运算，实测相对差 < 1e-15。
 
 import "../lib/cmprisk.lume" as cr;
+import "../lib/survival.lume" as sv;
 
 func chk(name, got: float, want: float, tol: float) {
   let d: float = abs(got - want);
@@ -73,7 +74,7 @@ chk("A ci hi", get(ciA, "hi", 0.0), 0.712889717353009, 1e-9);
 // ── 案例 B：原因 2 同一条数据 → 各原因 CIF 之和 + S = 1（每点都要成立）──
 let B = cr.cr_cif(tA, sA, 2.0);
 let cBv: float[] = get(B, "cif", []);
-let sv: float[] = get(B, "survival", []);
+let sBv: float[] = get(B, "survival", []);  // 注意别叫 sv：那是 survival 模块的别名
 chk("B cif0", cBv[0], 0.0, 1e-15);
 chk("B cif2", cBv[2], 0.111111111111111, 1e-12);
 chk("B cif4", cBv[4], 0.240740740740741, 1e-12);
@@ -126,4 +127,70 @@ chk("H at_neg", cr.cr_cif_at(A, -1.0), 0.0, 1e-15);
 chk("H at_99", cr.cr_cif_at(A, 99.0), 0.41358024691358, 1e-12);
 chk("H at_4", cr.cr_cif_at(A, 4.0), 0.111111111111111, 1e-12);
 
+// ════════════════════════════════════════════════════════════════
+// Fine–Gray 回归的三条锚点（都不是"我自己再算一遍"）
+//   ① 点估计对 R **cmprsk::crr**（已装：crr 的 coef）；
+//   ② 无竞争事件时整条链路退化成 Cox → 与本仓 surv_cox 动态比对；
+//   ③ 方差对 R 里对加权偏似然做**数值二阶导**（−1/∂²ℓ/∂β²），
+//      这条才是本库的"模型型 SE"该等于的东西——crr 给的是含 Ĝ 估计项
+//      的稳健方差，本例 0.4057 vs 0.3695，差 9%（见文档，不是 bug）。
+// ════════════════════════════════════════════════════════════════
+
+// 数据：24 例，时刻 1..24 互不相同（Efron == Breslow），协变量沿时间线性铺开，
+// 状态 1=目标事件 2=竞争事件 0=删失（无并列时刻，故与 crr 的并列处理无关）。
+let ft: float[] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0];
+let fs: float[] = [1.0, 0.0, 2.0, 1.0, 0.0, 1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 1.0];
+let fx: float[][] = [[-1.4], [-1.28], [-1.16], [-1.03], [-0.91], [-0.79], [-0.67], [-0.55], [-0.43], [-0.3], [-0.18], [-0.06], [0.06], [0.18], [0.3], [0.43], [0.55], [0.67], [0.79], [0.91], [1.03], [1.16], [1.28], [1.4]];
+
+let fg = cr.cr_fg(ft, fs, 1.0, fx, ["x"]);
+// 文本 IR 后端不接受 `get(m,"k",[0.0])[0]` 这种「取默认值再下标」的内联写法
+// （会把内层当 struct 传），先绑成有类型的局部变量，三后端才一致。
+let fgBeta: float[] = get(fg, "beta", [0.0]);
+let fgSe: float[] = get(fg, "se", [0.0]);
+let fgShr: float[] = get(fg, "shr", [0.0]);
+let fgLo: float[] = get(fg, "shr_lo", [0.0]);
+let fgHi: float[] = get(fg, "shr_hi", [0.0]);
+print("FG n=", get(fg, "n", 0), " ev=", get(fg, "n_event", 0), " comp=", get(fg, "n_competing", 0), " cens=", get(fg, "n_censored", 0));
+print("FG conv=", get(fg, "converged", false), " iters=", get(fg, "iters", 0), " singular=", get(fg, "singular", true));
+chk("FG beta", fgBeta[0], -0.620283776473483, 1e-9);            // R cmprsk::crr coef
+chk("FG se", fgSe[0], 0.369540624914826, 1e-7);                 // R 数值二阶导
+chk("FG ll", get(fg, "loglik", 0.0), -26.2826370874523, 1e-9);  // R 加权偏似然
+chk("FG shr", fgShr[0], 0.5377918032772825, 1e-7);
+chk("FG shr_lo", fgLo[0], 0.26065173996630364, 1e-7);
+chk("FG shr_hi", fgHi[0], 1.10960327258748, 1e-7);
+
+// ── 无竞争事件 ⇒ FG 必须与 surv_cox 逐位一致（时刻互不相同）──
+let ct: float[] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+let cs: float[] = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+let cx: float[][] = [[0.0], [1.0], [0.0], [1.0], [1.0], [0.0], [1.0], [0.0], [0.0], [1.0], [0.0], [1.0]];
+let fg2 = cr.cr_fg(ct, cs, 1.0, cx, ["arm"]);
+let cox = sv.surv_cox(ct, cs, cx);
+let fg2b: float[] = get(fg2, "beta", [0.0]);
+let fg2s: float[] = get(fg2, "se", [0.0]);
+let coxb: float[] = get(cox, "beta", [0.0]);
+let coxs: float[] = get(cox, "se", [0.0]);
+chk("FG=COX beta", fg2b[0], coxb[0], 1e-10);
+chk("FG=COX se", fg2s[0], coxs[0], 1e-10);
+chk("FG=COX ll", get(fg2, "loglik", 0.0), get(cox, "loglik", 0.0), 1e-10);
+
+// ── 退化路径 ──
+// I：目标原因一例都没有 → 只回计数，beta 缺席
+let eI: float[][] = [[0.0], [1.0], [0.0], [1.0], [0.0], [1.0]];
+let iS: float[] = [2.0, 0.0, 2.0, 0.0, 2.0, 0.0];
+let iT: float[] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+let I = cr.cr_fg(iT, iS, 1.0, eI, ["x"]);
+let noBeta: float[] = [];
+print("I n_event=", get(I, "n_event", -1), " has_beta=", len(get(I, "beta", noBeta)));
+// J：协变量共线（第二列 = 第一列）→ singular，不给 nan 的 beta/se
+let jx: float[][] = [[0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0]];
+let J = cr.cr_fg(ct, cs, 1.0, jx, ["a", "b"]);
+print("J singular=", get(J, "singular", false), " has_se=", len(get(J, "se", noBeta)));
+// K：X 为空矩阵（→ n 按最短截断为 0）/ 不等长 status
+let kx: float[][] = [];
+let noNames: string[] = [];
+let K = cr.cr_fg(ct, cs, 1.0, kx, noNames);
+print("K n=", get(K, "n", -1), " has_p=", get(K, "p", -1));
+let noT: float[] = [];
+let L = cr.cr_fg(ct, noT, 1.0, cx, noNames);
+print("L n=", get(L, "n", -1));
 print("version=", cr.CMPRISK_VERSION);
