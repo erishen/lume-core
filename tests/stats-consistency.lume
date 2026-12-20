@@ -1,0 +1,107 @@
+// stats-consistency.lume — 统计推断库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/stats_backends.sh（或 make lib-backends）
+//
+// 覆盖：描述统计摘要、直方图、相关、尾概率（z/t/F/χ²）、临界值、
+//       均值/比例/差值区间、单样本/两样本/配对 t、方差分析、列联表 χ²、
+//       Fisher 精确、Mann–Whitney、BH-FDR。
+//
+// 说明：本套件只打印**标量**（map 的字段逐个 get 出来打），因为 map 的打印
+// 顺序不属于三后端契约；标量输出逐字节比对才有意义。
+
+import "../lib/stats.lume" as st;
+
+let xs: float[] = [1.0, 2.0, 3.0, 4.0, 5.0];
+let ys: float[] = [2.0, 4.0, 6.0, 8.0, 10.0];
+
+// ── 描述统计（闭式锚点：[1..5] 的 mean=3 / sd=1.5811388 / q1=2 / q3=4）──
+let d = st.stat_describe(xs);
+print("describe n=", int(get(d, "n", 0)));
+print("describe mean=", get(d, "mean", 0.0));
+print("describe sd=", get(d, "sd", 0.0));
+print("describe q1=", get(d, "q1", 0.0));
+print("describe q3=", get(d, "q3", 0.0));
+print("describe skew=", get(d, "skew", 0.0));
+print("describe kurtosis=", get(d, "kurtosis", 0.0));
+print("quantile 0.9=", st.stat_quantile(xs, 0.9));      // 4.6（R-7）
+print("iqr=", st.stat_iqr(xs));                         // 2
+
+// 直方图：Sturges k=⌈log2(5)⌉+1=4，[1,2) [2,3) [3,4) [4,5] → 1,1,1,2
+let h = st.stat_histogram(xs);
+let counts: int[] = st.stat_histogram_counts(xs);
+print("hist start=", get(h, "start", 0.0));
+print("hist width=", get(h, "width", 0.0));
+print("hist counts=", counts[0], counts[1], counts[2], counts[3]);
+
+// ── 相关（完全单调：pearson=spearman=1）──
+print("pearson=", st.stat_pearson(xs, ys));
+print("spearman=", st.stat_spearman(xs, ys));
+print("covariance=", st.stat_cov(xs, ys));
+let ct = st.stat_corr_test(xs, ys);
+print("corr t=", get(ct, "t", -1.0), " p=", get(ct, "p", -1.0));
+
+// ── 尾概率：黄金恒等式与查表值 ──
+// χ²₁ = Z² ⟹ chi2_p(z²,1) == z_p(z)；F(1,ν) = t²_ν ⟹ f_p(t²,1,ν) == t_p(t,ν)
+print("z_p(1.959964)=", st.stat_z_p(1.959964));        // ≈0.05
+print("t_p(2.776445,4)=", st.stat_t_p(2.776445, 4.0)); // ≈0.05
+print("chi2_p(z^2,1)=", st.stat_chisq_p(1.959964 * 1.959964, 1.0));
+print("f_p(t^2,1,7)=", st.stat_f_p(2.364624 * 2.364624, 1.0, 7.0));
+print("t_p(2.364624,7)=", st.stat_t_p(2.364624, 7.0));
+// 深尾：大 χ² 的 p 必须还能算出来（不许被 1−CDF 截成 0）
+print("chi2_p(1000,1)=", st.stat_chisq_p(1000.0, 1.0));
+// 闭式：F(d2=2) 上尾 = (1+2f/d2)^(-d2/2) → f_p(5,2,10) 无解析式，用 t 关系核
+print("f_p(1,2,10)=", st.stat_f_p(1.0, 2.0, 10.0));
+print("t_ppf(0.05,4)=", st.stat_t_ppf(0.05, 4.0));      // 2.776445
+print("z_crit(0.95)=", st.stat_z_crit(0.95));           // 1.959964
+
+// ── 区间估计 ──
+let mc = st.stat_mean_ci(xs, 0.95);
+print("mean_ci lo=", get(mc, "lo", 0.0), " hi=", get(mc, "hi", 0.0));
+let pc = st.stat_prop_ci(8.0, 10.0, 0.95);
+print("prop_ci lo=", get(pc, "lo", 0.0), " hi=", get(pc, "hi", 0.0));  // Wilson 0.490/0.943
+let dc = st.stat_diff_ci(xs, ys, 0.95);
+print("diff_ci diff=", get(dc, "diff", 0.0), " df=", get(dc, "df", 0.0));
+
+// ── 检验 ──
+let t1 = st.stat_t_test_one(xs, 0.0);
+print("t1 t=", get(t1, "t", 0.0), " p=", get(t1, "p", 0.0), " df=", get(t1, "df", 0.0));
+let t2 = st.stat_t_test_two(xs, ys);
+print("t2 t=", get(t2, "t", 0.0), " df=", get(t2, "df", 0.0), " p=", get(t2, "p", 0.0));
+let t2p = st.stat_t_test_two_pooled(xs, ys);
+print("t2 pooled df=", get(t2p, "df", 0.0), " p=", get(t2p, "p", 0.0));
+let tp = st.stat_t_test_paired(xs, ys);
+print("paired t=", get(tp, "t", 0.0), " p=", get(tp, "p", 0.0));
+
+// 方差分析：三组各 3 个、组间差恒为 3 → ssb=54 / ssw=6 / F=27 / p=0.001
+let g1: float[] = [1.0, 2.0, 3.0];
+let g2: float[] = [4.0, 5.0, 6.0];
+let g3: float[] = [7.0, 8.0, 9.0];
+let groups: float[][] = [g1, g2, g3];
+let av = st.stat_anova(groups);
+print("anova F=", get(av, "F", 0.0), " p=", get(av, "p", 0.0));
+print("anova ss=", get(av, "ss_between", 0.0), "/", get(av, "ss_within", 0.0));
+print("anova eta2=", get(av, "eta2", 0.0));
+
+// 列联表：期望 12/18/28/42 → chi2=0.793651；Yates 版 = 0.446429
+let r1: float[] = [10.0, 20.0];
+let r2: float[] = [30.0, 40.0];
+let tab: float[][] = [r1, r2];
+let cq = st.stat_chisq_table(tab);
+print("chisq chi2=", get(cq, "chi2", 0.0), " df=", get(cq, "df", 0.0), " p=", get(cq, "p", 0.0));
+print("chisq min_e=", get(cq, "min_expected", 0.0), " reliable=", get(cq, "reliable", false));
+let yq = st.stat_chisq_2x2(10.0, 20.0, 30.0, 40.0, true);
+print("chisq22 yates=", get(yq, "chi2", 0.0), " p=", get(yq, "p", 0.0));
+
+// Fisher 精确：[[3,1],[1,3]] 双尾 p=0.485714、OR=9
+let fq = st.stat_fisher_2x2(3.0, 1.0, 1.0, 3.0);
+print("fisher p=", get(fq, "p", 0.0), " or=", get(fq, "odds_ratio", 0.0));
+
+// Mann–Whitney：[1..5] vs [2,4,6,8,10] → U=5、z=−1.57628（并列校正）
+let mw = st.stat_mann_whitney(xs, ys);
+print("mw u=", get(mw, "u", 0.0), " z=", get(mw, "z", 0.0), " p=", get(mw, "p", 0.0));
+
+// BH-FDR：负数=不适用（原样透传）
+let ps: float[] = [0.01, -1.0, 0.04, 0.03];
+let qs = st.stat_bh(ps);
+print("bh=", qs[0], qs[1], qs[2], qs[3]);
+print("version=", st.STATS_VERSION);

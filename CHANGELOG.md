@@ -8,6 +8,29 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`lib/stats.lume` v0.1.0：统计推断层（新库）**。定位是「**不重复 C 内建**」——
+  §6.7 已有描述统计与单样本检验，本库只补那一层没有的东西：成套检验（单样本 /
+  两样本 Welch 与等方差 / 配对 t、方差分析含 η²、列联表 χ²、2×2 Yates、Fisher
+  精确、Mann–Whitney）、区间估计（均值 / Wilson 比例 / 均值差）、多重比较
+  （BH-FDR，负数哨兵表示不适用）、以及描述统计的一站式摘要与 Sturges 直方图。
+  分布侧复用 §6.7 的 `igamma`/`ibeta`/`tdist_cdf`，并自己写 Lentz 连分式补
+  `igamma` 的上尾（`x ≥ a+1` 分支）。**尾概率一律直接算尾**，不用 `1−CDF`：
+  `stat_chisq_p(1000, 1)` 能给出 1.79583e-219 而不是 0。
+  口径写死在头注释：样本方差（n−1）、分位数 R-7、两样本默认 Welch、2×2 默认 Yates。
+  回归：`tests/stats-consistency.lume` + `tests/stats_backends.sh`（已接入
+  `make lib-backends`），三腿逐字节一致。
+- **`lib/stats.lume` 的差分验证**：以 medical-stats 的 `engine/stats.lume`
+  （已被 scipy 三轨验证的独立 oracle）为参照，在 `data/stroke.csv` 的 5 个真实
+  数值列上对拍——均值/标准差/中位数/四分位 max|Δ| ≤ 3.6e-15，Pearson/Spearman
+  ≤ 3.3e-16，60 个 (x, df) 组合上的 t / F / χ² 尾概率 max|Δ| ≤ 4.4e-16，BH 完全一致。
+
+### Fixed
+
+- **`docs/SPEC.md` §6.7a：`percentile` 的参数域写错了**。文档说 `q∈(0,1)`，
+  实现是 `p∈[0,100]`（`src/rt_06_risk_metrics.inc` 里 `r = p/100·(n−1)`，
+  解释器报错文案也是 `needs p in [0,100]`，`tests/quant-refcheck.py` 用
+  p=0/25/50/75/100 钉值，`value_at_risk` 内部 ×100 亦印证）。已改为 `p∈[0,100]`
+  并在 §6.7 通用契约里同步更正。
 - **`lib/dist.lume` v0.2.0：F 分布（Fisher–Snedecor）**。新增
   `dist_f_pdf` / `dist_f_cdf` / `dist_f_ppf`，参数序 `(x|q, df1, df2)`。CDF 套
   正则化不完全 beta `ibeta(d1/2, d2/2, d1x/(d1x+d2))`（与 gamma / χ² / t 同一 C
