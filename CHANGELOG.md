@@ -4,8 +4,21 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
-## [0.17.2] - 2026-12-20
+## [Unreleased]
 
+### Added
+
+- **`lib/dist.lume` v0.2.0：F 分布（Fisher–Snedecor）**。新增
+  `dist_f_pdf` / `dist_f_cdf` / `dist_f_ppf`，参数序 `(x|q, df1, df2)`。CDF 套
+  正则化不完全 beta `ibeta(d1/2, d2/2, d1x/(d1x+d2))`（与 gamma / χ² / t 同一 C
+  内核，三后端逐位一致），PDF 走对数域避大自由度溢出，PPF 内联二分反解。
+  锚点：闭式 `F(2,2)` 的 CDF = x/(1+x)、等价关系 `F(1,ν) = t²_ν`（与
+  `tdist_cdf` 对比到机器精度）、查表 `F(5,7)` 的 0.95/0.99 分位 3.9715/7.4604。
+  回归：`tests/dist-consistency.lume` 新增 7 输出、`tests/dist_backends.sh`
+  三腿（解释器 / 文本 IR / libLLVM）逐字节一致。补齐「方差比检验 / ANOVA
+  与回归整体检验」在分布层的缺口——此前只能各项目自己拼 `ibeta`。
+
+## [0.17.2] - 2026-12-20
 ### Added
 
 - **`LUME_GC_REQUEST_BYTES`：请求边界的强制回收**（默认 2MB，0 = 关；纯字节或 K/M/G

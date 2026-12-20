@@ -3,7 +3,7 @@
 // 运行：tests/dist_backends.sh
 //
 // 覆盖：uniform / normal / exponential / gamma / beta / chi-square /
-//       student-t / lognormal 的 PDF / CDF / PPF，以及 PPF↔CDF 往返一致性。
+//       student-t / F / lognormal 的 PDF / CDF / PPF，以及 PPF↔CDF 往返一致性。
 // 注：PPF 为迭代/解析反解，输出为浮点值；三后端因执行同一份 AST（浮点
 // 运算顺序由 lume 显式控制）必然逐字节一致，与具体精度无关。
 
@@ -53,3 +53,16 @@ print(dist.dist_student_t_cdf(dist.dist_student_t_ppf(0.95, 5.0), 5.0));   // �
 print(dist.dist_lognormal_pdf(1.0, 0.0, 1.0));  // 1/(1*1*sqrt(2π)) ≈ 0.398942
 print(dist.dist_lognormal_cdf(1.0, 0.0, 1.0));  // normcdf(0)=0.5
 print(dist.dist_lognormal_cdf(dist.dist_lognormal_ppf(0.8, 0.0, 1.0), 0.0, 1.0)); // ≈ 0.8
+
+// ── F（d1=5, d2=7）──────────────────────────────────────────
+// 锚点三条：
+//   ① 闭式 F(2,2) 的 CDF = x/(1+x) → cdf(3) 必须恰好 0.75；
+//   ② 等价 t²：F(1,ν) 的 CDF = 2·tdist_cdf(√x, ν) − 1；
+//   ③ 查表：F(5,7) 的 0.95 / 0.99 分位 ≈ 3.97 / 7.46。
+print(dist.dist_f_pdf(1.0, 5.0, 7.0));          // ≈ 0.461476
+print(dist.dist_f_cdf(1.0, 5.0, 7.0));          // ≈ 0.518706
+print(dist.dist_f_cdf(3.0, 2.0, 2.0));          // 0.75（闭式 x/(1+x)）
+print(dist.dist_f_cdf(4.0, 1.0, 9.0));          // = 2·tdist_cdf(2,9) − 1 ≈ 0.923447
+print(dist.dist_f_cdf(dist.dist_f_ppf(0.95, 5.0, 7.0), 5.0, 7.0)); // ≈ 0.95
+print(dist.dist_f_ppf(0.95, 5.0, 7.0));         // ≈ 3.97152（F 表）
+print(dist.dist_f_ppf(0.99, 5.0, 7.0));         // ≈ 7.46044（F 表）
