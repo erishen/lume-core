@@ -1,0 +1,601 @@
+// ════════════════════════════════════════════════════════════════
+// nri.lume — 模型更新的重分类与判别增益：NRI / IDI / AUC(DeLong) / 校准
+// 版本：v0.1.0（2026-12-20）
+//
+// 为什么需要这一块：论文里「加一个指标/miRNA/影像特征后模型更好」光报 AUC
+// 不够——AUC 对「把中危推向高危、把低危拉回中危」这类重分类不敏感
+// （Pencina 2008）。三个量回答三个不同问题，必须一起报：
+//   ① NRI：新模型是否把事件患者往上调、把非事件患者往下调？
+//   ② IDI：判别斜率（事件组与非事件组平均预测概率之差）是否真的变大？
+//   ③ 校准：预测概率与实际发生率是否贴住 45° 线（HL 检验 + 分箱表）。
+//
+// 口径（可直接写进方法学段落）：
+//   - **不做 CSV/编码**：输入一律是数组（预测概率或设计列），分类变量请
+//     先自己展哑变量；两个模型都必须在同一批完整病例上拟合（listwise），
+//     基础模型 A 的列必须是新模型 B 列的子集。
+//   - **连续（category-free）NRI** = (P↑|事件 − P↓|事件) + (P↓|非事件 − P↑|非事件)，
+//     并列（概率不变）计 0、但保留在分母里；方差按两组互斥样本的二项式组合
+//     [(p↑+p↓−(p↑−p↓)²)/n] 相加（两组互斥，无协方差项）。
+//   - **分类 NRI**：切点由调用方给（默认 0.10 / 0.30），跨层即计入上调/下调；
+//     同时给事件组与非事件组的 ncat×ncat 重分类矩阵（行=老模型层、列=新模型层）。
+//   - **IDI** = mean(pB−pA | 事件) − mean(pB−pA | 非事件)（= 判别斜率之差），
+//     SE = √(var(d|事件)/n_事件 + var(d|非事件)/n_非事件)，同样因两样本互斥
+//     不需要协方差项。
+//   - **AUC 的 SE 用 DeLong**（结构分量 v10/v01），另给 `nri_auc_diff`：
+//     **配对** DeLong（同一批人两个模型，两个 AUC 不独立，必须减 2·cov；
+//     直接比两个 CI 有没有重叠是最常见的错误做法）。
+//   - **校准**：按各自模型预测概率的**秩**等例数分箱（并列取平均秩，于是
+//     相同预测概率必落同一箱），HL χ² = Σ(O−E)²/(n·p̄·(1−p̄))、df = 非空箱数−2；
+//     观测率的 95%CI 用 Wilson（复用 `stats.stat_prop_ci`）。
+//   - 另给两模型的似然比检验（`glm.glm_lr`，df = 参数个数之差）。
+//
+// 已知局限（写进返回值 note）：以上均为**表观（apparent）**性能，未做
+// bootstrap 乐观度校正与外部验证；样本量小时连续 NRI 对预测概率的微小变动
+// 很敏感，报告时须同时给分类 NRI 与切点。
+//
+// 退化约定：样本不足、单组无事件、列数不匹配一律返回 `degenerate`/`ok=false`
+// 并说明原因，不抛错、不给 nan。
+
+import "glm.lume" as glm;
+import "stats.lume" as stats;
+
+export let NRI_VERSION = "0.1.0";
+
+// 两个库（survival / cmprisk / rcs）统一沿用的 z 常数；引擎侧 qnorm 全精度值
+// 是 1.959963984540054，差 5e-10，对 CI 的影响远小于模型不确定性。
+let NRI_Z: float = 1.959963985;
+
+// ── 基础统计 ─────────────────────────────────────────────────────
+
+func ni_mean(xs: float[]): float {
+  let n: int = len(xs);
+  if (n == 0) { return 0.0; }
+  let s: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) { s = s + xs[i]; }
+  return s / float(n);
+}
+
+// 样本方差（n−1），与 R var() 同口径
+func ni_var1(xs: float[]): float {
+  let n: int = len(xs);
+  if (n < 2) { return 0.0; }
+  let m: float = ni_mean(xs);
+  let s: float = 0.0;
+  for (let j = 0; j < n; j = j + 1) {
+    let d: float = xs[j] - m;
+    s = s + d * d;
+  }
+  return s / float(n - 1);
+}
+
+// 样本协方差（n−1）
+func ni_cov1(a: float[], b: float[]): float {
+  let n: int = len(a);
+  if (n < 2 || len(b) != n) { return 0.0; }
+  let ma: float = ni_mean(a);
+  let mb: float = ni_mean(b);
+  let s: float = 0.0;
+  for (let k = 0; k < n; k = k + 1) { s = s + (a[k] - ma) * (b[k] - mb); }
+  return s / float(n - 1);
+}
+
+func ni_events(y: float[]): int {
+  let c: int = 0;
+  for (let i = 0; i < len(y); i = i + 1) { if (y[i] >= 0.5) { c = c + 1; } }
+  return c;
+}
+
+// 一对比较：1 胜、0.5 并列、0 负（AUC 与 DeLong 共用）
+func ni_cmp(a: float, b: float): float {
+  if (a > b) { return 1.0; }
+  if (a == b) { return 0.5; }
+  return 0.0;
+}
+
+func ni_clip01(v: float): float {
+  if (v < 0.0) { return 0.0; }
+  if (v > 1.0) { return 1.0; }
+  return v;
+}
+
+// 列 → 行式设计矩阵（首列 1.0）。注意 glm.glm_design 吃的是「行」不是「列」，
+// 所以这里自己转置（与 lib/rcs.lume 的 rc_matrix 同一理由）。
+func ni_matrix(cols: float[][], n: int): float[][] {
+  let out: float[][] = [];
+  let p: int = len(cols);
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = [1.0];
+    for (let j = 0; j < p; j = j + 1) {
+      let col: float[] = cols[j];
+      let v: float = 0.0;
+      if (i < len(col)) { v = col[i]; }
+      row = push(row, v);
+    }
+    out = push(out, row);
+  }
+  return out;
+}
+
+// 平均秩（并列取平均），与 R rank(ties = "average") 同口径
+func ni_ranks(xs: float[]): float[] {
+  let n: int = len(xs);
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let less: int = 0;
+    let equal: int = 0;
+    for (let j = 0; j < n; j = j + 1) {
+      if (xs[j] < xs[i]) { less = less + 1; }
+      else if (xs[j] == xs[i]) { equal = equal + 1; }
+    }
+    push(out, float(less) + (float(equal) + 1.0) / 2.0);
+  }
+  return out;
+}
+
+// 秩等例数分箱：箱号 = floor((rank − 1)·bins / n)，并列同秩必同箱
+func ni_rank_groups(p: float[], bins: int): int[] {
+  let n: int = len(p);
+  let rk: float[] = ni_ranks(p);
+  let grp: int[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let g: int = int((rk[i] - 1.0) * float(bins) / float(n));
+    if (g < 0) { g = 0; }
+    if (g > bins - 1) { g = bins - 1; }
+    push(grp, g);
+  }
+  return grp;
+}
+
+func ni_iarr_set(arr: int[], i: int, v: int): int[] {
+  let out: int[] = [];
+  for (let k = 0; k < len(arr); k = k + 1) { push(out, k == i ? v : arr[k]); }
+  return out;
+}
+
+func ni_sort(xs: float[]): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < len(xs); i = i + 1) { push(out, xs[i]); }
+  return sort(out);
+}
+
+// ── AUC 与 DeLong ───────────────────────────────────────────────
+
+// 结构分量：v10 = 每个事件例「胜过对照的比例」，v01 = 每个对照例「输给事件
+// 例的比例」。AUC = mean(v10) = mean(v01)，方差由这两个分量的方差给出。
+// 低层「分量」出口：v10 = 每个事件例胜过对照的比例、v01 = 每个对照例输给
+// 事件例的比例。AUC = mean(v10) = mean(v01)，DeLong 方差由这两个分量的方差
+// 给出，配对比较时还要用它们的协方差——所以这两个分量必须是可见的，
+// 否则调用方没法自己做配对检验。导出它同时有个编译上的现实原因：未导出的
+// map 返回函数在两个编译后端推不出返回类型。
+export func nri_auc_raw(y: float[], p: float[]): map {
+  let out: map = { ok: false, auc: 0.0, n_event: 0, n_nonevent: 0 };
+  let n: int = len(y);
+  let v10: float[] = [];
+  let v01: float[] = [];
+  put(out, "v10", v10);
+  put(out, "v01", v01);
+  if (n == 0 || len(p) != n) { return out; }
+  let nev: int = ni_events(y);
+  let nne: int = n - nev;
+  if (nev < 1 || nne < 1) { return out; }
+  for (let i = 0; i < n; i = i + 1) {
+    if (y[i] < 0.5) { continue; }
+    let acc: float = 0.0;
+    for (let j = 0; j < n; j = j + 1) {
+      if (y[j] >= 0.5) { continue; }
+      acc = acc + ni_cmp(p[i], p[j]);
+    }
+    v10 = push(v10, acc / float(nne));
+  }
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    if (y[i2] >= 0.5) { continue; }
+    let acc2: float = 0.0;
+    for (let j2 = 0; j2 < n; j2 = j2 + 1) {
+      if (y[j2] < 0.5) { continue; }
+      acc2 = acc2 + ni_cmp(p[j2], p[i2]);
+    }
+    v01 = push(v01, acc2 / float(nev));
+  }
+  put(out, "auc", ni_mean(v10));
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  put(out, "v10", v10);
+  put(out, "v01", v01);
+  put(out, "ok", true);
+  return out;
+}
+
+// AUC + DeLong SE + 双侧 p（H0: AUC = 0.5）
+export func nri_auc(y: float[], p: float[]): map {
+  let out: map = { n: len(y), ok: false };
+  let a: map = nri_auc_raw(y, p);
+  if (!get(a, "ok", false)) { put(out, "degenerate", true); return out; }
+  let nev: int = int(get(a, "n_event", 0));
+  let nne: int = int(get(a, "n_nonevent", 0));
+  let empty: float[] = [];
+  let v10: float[] = get(a, "v10", empty);
+  let v01: float[] = get(a, "v01", empty);
+  let auc: float = float(get(a, "auc", 0.0));
+  let var: float = ni_var1(v10) / float(nev) + ni_var1(v01) / float(nne);
+  if (var < 0.0) { var = 0.0; }
+  let se: float = sqrt(var);
+  put(out, "auc", auc);
+  put(out, "se", se);
+  put(out, "lo", ni_clip01(auc - NRI_Z * se));
+  put(out, "hi", ni_clip01(auc + NRI_Z * se));
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  if (se > 0.0) {
+    put(out, "z", (auc - 0.5) / se);
+    put(out, "p", stats.stat_z_p((auc - 0.5) / se));
+  }
+  put(out, "ok", true);
+  return out;
+}
+
+// 两个模型在同一批人上的 AUC 差：**配对** DeLong，var(Δ) = var_a + var_b − 2·cov
+export func nri_auc_diff(y: float[], pa: float[], pb: float[]): map {
+  let out: map = { ok: false, n: len(y) };
+  let a: map = nri_auc_raw(y, pa);
+  let b: map = nri_auc_raw(y, pb);
+  if (!get(a, "ok", false) || !get(b, "ok", false)) { put(out, "degenerate", true); return out; }
+  let nev: int = int(get(a, "n_event", 0));
+  let nne: int = int(get(a, "n_nonevent", 0));
+  if (nev != int(get(b, "n_event", 0))) { put(out, "degenerate", true); return out; }
+  let empty: float[] = [];
+  let a10: float[] = get(a, "v10", empty);
+  let a01: float[] = get(a, "v01", empty);
+  let b10: float[] = get(b, "v10", empty);
+  let b01: float[] = get(b, "v01", empty);
+  let auc_a: float = float(get(a, "auc", 0.0));
+  let auc_b: float = float(get(b, "auc", 0.0));
+  let var_a: float = ni_var1(a10) / float(nev) + ni_var1(a01) / float(nne);
+  let var_b: float = ni_var1(b10) / float(nev) + ni_var1(b01) / float(nne);
+  let cov: float = ni_cov1(a10, b10) / float(nev) + ni_cov1(a01, b01) / float(nne);
+  let var_d: float = var_a + var_b - 2.0 * cov;
+  if (var_d < 0.0) { var_d = 0.0; }
+  let se: float = sqrt(var_d);
+  let delta: float = auc_b - auc_a;
+  put(out, "auc_a", auc_a);
+  put(out, "auc_b", auc_b);
+  put(out, "delta", delta);
+  put(out, "se_a", sqrt(var_a));
+  put(out, "se_b", sqrt(var_b));
+  put(out, "cov", cov);
+  put(out, "se", se);
+  put(out, "lo", delta - NRI_Z * se);
+  put(out, "hi", delta + NRI_Z * se);
+  if (se > 0.0) {
+    put(out, "z", delta / se);
+    put(out, "p", stats.stat_z_p(delta / se));
+  }
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  put(out, "ok", true);
+  return out;
+}
+
+// ── NRI ─────────────────────────────────────────────────────────
+
+// 连续（category-free）NRI：任何概率上调/下调都算，并列计 0
+export func nri_cont(pa: float[], pb: float[], y: float[]): map {
+  let out: map = { ok: false, n: len(y) };
+  let n: int = len(y);
+  if (n == 0 || len(pa) != n || len(pb) != n) { put(out, "degenerate", true); return out; }
+  let nev: int = ni_events(y);
+  let nne: int = n - nev;
+  if (nev < 1 || nne < 1) { put(out, "degenerate", true); return out; }
+  let up_ev: int = 0;
+  let dn_ev: int = 0;
+  let up_ne: int = 0;
+  let dn_ne: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let d: float = pb[i] - pa[i];
+    if (y[i] >= 0.5) {
+      if (d > 0.0) { up_ev = up_ev + 1; }
+      else if (d < 0.0) { dn_ev = dn_ev + 1; }
+    } else {
+      if (d > 0.0) { up_ne = up_ne + 1; }
+      else if (d < 0.0) { dn_ne = dn_ne + 1; }
+    }
+  }
+  let f_ev: float = float(nev);
+  let f_ne: float = float(nne);
+  let pe: float = float(up_ev) / f_ev;
+  let qe: float = float(dn_ev) / f_ev;
+  let pn: float = float(up_ne) / f_ne;
+  let qn: float = float(dn_ne) / f_ne;
+  let e_ev: float = pe - qe;
+  let e_ne: float = qn - pn;
+  let v_ev: float = (pe + qe - e_ev * e_ev) / f_ev;
+  let v_ne: float = (pn + qn - e_ne * e_ne) / f_ne;
+  let nri: float = e_ev + e_ne;
+  let se: float = sqrt(v_ev + v_ne);
+  put(out, "nri", nri);
+  put(out, "nri_event", e_ev);
+  put(out, "nri_nonevent", e_ne);
+  put(out, "se", se);
+  put(out, "lo", nri - NRI_Z * se);
+  put(out, "hi", nri + NRI_Z * se);
+  if (se > 0.0) {
+    put(out, "z", nri / se);
+    put(out, "p", stats.stat_z_p(nri / se));
+  }
+  put(out, "up_event", up_ev);
+  put(out, "down_event", dn_ev);
+  put(out, "up_nonevent", up_ne);
+  put(out, "down_nonevent", dn_ne);
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  put(out, "ok", true);
+  return out;
+}
+
+// 分类 NRI + 重分类矩阵（行 = 老模型层，列 = 新模型层，层号 0..ncat−1）
+export func nri_cat(pa: float[], pb: float[], y: float[], cuts: float[]): map {
+  let out: map = { ok: false, n: len(y) };
+  let n: int = len(y);
+  if (n == 0 || len(pa) != n || len(pb) != n) { put(out, "degenerate", true); return out; }
+  let nev: int = ni_events(y);
+  let nne: int = n - nev;
+  if (nev < 1 || nne < 1) { put(out, "degenerate", true); return out; }
+  // 切点：只收 (0,1) 内的值；一个都没有时退到常用两刀 0.10 / 0.30
+  let raw: float[] = [];
+  for (let c0 = 0; c0 < len(cuts); c0 = c0 + 1) {
+    if (cuts[c0] > 0.0 && cuts[c0] < 1.0) { raw = push(raw, cuts[c0]); }
+  }
+  if (len(raw) == 0) { raw = push(raw, 0.10); raw = push(raw, 0.30); }
+  let cut_list: float[] = ni_sort(raw);
+  let ncat: int = len(cut_list) + 1;
+  let mev: int[] = [];
+  let mne: int[] = [];
+  for (let m = 0; m < ncat * ncat; m = m + 1) { mev = push(mev, 0); mne = push(mne, 0); }
+  let up_ev: int = 0;
+  let dn_ev: int = 0;
+  let up_ne: int = 0;
+  let dn_ne: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let ca: int = 0;
+    for (let c1 = 0; c1 < len(cut_list); c1 = c1 + 1) {
+      if (pa[i] >= cut_list[c1]) { ca = ca + 1; }
+    }
+    let cb: int = 0;
+    for (let c2 = 0; c2 < len(cut_list); c2 = c2 + 1) {
+      if (pb[i] >= cut_list[c2]) { cb = cb + 1; }
+    }
+    let cell: int = ca * ncat + cb;
+    if (y[i] >= 0.5) {
+      mev = ni_iarr_set(mev, cell, mev[cell] + 1);
+      if (cb > ca) { up_ev = up_ev + 1; }
+      else if (cb < ca) { dn_ev = dn_ev + 1; }
+    } else {
+      mne = ni_iarr_set(mne, cell, mne[cell] + 1);
+      if (cb > ca) { up_ne = up_ne + 1; }
+      else if (cb < ca) { dn_ne = dn_ne + 1; }
+    }
+  }
+  let f_ev: float = float(nev);
+  let f_ne: float = float(nne);
+  let e_ev: float = float(up_ev) / f_ev - float(dn_ev) / f_ev;
+  let e_ne: float = float(dn_ne) / f_ne - float(up_ne) / f_ne;
+  let p_up_ev: float = float(up_ev) / f_ev;
+  let p_dn_ev: float = float(dn_ev) / f_ev;
+  let p_up_ne: float = float(up_ne) / f_ne;
+  let p_dn_ne: float = float(dn_ne) / f_ne;
+  let v_ev: float = (p_up_ev + p_dn_ev - e_ev * e_ev) / f_ev;
+  let v_ne: float = (p_up_ne + p_dn_ne - e_ne * e_ne) / f_ne;
+  let nri: float = e_ev + e_ne;
+  let se: float = sqrt(v_ev + v_ne);
+  put(out, "nri", nri);
+  put(out, "nri_event", e_ev);
+  put(out, "nri_nonevent", e_ne);
+  put(out, "se", se);
+  put(out, "lo", nri - NRI_Z * se);
+  put(out, "hi", nri + NRI_Z * se);
+  if (se > 0.0) {
+    put(out, "z", nri / se);
+    put(out, "p", stats.stat_z_p(nri / se));
+  }
+  put(out, "cuts", cut_list);
+  put(out, "ncat", ncat);
+  put(out, "matrix_event", mev);
+  put(out, "matrix_nonevent", mne);
+  put(out, "up_event", up_ev);
+  put(out, "down_event", dn_ev);
+  put(out, "up_nonevent", up_ne);
+  put(out, "down_nonevent", dn_ne);
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  put(out, "ok", true);
+  return out;
+}
+
+// ── IDI ─────────────────────────────────────────────────────────
+
+// 判别斜率之差：mean(d|事件) − mean(d|非事件)，d = pB − pA
+export func nri_idi(pa: float[], pb: float[], y: float[]): map {
+  let out: map = { ok: false, n: len(y) };
+  let n: int = len(y);
+  if (n == 0 || len(pa) != n || len(pb) != n) { put(out, "degenerate", true); return out; }
+  let d_ev: float[] = [];
+  let d_ne: float[] = [];
+  let a_ev: float[] = [];
+  let a_ne: float[] = [];
+  let b_ev: float[] = [];
+  let b_ne: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let d: float = pb[i] - pa[i];
+    if (y[i] >= 0.5) {
+      d_ev = push(d_ev, d);
+      a_ev = push(a_ev, pa[i]);
+      b_ev = push(b_ev, pb[i]);
+    } else {
+      d_ne = push(d_ne, d);
+      a_ne = push(a_ne, pa[i]);
+      b_ne = push(b_ne, pb[i]);
+    }
+  }
+  let nev: int = len(d_ev);
+  let nne: int = len(d_ne);
+  if (nev < 2 || nne < 2) { put(out, "degenerate", true); return out; }
+  let idi: float = ni_mean(d_ev) - ni_mean(d_ne);
+  let se: float = sqrt(ni_var1(d_ev) / float(nev) + ni_var1(d_ne) / float(nne));
+  let disc_a: float = ni_mean(a_ev) - ni_mean(a_ne);
+  let disc_b: float = ni_mean(b_ev) - ni_mean(b_ne);
+  put(out, "idi", idi);
+  put(out, "se", se);
+  put(out, "lo", idi - NRI_Z * se);
+  put(out, "hi", idi + NRI_Z * se);
+  if (se > 0.0) {
+    put(out, "z", idi / se);
+    put(out, "p", stats.stat_z_p(idi / se));
+  }
+  put(out, "disc_old", disc_a);
+  put(out, "disc_new", disc_b);
+  put(out, "slope_gain", disc_b - disc_a);
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  put(out, "ok", true);
+  return out;
+}
+
+// ── 校准 ────────────────────────────────────────────────────────
+
+// 分箱校准表 + Hosmer–Lemeshow。分箱按预测概率的秩等例数切（并列同箱），
+// 与「按分位 cut」不同：后者在预测值重复时会出空箱或大小悬殊。
+export func nri_calib(y: float[], p: float[], bins: int): map {
+  let out: map = { ok: false, n: len(y) };
+  let n: int = len(y);
+  if (n == 0 || len(p) != n) { put(out, "degenerate", true); return out; }
+  let nb: int = bins;
+  if (nb < 3) { nb = 3; }
+  if (nb > 20) { nb = 20; }
+  let grp: int[] = ni_rank_groups(p, nb);
+  // 分箱表用**平行数组**而不是 `map[]`：列表里装 map 的值在两个编译后端上
+  // 取出来会变成空表（见 CHANGELOG Known issues），平行数组三后端一致、
+  // 也比逐箱分配 map 便宜。第 k 个非空箱的五个字段都在下标 k 上。
+  let bi: int[] = [];
+  let bn: int[] = [];
+  let bmp: float[] = [];
+  let bob: float[] = [];
+  let blo: float[] = [];
+  let bhi: float[] = [];
+  let hl: float = 0.0;
+  let used: int = 0;
+  for (let g = 0; g < nb; g = g + 1) {
+    let ng: int = 0;
+    let sp: float = 0.0;
+    let so: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) {
+      if (grp[i] != g) { continue; }
+      ng = ng + 1;
+      sp = sp + p[i];
+      so = so + y[i];
+    }
+    if (ng == 0) { continue; }
+    let mp: float = sp / float(ng);
+    let ob: float = so / float(ng);
+    let ci = stats.stat_prop_ci(so, float(ng), 0.95);
+    bi = push(bi, g);
+    bn = push(bn, ng);
+    bmp = push(bmp, mp);
+    bob = push(bob, ob);
+    blo = push(blo, ni_clip01(float(get(ci, "lo", 0.0))));
+    bhi = push(bhi, ni_clip01(float(get(ci, "hi", 1.0))));
+    if (mp > 0.0 && mp < 1.0) {
+      let d: float = so - sp;
+      hl = hl + (d * d) / (float(ng) * mp * (1.0 - mp));
+      used = used + 1;
+    }
+  }
+  put(out, "bin_index", bi);
+  put(out, "bin_n", bn);
+  put(out, "bin_mean_pred", bmp);
+  put(out, "bin_obs", bob);
+  put(out, "bin_lo", blo);
+  put(out, "bin_hi", bhi);
+  put(out, "n_bins", nb);
+  put(out, "used_bins", used);
+  put(out, "mean_pred", ni_mean(p));
+  put(out, "obs_rate", ni_mean(y));
+  if (used >= 3) {
+    let df: int = used - 2;
+    put(out, "hl_chi2", hl);
+    put(out, "hl_df", df);
+    put(out, "hl_p", stats.stat_chisq_p(hl, float(df)));
+  }
+  put(out, "ok", true);
+  return out;
+}
+
+// ── 预测与高层封装 ───────────────────────────────────────────────
+
+// beta（含截距，长度 = 列数 + 1）→ 预测概率；cols 是「列」
+export func nri_pred(beta: float[], cols: float[][]): map {
+  let out: map = { ok: false, n: 0 };
+  let n: int = 0;
+  if (len(cols) > 0) { let c0: float[] = cols[0]; n = len(c0); }
+  if (n == 0) { put(out, "degenerate", true); return out; }
+  if (len(beta) != len(cols) + 1) { put(out, "degenerate", true); return out; }
+  let p: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let z: float = beta[0];
+    for (let j = 0; j < len(cols); j = j + 1) {
+      let col: float[] = cols[j];
+      let v: float = 0.0;
+      if (i < len(col)) { v = col[i]; }
+      z = z + beta[j + 1] * v;
+    }
+    let e: float = exp(z);
+    p = push(p, e / (1.0 + e));
+  }
+  put(out, "pred", p);
+  put(out, "n", n);
+  put(out, "ok", true);
+  return out;
+}
+
+// 高层：一次给全（旧模型列 old_cols ⊂ 新模型列 new_cols，都是「列」数组）
+export func nri_models(y: float[], old_cols: float[][], new_cols: float[][], cuts: float[], bins: int): map {
+  let out: map = { ok: false, n: len(y) };
+  let n: int = len(y);
+  if (n == 0) { put(out, "degenerate", true); return out; }
+  if (len(old_cols) == 0 || len(new_cols) <= len(old_cols)) {
+    put(out, "degenerate", true);
+    put(out, "reason", "new model must extend the old one");
+    return out;
+  }
+  let nev: int = ni_events(y);
+  let nne: int = n - nev;
+  if (nev < 2 || nne < 2) { put(out, "degenerate", true); return out; }
+  put(out, "old_model", glm.glm("binomial", ni_matrix(old_cols, n), y));
+  put(out, "new_model", glm.glm("binomial", ni_matrix(new_cols, n), y));
+  let fo: map = get(out, "old_model", {});
+  let fn2: map = get(out, "new_model", {});
+  if (!get(fo, "ok", false) || !get(fn2, "ok", false)) { put(out, "degenerate", true); return out; }
+  let e0: float[] = [];
+  let bo: float[] = get(fo, "beta", e0);
+  let bn: float[] = get(fn2, "beta", e0);
+  let po: map = nri_pred(bo, old_cols);
+  let pn: map = nri_pred(bn, new_cols);
+  if (!get(po, "ok", false) || !get(pn, "ok", false)) { put(out, "degenerate", true); return out; }
+  let pa: float[] = get(po, "pred", e0);
+  let pb: float[] = get(pn, "pred", e0);
+  put(out, "pred_old", pa);
+  put(out, "pred_new", pb);
+  put(out, "auc_old", nri_auc(y, pa));
+  put(out, "auc_new", nri_auc(y, pb));
+  put(out, "auc_diff", nri_auc_diff(y, pa, pb));
+  put(out, "nri_cont", nri_cont(pa, pb, y));
+  put(out, "nri_cat", nri_cat(pa, pb, y, cuts));
+  put(out, "idi", nri_idi(pa, pb, y));
+  put(out, "calib_old", nri_calib(y, pa, bins));
+  put(out, "calib_new", nri_calib(y, pb, bins));
+  put(out, "lr", glm.glm_lr(fn2, fo));
+  put(out, "n", n);
+  put(out, "n_event", nev);
+  put(out, "n_nonevent", nne);
+  put(out, "note", "apparent performance only: no bootstrap optimism correction, no external validation; category-free NRI is sensitive to tiny shifts in predicted risk, report a categorical NRI with explicit cut points alongside it");
+  put(out, "ok", true);
+  return out;
+}

@@ -7,6 +7,31 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/nri.lume` v0.1.0：模型增量价值（NRI / IDI / AUC / 校准）**。补的是
+  「换个模型、加个指标到底有没有更准」这一层——AUC 对「把中危推向高危、把低危
+  拉回中危」这类重分类不敏感，三个量必须一起报：
+  `nri_cont(pa, pb, y)` 连续（category-free）NRI、
+  `nri_cat(pa, pb, y, cuts)` 分类 NRI + ncat×ncat 重分类矩阵、
+  `nri_idi(pa, pb, y)` IDI（判别斜率之差）、
+  `nri_calib(y, p, bins)` 秩等例数分箱校准表 + Wilson 区间 + Hosmer–Lemeshow、
+  `nri_models(y, old_cols, new_cols, cuts, bins)` 一次给全（内部 `glm` 拟合两模型
+  并给 LR 检验）。AUC 这一层比引擎多做了两件：`nri_auc` 的 DeLong SE/CI、
+  以及 **`nri_auc_diff` 的配对 DeLong**（同一批人两个模型不独立，
+  var(Δ)=var_a+var_b−2cov；直接看两个 CI 有没有重叠是常见错法）。
+  `nri_auc_raw` 把 DeLong 的结构分量 v10/v01 暴露出来，调用方要自己做配对
+  检验时有料可用。
+  锚点：NRI 两个口径对 **`nricens::nribin`**（真包，本轮新装；`updown="diff",
+  cut=0` 给 category-free、`updown="category", cut=c(0.1,0.3)` 给分类口径），
+  连 Pr(Up|Case)/Pr(Down|Case)/Pr(Down|Ctrl)/Pr(Up|Ctrl) 与重分类矩阵都逐位
+  对齐；AUC 与 CI 对 **`pROC::roc(ci=TRUE)`**、AUC 差对
+  **`pROC::roc.test(method="delong")`**；Wilson 区间对 **`Hmisc::binconf`**；
+  系数与 LR 对 R `glm(binomial)`；IDI 与校准表按定义在 R 里重算（这一条抓
+  实现错、不抓公式错，测试头注已如实标注）。
+  另与 medical-stats `engine/nri.lume` 的**黄金值**对拍（该仓 selfcheck 里 44 例
+  小样本，数值由 Python/numpy 参考实现钉住）：AUC/se、两个 NRI 口径的估计与
+  SE、重分类计数、IDI 与两条判别斜率、两模型 HL、LR 全部落在 1e-9 以内——
+  这一步抓的是「搬运错」（分母用 n 还是 n−1、并列算进哪边），不是公式错。
+  门禁 `tests/nri_backends.sh` 已进 `make lib-backends`（21 个库，118 条断言）。
 - **`lib/rcs.lume` v0.1.0：限制性立方样条（Restricted Cubic Spline）**。
   补的是「暴露–结局不是直线」这一层：`rcs_knots(x, nk)` 给 Harrell 百分位结点
   （k=3 → 10/50/90、k=4 → 5/35/65/95、k=5 → 5/27.5/50/72.5/95），
@@ -277,6 +302,19 @@ All notable changes to Lume are documented here. The format follows
   `singular` 是合法返回、不抛错，所以症状只是「模型忽然全挂」。要给设计矩阵请
   自建转置（`lib/rcs.lume` 的 `rc_matrix` 即此），或直接把「行」传进去。
   函数头注释待补。
+
+- **嵌套 map 里装 `map[]`，在两个编译后端取出来是空表**。`nri_calib` 最初把
+  分箱表做成 `bins: [{n, mean_pred, obs, lo, hi}, …]`，解释器正常、文本 IR 与
+  libLLVM 上 `len(get(cal, "bins", []))` 直接是 0，随后 `bins[0]` 报
+  `lume(native): index read failed`。改成**平行数组**（`bin_n` / `bin_mean_pred` /
+  `bin_obs` / `bin_lo` / `bin_hi`）后三后端一致。同样地，从 map 里取出来的嵌套
+  map 绑定**必须写 `: map`**：`let ao = get(m, "auc_old", {})` 会被推错类型，
+  后面 `get(ao, "auc", …)` 一读就崩；写成 `let ao: map = get(...)` 即可。
+  编译器侧未修，库侧按上面两条绕开。
+
+- **`glm.lume` 返回 map 的函数在跨模块调用时也要注意**：未导出（非 `export`）
+  的 map 返回函数，其返回值**在两个编译后端推不出类型**，必须先导出或给绑定
+  写显式注解（`lib/nri.lume` 因此把 `nri_auc_raw` 导出）。
 
 - **原生后端里 `get(m, key, null)` 的 null 默认值不可靠**：键缺失时两个原生后端
   返回的不是 null，于是 `get(m,"k",null) != null` 这类「字段存在性」判断在
