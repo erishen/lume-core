@@ -1182,7 +1182,14 @@ ZLIB_TEST := zlib-test
 endif
 
 test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity ssrf-parity files-parity \
-      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends fs-fileops-parity $(HTTP_TESTS)
+      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends std-import-gate fs-fileops-parity $(HTTP_TESTS)
+
+# `std:` 是 lib/ 的**名字**入口（`import "std:stats"`），让仓库外的程序不必按
+# 相对路径跳到 ../lume-core/lib —— 那正是"每个仓各自 vendored 一份统计库"的
+# 源头。这条门禁同时钉住 LUME_LIB 的优先级、越界拒绝与三后端一致，所以挂在
+# make test 上：它改变的是**加载器**（三后端共用的那段），不只是某个库。
+std-import-gate: all
+	@bash tests/std-import.sh
 
 # P16.1 — lib/ 必须能被旧 lume 0.12.2 加载。静态腿用块级重复 let 分析
 # (CI 无 0.12 二进制时是唯一权威), 动态腿在本机找到「仍会拒绝重复

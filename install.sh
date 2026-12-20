@@ -126,12 +126,19 @@ fi
 # scripts out of the box (lume-core has no server, so this is just files).
 sharedir="$PREFIX/share/lume-core"
 if [ -d "$root/examples" ] || [ -d "$root/docs" ] || [ -d "$root/tests" ] || \
-   [ -f "$root/README.md" ] || [ -f "$root/CHANGELOG.md" ]; then
+   [ -d "$root/lib" ] || [ -f "$root/README.md" ] || [ -f "$root/CHANGELOG.md" ]; then
   mkdir -p "$sharedir"
   cp -R "$root/examples" "$root/docs" "$root/tests" \
         "$root/README.md" "$root/README.zh.md" "$root/CHANGELOG.md" \
         "$sharedir/" 2>/dev/null || true
-  echo "==> lume-core-install: examples + docs + seeds in $sharedir"
+  # lib/ 必须落在 share/lume-core/lib：那就是 `import "std:stats"` 的搜索路径
+  # （SPEC §7.4 的第 3 条）。少这一层，安装出来的 lume-core 虽然能跑 examples，
+  # 却会报 "cannot resolve std import 'std:stats'" —— 纯 .lume 算法库的全部价值
+  # 就在能被装到机器上的程序直接 import。
+  if [ -d "$root/lib" ]; then
+    cp -R "$root/lib" "$sharedir/lib" 2>/dev/null || true
+  fi
+  echo "==> lume-core-install: examples + docs + lib + seeds in $sharedir"
 fi
 rm -rf "$stage"
 echo "==> lume-core-install: installed $BINDIR/lume-core"

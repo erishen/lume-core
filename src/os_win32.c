@@ -72,6 +72,23 @@ int lume_flock(int fd, int op) {
  * 本文件整体 #ifdef _WIN32 且不碰 lume.h，是干净的落点。 */
 long long lume_win32_pid(void) { return (long long)GetCurrentProcessId(); }
 
+/* loader.c 的 `std:` 搜索路径要「可执行文件所在目录」：PREFIX/bin/lume-core
+ * 旁边的 PREFIX/share/lume-core/lib。GetModuleFileNameA 只能用系统 API 拿，
+ * 而 loader.c 不能 include <windows.h>（TokenType 冲突），所以落在这里。 */
+int lume_win32_exe_dir(char *buf, size_t n) {
+    if (!n) return -1;
+    DWORD got = GetModuleFileNameA(NULL, buf, (DWORD)n);
+    if (got == 0 || (size_t)got >= n) return -1;
+    /* strip the file name; keep "C:\dir" style roots intact */
+    char *sep = NULL;
+    for (char *p = buf; *p; p++)
+        if (*p == '\\' || *p == '/') sep = p;
+    if (!sep) return -1;
+    if (sep == buf || (sep == buf + 2 && buf[1] == ':')) sep[1] = '\0';
+    else *sep = '\0';
+    return 0;
+}
+
 size_t lume_win32_rss_bytes(void) {
     PROCESS_MEMORY_COUNTERS pmc;
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))

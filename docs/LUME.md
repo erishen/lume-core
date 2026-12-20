@@ -174,14 +174,20 @@ AST 由解释器、手写 IR 文本后端、libLLVM 后端执行，浮点运算�
 `tests/<名>-consistency.lume` 数值回归和 `tests/<名>_backends.sh`
 逐字节比对脚本。
 
-`import` 路径相对于**引用文件所在目录**；例如 `examples/` 下的脚本这样用：
+`import` 路径相对于**引用文件所在目录**；但它更适合写成 `std:` 名字——加载器会
+在 `$LUME_LIB`、`<exe>/../lib`、`<exe>/../share/lume-core/lib` 里按名字找
+（SPEC §7.4），所以**仓库外的程序不必知道库放在哪**、也不必 vendored 一份：
 
 ```lume
-import "../lib/sci.lume" as sci;
+import "std:sci" as sci;                  // 扩展名可省；std:sci.lume 等价
 let y = sci.rk4((t: float, v: float) => -v, 1.0, 0.0, 1.0, 100);
 print(y[100]);                            // 0.367879
 print(sci.SCI_VERSION);                   // 0.7.0
 ```
+
+`$LUME_LIB` 是 PATH 风格列表（`:` 分隔，Windows `;`），排在内置目录之前，因此可以
+用一份 fork 遮住 `std:stats` 而不改调用方。它只能写名字：`std:../x` 与
+`std:/abs` 会被拒绝。
 
 | 库 | 版本 | 覆盖 | 回归脚本 |
 | --- | --- | --- | --- |

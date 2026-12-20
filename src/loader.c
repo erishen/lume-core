@@ -25,6 +25,10 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <stdlib.h>   /* _fullpath */
+#else
+#  if defined(__APPLE__)
+#    include <mach-o/dyld.h>   /* _NSGetExecutablePath: the std: search path */
+#  endif
 #endif
 
 /* ---------- file io ---------- */
@@ -131,10 +135,230 @@ static char *path_dirname(const char *path) {
     return dir;
 }
 
+/* ---------- std: standard-library imports ---------- */
+
+/* `import "std:stats" as s;` resolves inside a search path instead of against
+ * the importing file's directory. This is what lets a program in another
+ * checkout (medical-stats, a scratch dir) use lib stats/dist without
+ * importing it through a relative path that only works at one nesting depth,
+ * and without vendoring a copy of every library.
+ *
+ * Search order (first hit wins):
+ *   1. $LUME_LIB, a PATH-style list — POSIX ':', Windows ';'. Empty entries
+ *      are skipped. Entries may shadow the built-in libraries on purpose
+ *      (pin a fork, or test a replacement while the caller stays unchanged).
+ *   2. <exe_dir>/../lib                     — repo checkout / `make pack`
+ *   3. <exe_dir>/../share/lume-core/lib     — install.sh layout
+ * Steps 2-3 only ever consult directories that exist, so a checkout does not
+ * report the installer's path as "searched".
+ *
+ * Inside one directory the exact name is tried first, then the name with
+ * ".lume" appended, so `std:stats` and `std:stats.lume` both work and a
+ * directory's own namespace stays coherent (dir A's stats.lume shadows dir
+ * B's bare `stats`, rather than the suffix rule leaking across dirs).
+ *
+ * Only names are accepted — `std:` may not contain "..", and may not be
+ * absolute, so it cannot be used to escape the search path into a file the
+ * program was not handed. */
+
+/* Directory holding the running binary, malloc'd, or NULL. The Windows leg
+ * lives in os_win32.c because <windows.h>'s TokenType enum collides with this
+ * tree's own TokenType type name. */
+static char *exe_dir(void) {
+#ifdef _WIN32
+    char buf[PATH_MAX];
+    if (lume_win32_exe_dir(buf, sizeof(buf)) != 0) return NULL;
+    char canon[PATH_MAX];
+    if (!_fullpath(canon, buf, sizeof(canon))) return NULL;
+    return path_dirname(canon);
+#else
+    char buf[PATH_MAX];
+#  if defined(__APPLE__)
+    uint32_t size = (uint32_t)sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return NULL;
+#  else
+    ssize_t got = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (got <= 0) return NULL;
+    buf[got] = '\0';
+#  endif
+    char canon[PATH_MAX];
+    /* resolve symlinks: a Homebrew-style bin symlink should still find the
+     * lib/ next to its real target, and the module cache wants one spelling */
+    if (!realpath(buf, canon)) return NULL;
+    return path_dirname(canon);
+#endif
+}
+
+static int dirvec_push(char ***v, int *n, int *cap, const char *d) {
+    for (int i = 0; i < *n; i++)
+        if (strcmp((*v)[i], d) == 0) return 0;   /* dedupe: repo checkout has
+                                                  * exe/../lib and a caller may
+                                                  * also list it in LUME_LIB */
+    if (*n == *cap) {
+        int nc = *cap ? *cap * 2 : 4;
+        char **nv = realloc(*v, sizeof(char *) * (size_t)nc);
+        if (!nv) return -1;
+        *v = nv;
+        *cap = nc;
+    }
+    char *copy = strdup(d);
+    if (!copy) return -1;
+    (*v)[(*n)++] = copy;
+    return 0;
+}
+
+/* Canonicalize a candidate directory and push it only if it really is a
+ * directory (silently skipping the ones that do not apply to this layout). */
+static void dirvec_push_existing(char ***v, int *n, int *cap, const char *d) {
+    char canon[PATH_MAX];
+#ifdef _WIN32
+    if (!_fullpath(canon, d, sizeof(canon))) return;
+#else
+    if (!realpath(d, canon)) return;
+#endif
+    struct stat st;
+    if (stat(canon, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    dirvec_push(v, n, cap, canon);
+}
+
+static void dirvec_free(char **v, int n) {
+    for (int i = 0; i < n; i++) free(v[i]);
+    free(v);
+}
+
+/* Build the std search path. NULL-terminated array of malloc'd strings. */
+static char **std_dirs(int *n_out) {
+    char **v = NULL;
+    int n = 0, cap = 0;
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    const char *env = getenv("LUME_LIB");
+    if (env && *env) {
+        const char *p = env;
+        for (;;) {
+            const char *q = p;
+            while (*q && *q != sep) q++;
+            if (q > p) {
+                char *seg = malloc((size_t)(q - p) + 1);
+                if (!seg) break;
+                memcpy(seg, p, (size_t)(q - p));
+                seg[q - p] = '\0';
+                dirvec_push_existing(&v, &n, &cap, seg);
+                free(seg);
+            }
+            if (!*q) break;
+            p = q + 1;
+        }
+    }
+    char *ed = exe_dir();
+    if (ed) {
+        char cand[PATH_MAX];
+        snprintf(cand, sizeof(cand), "%s/../lib", ed);
+        dirvec_push_existing(&v, &n, &cap, cand);
+        snprintf(cand, sizeof(cand), "%s/../share/lume-core/lib", ed);
+        dirvec_push_existing(&v, &n, &cap, cand);
+        free(ed);
+    }
+    *n_out = n;
+    return v;
+}
+
+/* Does `name` contain a ".." path component? Checked before any dir is
+ * joined, so `std:../../etc/passwd` is an error rather than a path that
+ * happens to exist. */
+static int has_parent_component(const char *name) {
+    const char *p = name;
+    while (*p) {
+        while (*p == '/' || *p == '\\') p++;
+        const char *start = p;
+        while (*p && *p != '/' && *p != '\\') p++;
+        if (p - start == 2 && start[0] == '.' && start[1] == '.') return 1;
+    }
+    return 0;
+}
+
+static int ends_with(const char *s, const char *suffix) {
+    size_t ls = strlen(s), lf = strlen(suffix);
+    return ls >= lf && strcmp(s + ls - lf, suffix) == 0;
+}
+
+/* One candidate: <dir>/<name>, canonicalized. NULL unless it is a regular
+ * file. */
+static char *std_try(const char *dir, const char *name) {
+    char joined[PATH_MAX];
+    int w = snprintf(joined, sizeof(joined), "%s/%s", dir, name);
+    if (w < 0 || (size_t)w >= sizeof(joined)) return NULL;
+    char canon[PATH_MAX];
+#ifdef _WIN32
+    if (!_fullpath(canon, joined, sizeof(canon))) return NULL;
+    if (access(canon, F_OK) != 0) return NULL;
+#else
+    if (!realpath(joined, canon)) return NULL;
+#endif
+    struct stat st;
+    if (stat(canon, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
+    return strdup(canon);
+}
+
+/* Resolve a `std:` import body to a canonical absolute path. */
+static char *resolve_std(const char *name, char *errbuf, size_t errbuf_size) {
+    if (!name[0] || has_parent_component(name) || name[0] == '/' ||
+        name[0] == '\\'
+#ifdef _WIN32
+        || (name[0] && name[1] == ':')
+#endif
+    ) {
+        if (errbuf && errbuf_size)
+            snprintf(errbuf, errbuf_size,
+                     "bad std import 'std:%s': the standard library is "
+                     "addressed by name only (no absolute paths, no '..')",
+                     name);
+        return NULL;
+    }
+
+    int nd = 0;
+    char **dirs = std_dirs(&nd);
+    const int want_ext = !ends_with(name, ".lume");
+    char *hit = NULL;
+    for (int i = 0; i < nd && !hit; i++) {
+        hit = std_try(dirs[i], name);
+        if (!hit && want_ext) {
+            char alt[PATH_MAX];
+            int w = snprintf(alt, sizeof(alt), "%s.lume", name);
+            if (w > 0 && (size_t)w < sizeof(alt)) hit = std_try(dirs[i], alt);
+        }
+    }
+
+    if (!hit && errbuf && errbuf_size) {
+        size_t off = (size_t)snprintf(errbuf, errbuf_size,
+                                      "cannot resolve std import 'std:%s'", name);
+        for (int i = 0; i < nd && off + 1 < errbuf_size; i++) {
+            int w = snprintf(errbuf + off, errbuf_size - off, "%s%s",
+                             i == 0 ? "; searched " : ", ", dirs[i]);
+            if (w < 0) break;
+            off += (size_t)w;
+        }
+        if (off + 1 < errbuf_size)
+            snprintf(errbuf + off, errbuf_size - off, "%s",
+                     nd == 0 ? "; no standard-library directory found (set "
+                               "LUME_LIB)"
+                             : " (set LUME_LIB to add directories)");
+    }
+    dirvec_free(dirs, nd);
+    return hit;
+}
+
 /* Resolve a raw import path (relative to `from_dir`) to a canonical absolute
  * path. NULL + message on failure. */
 static char *resolve_import(const char *from_dir, const char *rel,
                             char *errbuf, size_t errbuf_size) {
+    /* `std:` is the one non-path form: it is a name lookup, so it must not be
+     * joined onto from_dir first. */
+    if (strncmp(rel, "std:", 4) == 0)
+        return resolve_std(rel + 4, errbuf, errbuf_size);
     char joined[PATH_MAX];
     /* An import is absolute if it starts with '/', or (on Windows) with
      * '\' or a drive letter "X:". Without the Windows branch a "C:\..."

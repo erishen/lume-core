@@ -8,6 +8,28 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`std:` 命名空间与 `LUME_LIB` 搜索路径（加载器）**。`import "std:stats" as s;`
+  按**名字**在搜索路径里找 `lib/` 的库，而不是按引用文件的目录拼相对路径——
+  在此之前，仓库外的程序（medical-stats 之类）要用上这些统计库，只有两条路：
+  写一条只在某个嵌套深度成立的 `../../lume-core/lib/stats.lume`，或者
+  vendored 一份副本；后者实际发生过，也正是「两份实现各自漂移」的源头。
+  搜索顺序（第一个命中即止）：`$LUME_LIB`（PATH 风格，POSIX `:` / Windows `;`，
+  空条目跳过）→ `<exe>/../lib`（源码树与 `make pack` 产物）→
+  `<exe>/../share/lume-core/lib`（`install.sh` 布局，因此 `install.sh` 现在把
+  `lib/` 一起装进去）。`$LUME_LIB` 排在内置目录**之前**，可以有意识地遮住某个
+  内置库（钉 fork / 换实现而不改调用方）。
+  两处刻意的约束：① `std:` 只能是名字，`..` 与绝对路径直接报错——它是名字查找，
+  不该是一条能爬出搜索路径的相对路径；② 同名解析在同一目录内先精确后加 `.lume`，
+  后缀规则不跨目录漏（A 目录的 `stats.lume` 挡住 B 目录的裸 `stats`）。
+  找不到时报错会列出**实际搜过的**目录（只列存在的，所以源码树里不会把安装器的
+  路径也印出来），并提示用 `LUME_LIB` 追加。
+  这一步只动加载（三后端共用 `src/loader.c`），所以 `--compile-text` /
+  `--compile-llvm` 解析出同一条绝对路径，一致性不变。Windows 的 exe 目录取自
+  `GetModuleFileNameA`，放在 `os_win32.c`（`loader.c` 不能 include `<windows.h>`,
+  会和本树的 `TokenType` 撞名）。
+  回归：`tests/std-import.sh`（`make std-import-gate`，已挂进 `make test`）——
+  三后端一致、LUME_LIB 覆盖与顺序、模块内的 `std:`、空条目、`..`/绝对路径拒绝、
+  缺失模块的报错内容、目录不当模块。
 - **`lib/glm.lume` v0.1.0：广义线性模型（新库）**。补的是「回归推断」这一层：
   §6.7 的统计内建只到检验层面（尾概率、bootstrap 区间），`lib/ml.lume` 是学习
   口径的拟合器（判分/损失），两者都给不出 se、偏差分析或 AIC，也没法做「调整混杂
