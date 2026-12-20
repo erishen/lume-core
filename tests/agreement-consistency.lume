@@ -1,0 +1,132 @@
+// agreement-consistency.lume — 一致性库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/agreement_backends.sh（或 make lib-backends）
+//
+// 覆盖：Bland–Altman 全套统计量与三条退化路径、ICC 三种模型（单向随机 /
+//       双向随机 / 双向混合）的点估计 + 区间 + 均值档，以及
+//       「系统偏移只压 agreement、不压 consistency」这条行为断言。
+//
+// 锚点来源（区别写在注释里，别混为一谈）：
+//   ① Bland–Altman：R 4.5.2 里逐项重算（qt/lm/cor/quantile type=7）。
+//      这条腿抓实现错（下标/自由度/双尾口径），不抓公式错——公式本身是
+//      Bland & Altman 1986/1999 的教科书式子。
+//   ② ICC：R **irr::icc**（真包，独立实现）的 value / lbound / ubound。
+//      type="agreement" 对应本库 model "2"，type="consistency" 对应 model "3"，
+//      model "1" 两档在 irr 里同值（单向模型无所谓 agreement/consistency）。
+
+import "../lib/agreement.lume" as ag;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+// 布尔断言也走 ^FAIL 判红：print 出来的就是判据，不靠人看。
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+// ── Bland–Altman：12 对，两法测量同一批受试者 ──
+let A: float[] = [98.2, 101.5, 95.8, 110.3, 104.7, 92.1, 120.4, 99.9, 105.2, 88.6, 113.8, 97.4];
+let B: float[] = [99.1, 100.2, 96.9, 108.7, 106.1, 91.4, 118.9, 101.2, 104.0, 90.3, 112.2, 98.8];
+let ba = ag.ag_bland_altman(A, B);
+let baBias: float = get(ba, "bias", 0.0);
+let baSd: float = get(ba, "sd_diff", 0.0);
+let baSe: float = get(ba, "se", 0.0);
+let baCiLo: float = get(ba, "ci_low", 0.0);
+let baCiHi: float = get(ba, "ci_high", 0.0);
+let baLoaLo: float = get(ba, "loa_low", 0.0);
+let baLoaHi: float = get(ba, "loa_high", 0.0);
+let baLoaSe: float = get(ba, "loa_se", 0.0);
+let baSlope: float = get(ba, "slope", 0.0);
+let baSlopeSe: float = get(ba, "slope_se", 0.0);
+let baRho: float = get(ba, "hetero_rho", 0.0);
+let baNpLo: float = get(ba, "loa_np_low", 0.0);
+let baNpHi: float = get(ba, "loa_np_high", 0.0);
+print("BA n=", get(ba, "n", 0), " df=", get(ba, "df", 0), " outside=", get(ba, "n_outside", -1));
+chk("BA bias", baBias, 0.00833333333333286, 1e-12);
+chk("BA sd", baSd, 1.39834859311932, 1e-12);
+chk("BA se", baSe, 0.403668468329187, 1e-12);
+chk("BA ci_lo", baCiLo, -0.880134975056129, 1e-10);
+chk("BA ci_hi", baCiHi, 0.896801641722795, 1e-10);
+chk("BA loa_lo", baLoaLo, -2.73237954765595, 1e-12);
+chk("BA loa_hi", baLoaHi, 2.74904621432262, 1e-12);
+chk("BA loa_se", baLoaSe, 0.69917429655966, 1e-12);
+chk("BA slope", baSlope, 0.100750043099435, 1e-9);
+chk("BA slope_se", baSlopeSe, 0.0396960614437114, 1e-9);
+chk("BA slope_p", get(ba, "slope_p", 0.0), 0.0294621827986442, 1e-9);
+chk("BA hetero_rho", baRho, 0.39016359520875, 1e-6);
+chk("BA np_loa_lo", baNpLo, -1.6175, 1e-12);
+chk("BA np_loa_hi", baNpHi, 1.6, 1e-12);
+chk("BA pct_outside", get(ba, "pct_outside", 0.0), 0.0, 1e-12);
+
+// ── Bland–Altman 退化路径 ──
+// 少于 3 对：只回 n（SD 估不出来）
+let t2: float[] = [1.0, 2.0];
+let u2: float[] = [1.5, 2.5];
+let short = ag.ag_bland_altman(t2, u2);
+let noArr: float[] = [];
+print("BA short n=", get(short, "n", -1), " has_sd=", len(get(short, "sd_diff", noArr)));
+// 差值全相同：bias 照给，LoA 一系字段缺席（不塞哨兵）
+let c1: float[] = [10.0, 12.0, 14.0, 16.0, 18.0];
+let c2: float[] = [9.0, 11.0, 13.0, 15.0, 17.0];
+let constd = ag.ag_bland_altman(c1, c2);
+print("BA const bias=", get(constd, "bias", 0.0), " constant=", get(constd, "constant_diff", false),
+      " has_loa=", len(get(constd, "loa_low", noArr)));
+// 不等长：按最短截断（time 4 个、另一列 2 个 → 只用 2 对，于是只剩 n）
+let l4: float[] = [1.0, 2.0, 3.0, 4.0];
+let l2: float[] = [1.0, 2.0];
+let tr = ag.ag_bland_altman(l4, l2);
+print("BA trunc n=", get(tr, "n", -1));
+// 均值过 0：百分比口径整组缺席
+let z1: float[] = [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0];
+let z2: float[] = [-2.5, -0.5, 0.5, 0.5, 1.5, 3.5];
+let zz = ag.ag_bland_altman(z1, z2);
+print("BA zero pct_ok=", len(get(zz, "pct_bias", noArr)), " loa=", (get(zz, "loa_low", 0.0) < get(zz, "loa_high", 0.0)));
+
+// ── ICC：8 受试者 × 3 评估者（irr::icc 的三档点估计与区间）──
+let M: float[][] = [[9.0, 2.0, 5.0], [6.0, 1.0, 3.0], [8.0, 4.0, 6.0], [7.0, 1.0, 2.0], [10.0, 9.0, 8.0], [6.0, 2.0, 4.0], [5.0, 3.0, 3.0], [7.0, 5.0, 6.0]];
+let i1 = ag.ag_icc(M, "1");
+let i2 = ag.ag_icc(M, "2");
+let i3 = ag.ag_icc(M, "3");
+print("ICC n=", get(i3, "n", 0), " k=", get(i3, "k", 0), " df1=", get(i3, "df1", 0), " df2=", get(i3, "df2", 0));
+chk("ICC msb", get(i3, "msb", 0.0), 11.3095238095238, 1e-10);
+chk("ICC msj", get(i3, "msj", 0.0), 31.2916666666667, 1e-10);
+chk("ICC mse", get(i3, "mse", 0.0), 1.29166666666667, 1e-10);
+chk("ICC msw", get(i3, "msw", 0.0), 5.04166666666667, 1e-10);
+chk("ICC1 value", get(i1, "icc_single", 0.0), 0.292988313856427, 1e-9);
+chk("ICC1 lo", get(i1, "ci_low", 0.0), -0.112440873861191, 1e-6);
+chk("ICC1 hi", get(i1, "ci_high", 0.0), 0.753906736761221, 1e-6);
+chk("ICC2 value", get(i2, "icc_single", 0.0), 0.3984375, 1e-9);
+chk("ICC2 lo", get(i2, "ci_low", 0.0), 0.000268256469615129, 1e-6);
+chk("ICC2 hi", get(i2, "ci_high", 0.0), 0.800806930193885, 1e-6);
+chk("ICC2 avg", get(i2, "icc_avg", 0.0), 0.665217391304348, 1e-9);
+chk("ICC3 value", get(i3, "icc_single", 0.0), 0.72107969151671, 1e-9);
+chk("ICC3 lo", get(i3, "ci_low", 0.0), 0.346478282478447, 1e-6);
+chk("ICC3 hi", get(i3, "ci_high", 0.0), 0.928981142208903, 1e-6);
+chk("ICC3 avg", get(i3, "icc_avg", 0.0), 0.885789473684211, 1e-9);
+
+// ── 行为断言：一个评估者恒高 3 个单位，agreement 掉、consistency 不掉 ──
+// （irr 同数据：agreement 0.522591645353794 / consistency 0.905465288035451）
+let S: float[][] = [[5.0, 8.0, 4.0], [8.0, 11.0, 7.0], [6.0, 9.0, 7.0], [9.0, 12.0, 10.0], [7.0, 10.0, 6.0], [4.0, 7.0, 5.0], [10.0, 13.0, 9.0], [6.0, 9.0, 7.0]];
+let s2 = ag.ag_icc(S, "2");
+let s3 = ag.ag_icc(S, "3");
+chk("shift agree", get(s2, "icc_single", 0.0), 0.522591645353794, 1e-9);
+chk("shift consist", get(s3, "icc_single", 0.0), 0.905465288035451, 1e-9);
+chk_true("shift: agreement < consistency", get(s2, "icc_single", 0.0) < get(s3, "icc_single", 0.0));
+
+// ── ICC 退化路径：只有 1 个评估者 / 只有 2 个受试者 → 只回维度 ──
+let K1: float[][] = [[1.0], [2.0], [3.0], [4.0]];
+let one = ag.ag_icc(K1, "2");
+print("ICC k1 n=", get(one, "n", -1), " k=", get(one, "k", -1), " has_icc=", len(get(one, "icc_single", noArr)));
+let N2: float[][] = [[1.0, 2.0], [3.0, 4.0]];
+let two = ag.ag_icc(N2, "3");
+print("ICC n2 n=", get(two, "n", -1), " has_icc=", len(get(two, "icc_single", noArr)));
+
+print("version=", ag.AGREEMENT_VERSION);
