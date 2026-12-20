@@ -1,0 +1,508 @@
+// mi-consistency.lume — 多重插补（MICE/FCS）+ Rubin 合并的三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/mi_backends.sh（或 make lib-backends）
+//
+// 覆盖：Φ⁻¹ 与可复现 LCG、观测掩码与缺失概览、链的初值、单列插补（连续 /
+//       0-1 列自动伯努利 / 训练行不足退回均值 / 共线退回均值）、maxit=1 与
+//       maxit=2 的链（**每轮真的重抽**，这是与引擎的行为差异）、m=2 份堆叠、
+//       Rubin 合并（点估计 / W / B / T / Barnard–Rubin df / CI / p / FMI / RIV）、
+//       完整病例子集，以及九条退化路径。
+//
+// 锚点来源（R 4.5.2）：
+//   ① 插补链：在 R 里**独立重写**同一套算法（LCG 16807 模 2³¹−1、
+//      标准化 OLS、随机回归、0/1 列的伯努利抽样、每轮全量重抽），逐格对比。
+//      R 侧用 lm.fit 求系数（QR）、本库用中心化标准化后的法方程 + 部分主元，
+//      两条线的差异只在最后几位（实测 < 1e-11），所以容差取 1e-9。
+//   ② Φ⁻¹：对 R 的 qnorm（含 1e-9 这种尾部）比到 1e-12，两轮 Halley 后
+//      双精度满位。
+//   ③ Rubin 合并：在 R 里按 Rubin(1987) / Barnard–Rubin(1999) 的公式重算
+//      （W/B/T、ν_old、ν、t、p、CI、λ、RIV），与实现无关地钉住每个字段。
+//   ④ 链的「每轮重抽」用 maxit=1 与 maxit=2 的锚点分别钉：引擎那种
+//      「单元格已有值就跳过」的实现会让两者完全相同，本库必须不同。
+//
+// 数据：60 例 × 5 列（age, ldl, sbp, smoker, sex），24 个缺失格
+//       （ldl 10、sbp 9、smoker 5；有 4 行同时缺两列，用来逼出「用已插补值
+//       当预测变量」这条路径）。smoker 是 0/1 列，其余连续。
+
+import "std:mi" as mi;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let m: float = abs(want);
+  if (m < 1.0) { m = 1.0; }
+  if (d <= tol * m) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+// 相对误差（want 非零；p 值这类跨数量级的量用）
+func chk_r(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  if (d <= tol * abs(want)) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+func chk_str(name, got: string, want: string) {
+  if (str(got) == str(want)) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+// 两层的 get 不能直接套：文本 IR 后端会把内层结果当成 i64（见 CHANGELOG），
+// 所以先绑成 float[] 再取。
+func cell(A: float[][], i: int, j: int): float {
+  let row: float[] = A[i];
+  return get(row, j, 0.0);
+}
+
+func col(A: float[][], j: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < len(A); i = i + 1) { push(out, cell(A, i, j)); }
+  return out;
+}
+
+func avg(xs: float[]): float {
+  let n: int = len(xs);
+  if (n == 0) { return 0.0; }
+  let s: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) { s = s + xs[i]; }
+  return s / float(n);
+}
+
+func sdev(xs: float[]): float {
+  let n: int = len(xs);
+  if (n < 2) { return 0.0; }
+  let m: float = avg(xs);
+  let s: float = 0.0;
+  for (let j = 0; j < n; j = j + 1) {
+    let d: float = xs[j] - m;
+    s = s + d * d;
+  }
+  return sqrt(s / float(n - 1));
+}
+
+func slice_rows(A: float[][], a: int, b: int): float[][] {
+  let out: float[][] = [];
+  for (let i = a; i < b; i = i + 1) { push(out, A[i]); }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 数据：60 例 × 5 列（age, ldl, sbp, smoker, sex）
+// ════════════════════════════════════════════════════════════════
+let X: float[][] = [
+  [83.0, 2.9344929201715702, 148.956352148778, 1.0, 0.0],
+  [44.0, 2.23126449607676, 120.40016986531499, 0.0, 1.0],
+  [36.0, 2.1302980247106, 133.80677751193301, 0.0, 0.0],
+  [63.0, 3.6651546584391101, 133.05764710311101, 0.0, 0.0],
+  [66.0, 2.4721104164482801, 128.241515871079, 0.0, 1.0],
+  [80.0, 2.0587826303941901, 151.00472980527701, 0.0, 0.0],
+  [73.0, 2.7459834513473602, 128.91683922233901, 0.0, 1.0],
+  [32.0, 2.7434636330251001, 107.38369826878601, 0.0, 1.0],
+  [63.0, 2.5462439473446898, 145.95538913621701, 1.0, 0.0],
+  [77.0, 3.3608879379055998, 138.40944229331899, 1.0, 1.0],
+  [32.0, 1.9107135698197, 99.760152105776896, 0.0, 1.0],
+  [57.0, 2.6429259036565602, 132.33611151362999, 1.0, 1.0],
+  [24.0, 1.85830793576588, 110.085582173913, 0.0, 0.0],
+  [73.0, 1.83473108759481, 155.92689785244499, 0.0, 0.0],
+  [71.0, 3.3424493170904799, 136.829699260664, 0.0, 0.0],
+  [82.0, 2.9937940887258701, 134.76637081319001, 0.0, 1.0],
+  [35.0, 2.7382192421420202, 123.991183850704, 0.0, 1.0],
+  [65.0, 2.3498162537675702, 134.73576532334499, 0.0, 1.0],
+  [48.0, 1.73297278759058, 124.966176526038, 0.0, 0.0],
+  [30.0, 1.9931488401058099, 105.752629166071, 0.0, 1.0],
+  [27.0, 2.3943719103543701, 122.038922600151, 0.0, 0.0],
+  [64.0, 1.42794047955904, 124.464766831308, 0.0, 0.0],
+  [31.0, 2.1306070816437002, 132.254667432578, 1.0, 0.0],
+  [61.0, 3.3326410051309101, 153.92165716999099, 1.0, 0.0],
+  [65.0, 3.3199425509900902, 139.680414935702, 0.0, 1.0],
+  [43.0, 2.8868938876977999, 151.45081726414301, 1.0, 0.0],
+  [77.0, 1.7552863329513799, 152.02106934543301, 0.0, 0.0],
+  [49.0, 2.7984510528340101, 133.59712955244899, 0.0, 1.0],
+  [68.0, 2.7491297958286598, 143.705084698875, 1.0, 0.0],
+  [48.0, 2.6308034459591898, 129.86343687256399, 0.0, 0.0],
+  [40.0, 1.62410547703679, 113.07628252881599, 0.0, 0.0],
+  [37.0, 3.1453156385742198, 117.28674561974201, 0.0, 0.0],
+  [70.0, 3.18163422165826, 144.58154887205299, 0.0, 1.0],
+  [65.0, 3.5062820261585901, 157.989051722445, 1.0, 1.0],
+  [24.0, 2.6685798220358401, 108.454734090594, 0.0, 0.0],
+  [29.0, 2.4809810667017702, 124.851364266395, 1.0, 0.0],
+  [80.0, 2.4643813663888099, 147.91055218938999, 0.0, 1.0],
+  [49.0, 1.95622581346326, 149.97493800400099, 1.0, 0.0],
+  [52.0, 2.5131486253834101, 118.934645843383, 0.0, 1.0],
+  [44.0, 2.3355753301422402, 120.049310729274, 0.0, 0.0],
+  [60.0, 2.0293623545997299, 138.59234463304301, 0.0, 1.0],
+  [24.0, 1.2691607307480399, 111.068160657021, 0.0, 0.0],
+  [32.0, 2.08475636680445, 135.09113731809001, 0.0, 0.0],
+  [47.0, 2.2153844813760601, 129.46060525224701, 1.0, 1.0],
+  [49.0, 1.1848265137716201, 114.989787170111, 1.0, 0.0],
+  [62.0, 3.0326828668021202, 127.54556099139, 0.0, 1.0],
+  [48.0, 1.8837228968545401, 122.980743164448, 0.0, 1.0],
+  [58.0, 2.6426049272957099, 125.70032424746699, 0.0, 0.0],
+  [50.0, 2.36207722552665, 118.381778663608, 0.0, 1.0],
+  [26.0, 2.39289136795152, 130.53593329731001, 1.0, 1.0],
+  [73.0, 3.0107318508957999, 127.581792608379, 1.0, 1.0],
+  [79.0, 2.7672714582479698, 147.68851493374899, 0.0, 1.0],
+  [26.0, 2.9498916329821401, 139.661505820743, 0.0, 0.0],
+  [66.0, 1.3606278572119599, 138.67443527251999, 0.0, 0.0],
+  [83.0, 3.4569693414995402, 149.20466121860201, 1.0, 0.0],
+  [62.0, 2.3990855632328598, 124.932457380703, 1.0, 1.0],
+  [24.0, 1.3854508121468601, 111.021362127549, 0.0, 1.0],
+  [38.0, 2.30850725448422, 132.993163416502, 0.0, 0.0],
+  [70.0, 1.9330731333056801, 146.95991431917699, 1.0, 0.0],
+  [57.0, 2.3829235205264698, 131.75522442953101, 1.0, 1.0],
+];
+
+// 观测掩码（1.0 = 观测，0.0 = 缺失）
+let M: float[][] = [
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 0.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 0.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 0.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 0.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 0.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 0.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 0.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+  [1.0, 1.0, 1.0, 1.0, 1.0],
+];
+
+let IMP: int[] = [1, 2, 3];
+let PRED: int[] = [0, 1, 2, 3, 4];
+
+// ════════════════════════════════════════════════════════════════
+// ① 逆正态与可复现随机数（锚点：R qnorm / 手算 LCG）
+// ════════════════════════════════════════════════════════════════
+chk("qnorm.025", mi.mi_norm_q(0.025), -1.9599639845400538, 1e-12);
+chk("qnorm.975", mi.mi_norm_q(0.975), 0.0 - -1.9599639845400538, 1e-12);
+chk("qnorm.9", mi.mi_norm_q(0.9), 1.2815515655446006, 1e-12);
+chk("qnorm.001", mi.mi_norm_q(0.001), -3.0902323061678132, 1e-12);
+chk("qnorm.1e-9", mi.mi_norm_q(0.000000001), -5.9978070150076848, 1e-12);
+chk("qnorm.5", mi.mi_norm_q(0.5), 0.0, 1e-15);
+chk("qnorm.sym", mi.mi_norm_q(0.3) + mi.mi_norm_q(0.7), 0.0, 1e-12);
+chk("qnorm.75", mi.mi_norm_q(0.75), 0.67448975019608171, 1e-12);
+chk_true("seed.neg", mi.mi_seed(0 - 7919) == 7919);
+chk_true("seed.zero", mi.mi_seed(0) == 20240101);
+chk_true("seed.mod", mi.mi_seed(2147483647) == 20240101);
+
+let u1: map = mi.mi_unif(20240101);
+chk("unif.v", float(get(u1, "v", 0.0)), 0.40650427406956641, 1e-12);
+chk_true("unif.s", int(get(u1, "s", 0)) == 872961281);
+let u2: map = mi.mi_unif(20240101);
+chk_true("unif.repro", abs(float(get(u2, "v", 0.0)) - float(get(u1, "v", 0.0))) < 1e-18);
+let n1: map = mi.mi_rnorm(20240101);
+chk("rnorm.default", float(get(n1, "v", 0.0)), -0.23654660429669155, 1e-12);
+let n2: map = mi.mi_rnorm(2026);
+chk("rnorm.2026", float(get(n2, "v", 0.0)), -2.148016455590303, 1e-12);
+chk_true("rnorm.diff", abs(float(get(n2, "v", 0.0)) - float(get(n1, "v", 0.0))) > 0.5);
+
+// 两端留余量：u 不会取到 0 或 1（否则 log / 分位数会炸）
+let u3: map = mi.mi_unif(0);
+chk_true("unif.guard", float(get(u3, "v", 0.0)) > 0.0);
+// 上尾钉 R 的实测值 5.9978070196016384，不是理想值 5.9978070150076848：
+// 0.999999999 在双精度里只能存成 1 − 9.999999717e-10，连带分位数差 4.6e-9。
+// 这是**输入表示误差**，R 给出同一个数（两边一致），不是算法误差。
+chk("normq.extreme", mi.mi_norm_q(0.999999999), 5.9978070196016384, 1e-12);
+chk("qnorm.1e-16", mi.mi_norm_q(1e-16), -8.2220822161304365, 1e-12);
+chk("qnorm.1e-100", mi.mi_norm_q(1e-100), -21.273453560965322, 1e-12);
+chk("qnorm.1e-300", mi.mi_norm_q(1e-300), -37.047096299361201, 1e-12);
+
+// ════════════════════════════════════════════════════════════════
+// ② 掩码 / 缺失概览 / 链的初值
+// ════════════════════════════════════════════════════════════════
+let mall: float[][] = mi.mi_mask_all(X);
+chk("mask.all.share", float(get(mi.mi_missing(mall), "share", 1.0)), 0.0, 1e-15);
+let XS: float[][] = [[1.0, 2.0], [3.0, 0.0 - 999.0]];
+let MSe: float[][] = mi.mi_mask_from(XS, 0.0 - 999.0);
+chk("mask.sentinel.total", float(get(mi.mi_missing(MSe), "total", 9.0)), 1.0, 1e-15);
+chk("mask.sentinel.val", cell(MSe, 1, 1), 0.0, 1e-15);
+
+let miss: map = mi.mi_missing(M);
+chk("miss.total", float(get(miss, "total", 0.0)), 24.0, 1e-15);
+chk("miss.share", float(get(miss, "share", 0.0)), 0.08, 1e-15);
+chk("miss.complete", float(get(miss, "complete", 0)), 40.0, 1e-15);
+let mc: float[] = get(miss, "cols", []);
+chk("miss.col0", get(mc, 0, 0.0), 0.0, 1e-15);
+chk("miss.col1", get(mc, 1, 0.0), 10.0, 1e-15);
+chk("miss.col2", get(mc, 2, 0.0), 9.0, 1e-15);
+chk("miss.col3", get(mc, 3, 0.0), 5.0, 1e-15);
+
+let st0: map = mi.mi_start(X, M);
+let means: float[] = get(st0, "means", []);
+chk("start.mean.age", get(means, 0, 0.0), 53.18333333333333, 1e-12);
+chk("start.mean.ldl", get(means, 1, 0.0), 2.4814445473497604, 1e-12);
+chk("start.mean.sbp", get(means, 2, 0.0), 131.64963544228144, 1e-12);
+chk("start.mean.smoker", get(means, 3, 0.0), 0.34545454545454546, 1e-12);
+chk("start.mean.sex", get(means, 4, 0.0), 0.46666666666666662, 1e-12);
+let C0: float[][] = get(st0, "X", []);
+chk("start.fill.ldl", cell(C0, 2, 1), 2.4814445473497604, 1e-15);
+chk("start.keep.ldl", cell(C0, 0, 1), cell(X, 0, 1), 1e-15);
+
+// 全缺失列：给不出初值，必须明确失败而不是悄悄填 0
+let Xdead: float[][] = [[1.0, 0.0], [2.0, 0.0]];
+let Mdead: float[][] = [[1.0, 0.0], [1.0, 0.0]];
+chk_true("start.deadcol", not bool(get(mi.mi_start(Xdead, Mdead), "ok", true)));
+let E0: float[][] = [];
+chk_true("start.empty", not bool(get(mi.mi_start(E0, E0), "ok", true)));
+
+// ════════════════════════════════════════════════════════════════
+// ③ 单列插补
+// ════════════════════════════════════════════════════════════════
+let one: map = mi.mi_impute_col(X, M, C0, 1, [0, 2, 3, 4], 2026);
+chk_str("impute.method", str(get(one, "method", "")), "ols-stochastic");
+chk_true("impute.ok", bool(get(one, "ok", false)));
+chk("impute.filled", float(get(one, "filled", 0)), 10.0, 1e-15);
+chk("impute.nfit", float(get(one, "n_fit", 0)), 50.0, 1e-15);
+chk("impute.k", float(get(one, "k_used", 0)), 4.0, 1e-15);
+chk_true("impute.notbin", not bool(get(one, "binary", false)));
+// 第一轮第一列 = 链在 maxit=1 时的第一列（同一状态、同一初值、同一预测变量集）
+let Cone: float[][] = get(one, "cur", []);
+chk("impute.ldl.first", cell(Cone, 2, 1), 1.1941495384412846, 1e-9);
+chk("impute.ldl.second", cell(Cone, 7, 1), 2.5223904175693677, 1e-9);
+chk("impute.ldl.last", cell(Cone, 56, 1), 2.4400837522314958, 1e-9);
+
+// 0/1 列自动按伯努利抽样：结果只能落在 {0, 1}
+let oneb: map = mi.mi_impute_col(X, M, C0, 3, [0, 1, 2, 4], 2026);
+chk_true("impute.binary.flag", bool(get(oneb, "binary", false)));
+chk_str("impute.binary.method", str(get(oneb, "method", "")), "logit-approx");
+let Cb: float[][] = get(oneb, "cur", []);
+chk_true("impute.binary.values",
+  (abs(cell(Cb, 5, 3)) < 1e-12 or abs(cell(Cb, 5, 3) - 1.0) < 1e-12)
+  and (abs(cell(Cb, 13, 3)) < 1e-12 or abs(cell(Cb, 13, 3) - 1.0) < 1e-12)
+  and (abs(cell(Cb, 48, 3)) < 1e-12 or abs(cell(Cb, 48, 3) - 1.0) < 1e-12));
+
+// 训练行不足（3 行）：退回观测均值，不编造回归结构
+let Xt: float[][] = [[1.0, 2.0], [2.0, 4.0], [3.0, 0.0]];
+let Mt: float[][] = [[1.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+let stt: map = mi.mi_start(Xt, Mt);
+let onet: map = mi.mi_impute_col(Xt, Mt, get(stt, "X", []), 1, [0], 7);
+chk_str("impute.tiny.method", str(get(onet, "method", "")), "mean");
+chk("impute.tiny.value", cell(get(onet, "cur", []), 2, 1), 3.0, 1e-15);
+
+// 共线预测变量（同一列给两遍）：法方程奇异 → 退回均值
+let onec: map = mi.mi_impute_col(X, M, C0, 1, [0, 0], 2026);
+chk_str("impute.collinear.method", str(get(onec, "method", "")), "mean");
+chk("impute.collinear.value", cell(get(onec, "cur", []), 2, 1), 2.4814445473497604, 1e-15);
+
+// ════════════════════════════════════════════════════════════════
+// ④ 链：maxit=1 与 maxit=2（每轮真的重抽）
+// ════════════════════════════════════════════════════════════════
+let c1: map = mi.mi_chain(X, M, IMP, PRED, 1, 2026);
+chk_true("chain1.ok", bool(get(c1, "ok", false)));
+chk("chain1.iters", float(get(c1, "iters", 0)), 1.0, 1e-15);
+chk("chain1.cells", float(get(c1, "cells", 0)), 24.0, 1e-15);
+let C1: float[][] = get(c1, "X", []);
+chk("chain1.ldl.first", cell(C1, 2, 1), 1.1941495384412846, 1e-9);
+chk("chain1.ldl.last", cell(C1, 56, 1), 2.4400837522314958, 1e-9);
+chk("chain1.sbp.first", cell(C1, 4, 2), 150.10173266823588, 1e-9);
+chk("chain1.sbp.mid", cell(C1, 22, 2), 122.28439412268307, 1e-9);
+chk("chain1.smk.first", cell(C1, 5, 3), 1.0, 1e-15);
+
+let c2: map = mi.mi_chain(X, M, IMP, PRED, 2, 2026);
+chk_true("chain2.ok", bool(get(c2, "ok", false)));
+chk("chain2.iters", float(get(c2, "iters", 0)), 2.0, 1e-15);
+chk("chain2.cells", float(get(c2, "cells", 0)), 48.0, 1e-15);
+let C2: float[][] = get(c2, "X", []);
+chk("chain2.ldl.first", cell(C2, 2, 1), 2.0839624171173288, 1e-9);
+chk("chain2.ldl.mid", cell(C2, 25, 1), 3.0807659070888151, 1e-9);
+chk("chain2.ldl.last", cell(C2, 56, 1), 1.6601635774222512, 1e-9);
+chk("chain2.sbp.first", cell(C2, 4, 2), 126.44538490319337, 1e-9);
+chk("chain2.sbp.last", cell(C2, 52, 2), 110.86539161481197, 1e-9);
+chk("chain2.smk.first", cell(C2, 5, 3), 1.0, 1e-15);
+chk("chain2.mean.ldl", avg(col(C2, 1)), 2.4569523786954042, 1e-9);
+chk("chain2.sd.ldl", sdev(col(C2, 1)), 0.55779212682431178, 1e-9);
+chk("chain2.mean.sbp", avg(col(C2, 2)), 130.60206983914281, 1e-9);
+chk("chain2.sd.sbp", sdev(col(C2, 2)), 14.886331669731051, 1e-9);
+// 只有「每轮重新插补」才会让第二轮的数落在这里；引擎那种跳过写法两者相同
+chk_true("chain.rounds.differ", abs(cell(C1, 2, 1) - cell(C2, 2, 1)) > 0.01);
+chk_true("chain.observed.kept", abs(cell(C2, 0, 1) - cell(X, 0, 1)) < 1e-15);
+
+// ════════════════════════════════════════════════════════════════
+// ⑤ m 份独立插补（按行堆叠，避免 float[][][]）
+// ════════════════════════════════════════════════════════════════
+let rp: map = mi.mi_reps(X, M, IMP, PRED, 2, 2, 2026);
+chk_true("reps.ok", bool(get(rp, "ok", false)));
+chk("reps.rows", float(get(rp, "rows", 0)), 120.0, 1e-15);
+chk("reps.m", float(get(rp, "m", 0)), 2.0, 1e-15);
+chk("reps.n", float(get(rp, "n", 0)), 60.0, 1e-15);
+chk("reps.p", float(get(rp, "p", 0)), 5.0, 1e-15);
+let S: float[][] = get(rp, "X", []);
+let R1: float[][] = slice_rows(S, 0, 60);
+let R2: float[][] = slice_rows(S, 60, 120);
+chk("reps.rep1.ldl.first", cell(R1, 2, 1), 2.0839624171173288, 1e-9);
+chk("reps.rep1.mean.ldl", avg(col(R1, 1)), 2.4569523786954042, 1e-9);
+chk("reps.rep1.mean.sbp", avg(col(R1, 2)), 130.60206983914281, 1e-9);
+chk("reps.rep2.ldl.first", cell(R2, 2, 1), 1.6188515409735764, 1e-9);
+chk("reps.rep2.ldl.last", cell(R2, 56, 1), 1.2037958806263342, 1e-9);
+chk("reps.rep2.sbp.first", cell(R2, 4, 2), 127.67826397521705, 1e-9);
+chk("reps.rep2.sbp.last", cell(R2, 52, 2), 132.08878641480297, 1e-9);
+chk("reps.rep2.smk.first", cell(R2, 5, 3), 1.0, 1e-15);
+chk("reps.rep2.mean.ldl", avg(col(R2, 1)), 2.3793872176703963, 1e-9);
+chk("reps.rep2.sd.ldl", sdev(col(R2, 1)), 0.59400215118007837, 1e-9);
+chk("reps.rep2.mean.sbp", avg(col(R2, 2)), 131.42907878390204, 1e-9);
+chk("reps.rep2.sd.sbp", sdev(col(R2, 2)), 13.952423352719153, 1e-9);
+chk_true("reps.independent", abs(cell(R1, 2, 1) - cell(R2, 2, 1)) > 0.01);
+
+// ════════════════════════════════════════════════════════════════
+// ⑥ Rubin 合并：两份插补各算一个「均值」，se = sd/√n，df_com = n − 1
+// ════════════════════════════════════════════════════════════════
+let nf: float = 60.0;
+let ml: float[] = [avg(col(R1, 1)), avg(col(R2, 1))];
+let sl: float[] = [sdev(col(R1, 1)) / sqrt(nf), sdev(col(R2, 1)) / sqrt(nf)];
+let ms: float[] = [avg(col(R1, 2)), avg(col(R2, 2))];
+let ss: float[] = [sdev(col(R1, 2)) / sqrt(nf), sdev(col(R2, 2)) / sqrt(nf)];
+
+let pl: map = mi.mi_pool("mean_ldl", ml, sl, nf - 1.0, 0.95);
+chk_true("pool.ldl.ok", bool(get(pl, "ok", false)));
+chk("pool.ldl.coef", get(pl, "coef", 0.0), 2.4181697981829, 1e-9);
+chk("pool.ldl.se", get(pl, "se", 0.0), 0.10022651390678915, 1e-9);
+chk("pool.ldl.t", get(pl, "t", 0.0), 24.127046865381377, 1e-9);
+chk("pool.ldl.df", get(pl, "df", 0.0), 4.5720516854102211, 1e-9);
+chk("pool.ldl.df_old", get(pl, "df_old", 0.0), 4.9561127654502171, 1e-9);
+chk_r("pool.ldl.p", get(pl, "p", 0.0), 5.3688499691508266e-06, 1e-9);
+chk("pool.ldl.ci_lo", get(pl, "ci_lo", 0.0), 2.1531042149757664, 1e-9);
+chk("pool.ldl.ci_hi", get(pl, "ci_hi", 0.0), 2.6832353813900336, 1e-9);
+chk("pool.ldl.within", get(pl, "within", 0.0), 0.0055330884362812475, 1e-9);
+chk("pool.ldl.between", get(pl, "between", 0.0), 0.0030081771024177005, 1e-9);
+chk("pool.ldl.total", get(pl, "total", 0.0), 0.010045354089907799, 1e-9);
+chk("pool.ldl.fmi", get(pl, "fmi", 0.0), 0.44918930813597296, 1e-9);
+chk("pool.ldl.riv", get(pl, "riv", 0.0), 0.81550578950428187, 1e-9);
+
+let ps: map = mi.mi_pool("mean_sbp", ms, ss, nf - 1.0, 0.95);
+chk_true("pool.sbp.ok", bool(get(ps, "ok", false)));
+chk("pool.sbp.coef", get(ps, "coef", 0.0), 131.01557431152241, 1e-9);
+chk("pool.sbp.se", get(ps, "se", 0.0), 1.9954697223101798, 1e-9);
+chk("pool.sbp.t", get(ps, "t", 0.0), 65.656508263049005, 1e-9);
+chk("pool.sbp.df", get(ps, "df", 0.0), 29.811267477739655, 1e-9);
+chk("pool.sbp.df_old", get(ps, "df_old", 0.0), 60.258347286757584, 1e-9);
+chk_r("pool.sbp.p", get(ps, "p", 0.0), 8.3007694856310525e-34, 1e-9);
+chk("pool.sbp.ci_lo", get(ps, "ci_lo", 0.0), 126.93919928432604, 1e-9);
+chk("pool.sbp.ci_hi", get(ps, "ci_hi", 0.0), 135.09194933871879, 1e-9);
+chk("pool.sbp.within", get(ps, "within", 0.0), 3.4689415666228371, 1e-9);
+chk("pool.sbp.between", get(ps, "between", 0.0), 0.34197189735588623, 1e-9);
+chk("pool.sbp.total", get(ps, "total", 0.0), 3.9818994126566665, 1e-9);
+chk("pool.sbp.fmi", get(ps, "fmi", 0.0), 0.12882240179231227, 1e-9);
+chk("pool.sbp.riv", get(ps, "riv", 0.0), 0.14787157298046266, 1e-9);
+
+// 一次合并多个参数：平行数组（嵌套 map 装 map[] 在两个编译后端会拿到空表）
+let pa: map = mi.mi_pool_all(["mean_ldl", "mean_sbp"], [ml, ms], [sl, ss], nf - 1.0, 0.95);
+chk("poolall.k", float(get(pa, "k", 0)), 2.0, 1e-15);
+let pcoef: float[] = get(pa, "coef", []);
+let pse: float[] = get(pa, "se", []);
+let pfmi: float[] = get(pa, "fmi", []);
+chk("poolall.coef0", get(pcoef, 0, 0.0), get(pl, "coef", 0.0), 1e-12);
+chk("poolall.coef1", get(pcoef, 1, 0.0), get(ps, "coef", 0.0), 1e-12);
+chk("poolall.se1", get(pse, 1, 0.0), get(ps, "se", 0.0), 1e-12);
+chk("poolall.fmi1", get(pfmi, 1, 0.0), get(ps, "fmi", 0.0), 1e-12);
+
+// df_com = 0（不知道完整数据自由度）：自由度退化为 ν_old，更保守
+let pz: map = mi.mi_pool("mean_ldl", ml, sl, 0.0, 0.95);
+chk("pool.nodf.df", get(pz, "df", 0.0), get(pz, "df_old", 0.0), 1e-12);
+chk_true("pool.nodf.smaller", get(pz, "df", 0.0) > get(pl, "df", 0.0));
+
+// 两份估计完全一致（B = 0）：总方差 = 组内方差，自由度退化为完整数据 df
+let pe: map = mi.mi_pool("flat", [1.0, 1.0], [0.25, 0.25], 59.0, 0.95);
+chk("pool.flat.between", get(pe, "between", 0.0), 0.0, 1e-15);
+chk("pool.flat.total", get(pe, "total", 0.0), 0.0625, 1e-15);
+chk("pool.flat.se", get(pe, "se", 0.0), 0.25, 1e-15);
+chk("pool.flat.df", get(pe, "df", 0.0), 59.0, 1e-15);
+chk("pool.flat.fmi", get(pe, "fmi", 0.0), 0.0, 1e-15);
+chk("pool.flat.riv", get(pe, "riv", 0.0), 0.0, 1e-15);
+chk_r("pool.flat.p", get(pe, "p", 0.0), 0.00017896067872972922, 1e-9);
+
+// 退化：m < 2 / 长度不符 / 方差全 0
+chk_true("pool.m1", not bool(get(mi.mi_pool("x", [1.0], [0.1], 59.0, 0.95), "ok", true)));
+chk_true("pool.len", not bool(get(mi.mi_pool("x", [1.0, 2.0], [0.1], 59.0, 0.95), "ok", true)));
+chk_true("pool.zero",
+  not bool(get(mi.mi_pool("x", [1.0, 1.0], [0.0, 0.0], 59.0, 0.95), "ok", true)));
+
+// ════════════════════════════════════════════════════════════════
+// ⑦ 完整病例子集（插补 vs listwise 的对照）
+// ════════════════════════════════════════════════════════════════
+let cc: map = mi.mi_cc(X, M);
+chk("cc.n", float(get(cc, "n", 0)), 40.0, 1e-15);
+let keep: int[] = get(cc, "keep", []);
+chk("cc.keep0", float(get(keep, 0, 0)), 0.0, 1e-15);
+let ccx: float[][] = get(cc, "X", []);
+chk("cc.first", cell(ccx, 0, 1), cell(X, 0, 1), 1e-15);
+let ccm: map = mi.mi_missing(mi.mi_mask_all(ccx));
+chk("cc.nomissing", float(get(ccm, "total", 9.0)), 0.0, 1e-15);
+
+// ════════════════════════════════════════════════════════════════
+// ⑧ 退化路径
+// ════════════════════════════════════════════════════════════════
+// 完全没有缺失：不该跑插补（否则白烧 m×maxit 轮，还会给出「已插补」的错觉）
+let Mfull: float[][] = mi.mi_mask_all(X);
+chk_true("chain.nomiss", not bool(get(mi.mi_chain(X, Mfull, IMP, PRED, 2, 1), "ok", true)));
+chk_true("reps.m1", not bool(get(mi.mi_reps(X, M, IMP, PRED, 1, 2, 1), "ok", true)));
+chk_true("chain.badcol", not bool(get(mi.mi_chain(X, M, [9], PRED, 2, 1), "ok", true)));
+chk_true("chain.negcol", not bool(get(mi.mi_chain(X, M, [0 - 1], PRED, 2, 1), "ok", true)));
+// imp_cols 里全是无缺失列 → 拒绝
+chk_true("chain.noneed", not bool(get(mi.mi_chain(X, M, [0], PRED, 2, 1), "ok", true)));
+// 哨兵 0.0 当缺失：sex / smoker 的真 0 会被标成缺失（这正是「0 与缺失要分开」的
+// 原因：真实数据必须用 -999 / 空值这类不可能取值当哨兵）
+let Mz: float[][] = mi.mi_mask_from(X, 0.0);
+let mzm: map = mi.mi_missing(Mz);
+chk("mask.marker.zero.total", float(get(mzm, "total", 0.0)), 73.0, 1e-15);
+let Xa: float[][] = [[1.0, 2.0], [3.0, 4.0]];
+let Ma: float[][] = [[0.0, 0.0], [0.0, 0.0]];
+chk_true("start.allmiss.mat", not bool(get(mi.mi_start(Xa, Ma), "ok", true)));
+// 形状不符：掩码列数少于数据列数时，取不到的格按「观测」处理（不静默当缺失）
+let Mshort: float[][] = [[1.0, 1.0]];
+chk("start.shortmask", float(get(mi.mi_missing(Mshort), "total", 9.0)), 0.0, 1e-15);
+// maxit 上限 / 下限：0 与负数按 1 轮算，不报错也不无限跑
+let cz: map = mi.mi_chain(X, M, IMP, PRED, 0, 2026);
+chk("chain.maxit0", float(get(cz, "iters", 0)), 1.0, 1e-15);
+chk("chain.maxit0.cells", float(get(cz, "cells", 0)), 24.0, 1e-15);

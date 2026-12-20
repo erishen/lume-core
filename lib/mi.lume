@@ -1,0 +1,745 @@
+// ════════════════════════════════════════════════════════════════
+// mi.lume — 多重插补（MICE / FCS 链式方程）+ Rubin 合并
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：回顾性数据里「某个化验/评分 10–30% 缺失」，直接完整案例分析会砍掉样本、
+//      也可能带来选择偏倚。多重插补的做法：对每个有缺失的变量，用其余变量回归
+//      预测 + 加抽样噪声，链式迭代若干轮得到一份「完整数据」；独立重复 m 次，
+//      各跑一遍目标模型，再按 Rubin 规则把 m 套估计合并。
+//
+//      **不做 CSV 解析、不做因子展开、不跑目标模型**：输入一律是数组，
+//      目标模型由调用方在各份完整数据上自己跑（glm / mixed 都行），
+//      本库只负责「插补」与「合并」这两件容易做错的事。
+//
+// 数据表示（lume 没有 nan，缺失必须显式表达，否则会被当成 0 参与计算）：
+//   X   n×p 数值矩阵；缺失位置上的数值**无意义**（随便填，惯用 0.0）
+//   M   n×p 观测掩码：1.0 = 观测到，0.0 = 缺失（`mi_mask_from` 可从哨兵值造掩码）
+//   于是「结构性 0」（不吸烟、无事件）与「缺失」不会被混为一谈——这正是
+//   直接把空白当 0 的 import 路径最容易出错的地方。
+//
+// 十个入口，分开给：
+//   1. `mi_norm_q(p)`      Φ⁻¹(p)：Wichura AS241（PPND16），全定义域双精度满位，
+//                          纯代数、不依赖任何 Φ 逼近（尾部才不会被 CDF 误差放大）
+//   2. `mi_seed(s)`        种子归一化（负数取绝对值、% (2³¹−1)）
+//   3. `mi_unif(s)` / `mi_rnorm(s)`  可复现 LCG（16807 模 2³¹−1），返回 {s, v}
+//   4. `mi_mask_from(X, marker)` / `mi_mask_all(X)`   观测掩码
+//   5. `mi_missing(M)`     缺失概览：每列/每行计数、总缺失、完整行数
+//   6. `mi_start(X, M)`    链的初值：缺失 → 该列观测均值（mice 的默认做法）
+//   7. `mi_impute_col(...)` 单列：标准化 OLS + 残差噪声；0/1 列自动按伯努利抽样
+//   8. `mi_chain(...)`     一份完整数据：maxit 轮 × 逐列重插补
+//   9. `mi_reps(...)`      m 份独立插补，按行堆叠成 (m·n)×p（避免三维数组）
+//  10. `mi_pool` / `mi_pool_all`  Rubin 合并：点估计、组内/组间方差、
+//                          总方差、Barnard–Rubin df、CI、p、FMI、RIV
+//  另有 `mi_cc(X, M)` 给完整病例子集，供「插补前后差多少」的对照。
+//
+// 口径（写死在这里，别的地方各写一套就会对不上）：
+//   - 插补模型是**链式方程（FCS）**而不是联合多元正态：每个变量一个单变量模型，
+//     用其余分析变量做预测。每个变量有自己的缺失模式，比联合分布假设更宽松。
+//   - 每轮**真正重新插补**：训练行永远只取「该列原本观测到」的行，缺失格在每轮
+//     都被重新抽一次；不许「单元格已有值就跳过」——那样第二轮起就没有抽样，
+//     maxit 会静默变成 1（medical-stats engine/mi.lume 就是这个行为，见
+//     docs/LUME.md 的说明）。这条差异是刻意保留的，不是疏漏。
+//   - 初值用**观测均值**（mice 的 `means` 方法）。用 0 当预测变量会让第一轮
+//     的回归截距偏掉，插补值系统性偏低。
+//   - 插补模型是**线性**的（连续列：OLS + N(0, σ²) 残差噪声；0/1 列：线性
+//     概率 + 伯努利抽样）。残差噪声是「随机回归插补」的全部秘密：不加噪声的
+//     条件均值插补会把方差压小、把 p 值压低，等于假装数据比实际更完整。
+//     不做 PMM 的 donor 匹配，也不做预测均值匹配的边界修正；非正态、强交互
+//     的情形应在调用方先做变换。
+//   - 预测变量在拟合前**按训练集标准化**（减均值、除样本 sd），系数再变换回原
+//     尺度。同一套矩阵里 age（岁）与 LDL（mmol/L）量级差两个数量级，不标准化
+//     的法方程条件数很差，主元阈值会把正常数据误判成共线。
+//   - 共线/常数预测变量在本列被**逐个丢弃**（不整体放弃）；训练行不足
+//     （< 4 行，或 ≤ 变量数 + 2）退回观测均值填充并在 `method` 里标 `"mean"`。
+//   - Rubin 合并：W = 组内方差均值、B = 组间方差（分母 m−1）、
+//     T = W + (1 + 1/m)B；自由度用 **Barnard–Rubin**（ν = ν_old·ν_com/(ν_old+ν_com)，
+//     ν_old = (m−1)(1 + 1/r)²，r = (1 + 1/m)B/W）。m 很小或 B≈0 时自由度退化为
+//     完整数据 df；B 恰好为 0（各份插补结果几乎一致）时用 z。只用 Rubin 1987
+//     的 ν_old 会更保守，两者别混着报。
+//   - MAR 假设：缺失只与已观测变量有关。MNAR（比如重症病人更少测某项）下
+//     多重插补同样有偏，这不是本库能修的，报告里必须写明。
+//   - 库内不抛错：形状不符 / 全缺失列 / m<2 / 方差为 0 一律 `ok:false` + `reason`。
+
+import "stats.lume" as stats;
+
+export let MI_VERSION = "0.1.0";
+
+let MI_MOD: int = 2147483647;
+let MI_U_LO: float = 0.000000001;
+let MI_U_HI: float = 0.999999999;
+let MI_PIVOT: float = 1e-10;
+let MI_P_EPS: float = 0.000001;
+let MI_DEF_SEED: int = 20240101;
+
+// ── 一、随机数（可复现，与引擎同一 LCG）─────────────────────────
+
+// Φ⁻¹(p)：Wichura 的 AS241（PPND16），全定义域双精度满位。
+// 起初用 Acklam 逼近 + 两轮 Halley 精修，深尾就露馅了：p=1e-9 误差 1e-10、
+// p=1e-12 误差 1e-6 —— 精修要靠 Φ 的尾概率，而 lib/stats 的 normcdf 是绝对
+// 误差 ~1e-7 的逼近，尾部把它放大成灾。AS241 是纯代数、不调用任何 CDF 逼近，
+// 实测对 R 的 qnorm 在 1e-9 / 1e-12 / 1e-20 处差 < 1e-15，所以没有精修这一步。
+export func mi_norm_q(p: float): float {
+  let pp: float = p;
+  if (pp <= 0.0) { return 0.0 - 38.0; }
+  if (pp >= 1.0) { return 38.0; }
+  let q: float = pp - 0.5;
+  if (abs(q) <= 0.425) {
+    let r: float = 0.180625 - q * q;
+    let nh: float = 2509.0809287301227;
+    nh = nh * r + 33430.57558358813;
+    nh = nh * r + 67265.7709270087;
+    nh = nh * r + 45921.95393154987;
+    nh = nh * r + 13731.69376550946;
+    nh = nh * r + 1971.5909503065513;
+    nh = nh * r + 133.14166789178438;
+    nh = nh * r + 3.3871328727963665;
+    let dh: float = 5226.495278852546;
+    dh = dh * r + 28729.085735721943;
+    dh = dh * r + 39307.89580009271;
+    dh = dh * r + 21213.794301586597;
+    dh = dh * r + 5394.196021424751;
+    dh = dh * r + 687.1870074920579;
+    dh = dh * r + 42.31333070160091;
+    dh = dh * r + 1.0;
+    return q * nh / dh;
+  }
+  let t: float = pp;
+  if (q > 0.0) { t = 1.0 - pp; }
+  t = sqrt(0.0 - log(t));
+  let v: float = 0.0;
+  if (t <= 5.0) {
+    t = t - 1.6;
+    let a1: float = 0.0007745450142783414;
+    a1 = a1 * t + 0.022723844989269184;
+    a1 = a1 * t + 0.2417807251774506;
+    a1 = a1 * t + 1.2704582524523684;
+    a1 = a1 * t + 3.6478483247632045;
+    a1 = a1 * t + 5.769497221460691;
+    a1 = a1 * t + 4.630337846156546;
+    a1 = a1 * t + 1.4234371107496835;
+    let b1: float = 1.0507500716444169e-09;
+    b1 = b1 * t + 0.0005475938084995345;
+    b1 = b1 * t + 0.015198666563616457;
+    b1 = b1 * t + 0.14810397642748008;
+    b1 = b1 * t + 0.6897673349851;
+    b1 = b1 * t + 1.6763848301838038;
+    b1 = b1 * t + 2.053191626637759;
+    b1 = b1 * t + 1.0;
+    v = a1 / b1;
+  } else {
+    t = t - 5.0;
+    let a2: float = 2.0103343992922881e-07;
+    a2 = a2 * t + 2.7115555687434876e-05;
+    a2 = a2 * t + 0.0012426609473880784;
+    a2 = a2 * t + 0.026532189526576124;
+    a2 = a2 * t + 0.29656057182850487;
+    a2 = a2 * t + 1.7848265399172913;
+    a2 = a2 * t + 5.463784911164114;
+    a2 = a2 * t + 6.657904643501103;
+    let b2: float = 2.0442631033899397e-15;
+    b2 = b2 * t + 1.421511758316446e-07;
+    b2 = b2 * t + 1.8463183175100548e-05;
+    b2 = b2 * t + 0.0007868691311456133;
+    b2 = b2 * t + 0.014875361290850615;
+    b2 = b2 * t + 0.1369298809227358;
+    b2 = b2 * t + 0.599832206555888;
+    b2 = b2 * t + 1.0;
+    v = a2 / b2;
+  }
+  if (q < 0.0) { return 0.0 - v; }
+  return v;
+}
+
+export func mi_seed(seed: int): int {
+  let s: int = seed;
+  if (s < 0) { s = 0 - s; }
+  s = s % MI_MOD;
+  if (s <= 0) { s = MI_DEF_SEED; }
+  return s;
+}
+
+// 一步 LCG → 均匀数（开区间，两端各留 1e-9 的余量，log/分位数不会炸）
+export func mi_unif(state: int): map {
+  let s: int = state % MI_MOD;
+  if (s <= 0) { s = 1; }
+  s = (16807 * s) % MI_MOD;
+  let v: float = float(s) / float(MI_MOD);
+  if (v < MI_U_LO) { v = MI_U_LO; }
+  if (v > MI_U_HI) { v = MI_U_HI; }
+  return { s: s, v: v };
+}
+
+// 一步 LCG → 标准正态（逆 CDF，无需 Box–Muller）
+export func mi_rnorm(state: int): map {
+  let g: map = mi_unif(state);
+  return { s: int(get(g, "s", 1)), v: mi_norm_q(float(get(g, "v", 0.5))) };
+}
+
+// ── 二、缺失结构 ───────────────────────────────────────────────
+
+func mi_mean(xs: float[]): float {
+  let n: int = len(xs);
+  if (n == 0) { return 0.0; }
+  let a: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) { a = a + xs[i]; }
+  return a / float(n);
+}
+
+// 样本 sd（n−1）：与 R 的 sd() 同口径，标准化用
+func mi_sd(xs: float[]): float {
+  let n: int = len(xs);
+  if (n < 2) { return 0.0; }
+  let m: float = mi_mean(xs);
+  let a: float = 0.0;
+  for (let j = 0; j < n; j = j + 1) {
+    let d: float = xs[j] - m;
+    a = a + d * d;
+  }
+  return sqrt(a / float(n - 1));
+}
+
+// n×p 零矩阵
+func mi_zeros(n: int, p: int): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < n; r = r + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < p; c = c + 1) { push(row, 0.0); }
+    push(out, row);
+  }
+  return out;
+}
+
+// 数组没有就地下标赋值，所有写入都是「重建一份」
+func mi_vset(xs: float[], i: int, v: float): float[] {
+  let out: float[] = [];
+  for (let k = 0; k < len(xs); k = k + 1) {
+    if (k == i) { push(out, v); } else { push(out, xs[k]); }
+  }
+  return out;
+}
+
+func mi_mset(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let k = 0; k < len(M); k = k + 1) {
+    if (k == i) { push(out, row); } else { push(out, M[k]); }
+  }
+  return out;
+}
+
+// 全部观测时的掩码（等价于「没有缺失」，供 `mi_missing` / `mi_cc` 复用）
+export func mi_mask_all(X: float[][]): float[][] {
+  let n: int = len(X);
+  let p: int = 0;
+  if (n > 0) { p = len(X[0]); }
+  let out: float[][] = [];
+  for (let r = 0; r < n; r = r + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < p; c = c + 1) { push(row, 1.0); }
+    push(out, row);
+  }
+  return out;
+}
+
+// 哨兵值 → 掩码：与 marker 相差 < 1e-12 视为缺失（-999 / NA 编码的 CSV 常用）
+export func mi_mask_from(X: float[][], marker: float): float[][] {
+  let n: int = len(X);
+  let out: float[][] = [];
+  for (let r = 0; r < n; r = r + 1) {
+    let src: float[] = X[r];
+    let row: float[] = [];
+    for (let c = 0; c < len(src); c = c + 1) {
+      if (abs(src[c] - marker) < 0.000000000001) { push(row, 0.0); } else { push(row, 1.0); }
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+// 缺失概览：cols/rows 是每列/每行的缺失个数，complete 是完全观测的行数
+export func mi_missing(M: float[][]): map {
+  let n: int = len(M);
+  let p: int = 0;
+  if (n > 0) { p = len(M[0]); }
+  let cols: float[] = [];
+  let rows: float[] = [];
+  for (let c = 0; c < p; c = c + 1) { push(cols, 0.0); }
+  let total: float = 0.0;
+  let complete: int = 0;
+  for (let r = 0; r < n; r = r + 1) {
+    let src: float[] = M[r];
+    let cnt: float = 0.0;
+    for (let c2 = 0; c2 < p; c2 = c2 + 1) {
+      if (get(src, c2, 1.0) < 0.5) {
+        cnt = cnt + 1.0;
+        cols = mi_vset(cols, c2, get(cols, c2, 0.0) + 1.0);
+      }
+    }
+    if (cnt == 0.0) { complete = complete + 1; }
+    push(rows, cnt);
+    total = total + cnt;
+  }
+  let share: float = 0.0;
+  if (n > 0 and p > 0) { share = total / float(n * p); }
+  return { ok: true, n: n, p: p, cols: cols, rows: rows, total: total,
+    share: share, complete: complete };
+}
+
+// 链的初值：缺失 → 该列观测均值。返回 {ok, X, means, reason}
+export func mi_start(X: float[][], M: float[][]): map {
+  let n: int = len(X);
+  let p: int = 0;
+  if (n > 0) { p = len(X[0]); }
+  if (n == 0 or p == 0) { return { ok: false, X: [], means: [], reason: "空矩阵" }; }
+  if (len(M) != n) {
+    return { ok: false, X: [], means: [], reason: "掩码行数（" + str(len(M)) + "）与数据（" + str(n) + "）不一致" };
+  }
+  if (len(M[0]) != p) {
+    return { ok: false, X: [], means: [], reason: "掩码列数（" + str(len(M[0])) + "）与数据（" + str(p) + "）不一致" };
+  }
+  let means: float[] = [];
+  for (let c = 0; c < p; c = c + 1) {
+    let obs: float[] = [];
+    for (let r = 0; r < n; r = r + 1) {
+      if (get(M[r], c, 1.0) > 0.5) { push(obs, get(X[r], c, 0.0)); }
+    }
+    if (len(obs) == 0) {
+      return { ok: false, X: [], means: [],
+        reason: "第 " + str(c) + " 列全部缺失，无法给初值（先删列或补录）" };
+    }
+    push(means, mi_mean(obs));
+  }
+  let cur: float[][] = [];
+  for (let r2 = 0; r2 < n; r2 = r2 + 1) {
+    let row: float[] = [];
+    for (let c2 = 0; c2 < p; c2 = c2 + 1) {
+      if (get(M[r2], c2, 1.0) > 0.5) {
+        push(row, get(X[r2], c2, 0.0));
+      } else {
+        push(row, means[c2]);
+      }
+    }
+    push(cur, row);
+  }
+  return { ok: true, X: cur, means: means, reason: "" };
+}
+
+// ── 三、单列插补 ───────────────────────────────────────────────
+
+// 带部分主元的高斯消元；主元 < MI_PIVOT 判奇异 → 返回空数组
+func mi_solve(A: float[][], b: float[]): float[] {
+  let k: int = len(A);
+  if (k == 0) { return []; }
+  let M2: float[][] = [];
+  let v: float[] = [];
+  for (let i = 0; i < k; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < k; j = j + 1) { push(row, get(A[i], j, 0.0)); }
+    push(M2, row);
+    push(v, get(b, i, 0.0));
+  }
+  for (let c = 0; c < k; c = c + 1) {
+    let best: int = c;
+    let bestv: float = abs(get(M2[c], c, 0.0));
+    for (let r = c + 1; r < k; r = r + 1) {
+      let av: float = abs(get(M2[r], c, 0.0));
+      if (av > bestv) { best = r; bestv = av; }
+    }
+    if (bestv < MI_PIVOT) { return []; }
+    if (best != c) {
+      let tmp: float[] = M2[c];
+      M2 = mi_mset(M2, c, M2[best]);
+      M2 = mi_mset(M2, best, tmp);
+      let tv: float = v[c];
+      v = mi_vset(v, c, v[best]);
+      v = mi_vset(v, best, tv);
+    }
+    let piv: float = get(M2[c], c, 0.0);
+    for (let r2 = c + 1; r2 < k; r2 = r2 + 1) {
+      let f: float = get(M2[r2], c, 0.0) / piv;
+      if (f == 0.0) { continue; }
+      let src: float[] = M2[r2];
+      let top: float[] = M2[c];
+      let row2: float[] = [];
+      for (let c3 = 0; c3 < k; c3 = c3 + 1) {
+        if (c3 < c) {
+          push(row2, get(src, c3, 0.0));
+        } else {
+          push(row2, get(src, c3, 0.0) - f * get(top, c3, 0.0));
+        }
+      }
+      M2 = mi_mset(M2, r2, row2);
+      v = mi_vset(v, r2, get(v, r2, 0.0) - f * get(v, c, 0.0));
+    }
+  }
+  let x: float[] = [];
+  for (let g = 0; g < k; g = g + 1) { push(x, 0.0); }
+  for (let s2 = k - 1; s2 >= 0; s2 = s2 - 1) {
+    let acc: float = get(v, s2, 0.0);
+    for (let c4 = s2 + 1; c4 < k; c4 = c4 + 1) {
+      acc = acc - get(M2[s2], c4, 0.0) * x[c4];
+    }
+    x = mi_vset(x, s2, acc / get(M2[s2], s2, 1.0));
+  }
+  return x;
+}
+
+// 把一列的填充值写回矩阵（行号递增，fills 与 rows 一一对应）：整表重建一次
+func mi_apply_col(cur: float[][], j: int, rows: int[], fills: float[]): float[][] {
+  let n: int = len(cur);
+  let out: float[][] = [];
+  let f: int = 0;
+  for (let r = 0; r < n; r = r + 1) {
+    let src: float[] = cur[r];
+    let val: float = get(src, j, 0.0);
+    if (f < len(rows) and rows[f] == r) {
+      val = fills[f];
+      f = f + 1;
+    }
+    let row: float[] = [];
+    for (let c = 0; c < len(src); c = c + 1) {
+      if (c == j) { push(row, val); } else { push(row, src[c]); }
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+// 单列插补：训练行 = 该列原本观测到的行；预测变量取 cur 的**当前**值
+// （其它列在本轮已插补的部分就是当前值，这就是 FCS 的「用已插补值当预测变量」）。
+// 返回 {ok, cur, s, filled, n_fit, k_used, method, binary, reason}
+export func mi_impute_col(X: float[][], M: float[][], cur: float[][], j: int,
+                          preds: int[], state: int): map {
+  let n: int = len(X);
+  let missr: int[] = [];
+  let trainr: int[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    if (get(M[i], j, 1.0) > 0.5) { push(trainr, i); } else { push(missr, i); }
+  }
+  if (len(missr) == 0) {
+    return { ok: true, cur: cur, s: state, filled: 0, n_fit: len(trainr),
+      k_used: 0, method: "none", binary: false, reason: "" };
+  }
+  let y: float[] = [];
+  for (let t = 0; t < len(trainr); t = t + 1) {
+    let trow: float[] = cur[int(trainr[t])];
+    push(y, get(trow, j, 0.0));
+  }
+  let mu: float = mi_mean(y);
+  // 0/1 列自动识别（观测值只有 0 和 1）→ 伯努利抽样，不用正态噪声
+  let binary: bool = len(y) > 0;
+  for (let b0 = 0; b0 < len(y); b0 = b0 + 1) {
+    let v0: float = y[b0];
+    if (abs(v0) > 0.000000001 and abs(v0 - 1.0) > 0.000000001) { binary = false; }
+  }
+  // 训练行太少 / 没有预测变量 → 观测均值填充（不制造不存在的结构）
+  let k_all: int = len(preds);
+  if (len(trainr) < 4 or k_all == 0 or len(trainr) <= k_all + 2) {
+    let fills0: float[] = [];
+    for (let m0 = 0; m0 < len(missr); m0 = m0 + 1) { push(fills0, mu); }
+    return { ok: true, cur: mi_apply_col(cur, j, missr, fills0), s: state,
+      filled: len(missr), n_fit: len(trainr), k_used: 0, method: "mean",
+      binary: binary, reason: "训练行不足（< 4 或 ≤ 变量数 + 2）：退回均值填充" };
+  }
+  // 预测变量标准化（训练集均值/sd），常数或缺失列逐个丢弃
+  let kept: float[] = [];
+  let pm: float[] = [];
+  let ps: float[] = [];
+  for (let q = 0; q < k_all; q = q + 1) {
+    let col: int = int(preds[q]);
+    if (col == j) { continue; }
+    let xs: float[] = [];
+    for (let t2 = 0; t2 < len(trainr); t2 = t2 + 1) {
+      let prow: float[] = cur[int(trainr[t2])];
+      push(xs, get(prow, col, 0.0));
+    }
+    let mm: float = mi_mean(xs);
+    let ss: float = mi_sd(xs);
+    if (ss < 0.000000000001) { continue; }
+    push(kept, float(col));
+    push(pm, mm);
+    push(ps, ss);
+  }
+  let k: int = len(kept);
+  if (k == 0) {
+    let fills1: float[] = [];
+    for (let m1 = 0; m1 < len(missr); m1 = m1 + 1) { push(fills1, mu); }
+    return { ok: true, cur: mi_apply_col(cur, j, missr, fills1), s: state,
+      filled: len(missr), n_fit: len(trainr), k_used: 0, method: "mean",
+      binary: binary, reason: "预测变量全是常数列：退回均值填充" };
+  }
+  // 中心化 + 标准化后的法方程（条件数好，主元阈值才有意义）
+  let A: float[][] = mi_zeros(k, k);
+  let bv: float[] = [];
+  for (let i2 = 0; i2 < k; i2 = i2 + 1) { push(bv, 0.0); }
+  let syy: float = 0.0;
+  for (let t3 = 0; t3 < len(trainr); t3 = t3 + 1) {
+    let ri: int = int(trainr[t3]);
+    let z: float[] = [];
+    for (let q2 = 0; q2 < k; q2 = q2 + 1) {
+      push(z, (get(cur[ri], int(kept[q2]), 0.0) - pm[q2]) / ps[q2]);
+    }
+    let yc: float = y[t3] - mu;
+    for (let a = 0; a < k; a = a + 1) {
+      for (let c = 0; c < k; c = c + 1) {
+        let cell: float = get(A[a], c, 0.0) + z[a] * z[c];
+        let rowv: float[] = A[a];
+        let nr: float[] = [];
+        for (let c5 = 0; c5 < len(rowv); c5 = c5 + 1) {
+          if (c5 == c) { push(nr, cell); } else { push(nr, rowv[c5]); }
+        }
+        A = mi_mset(A, a, nr);
+      }
+      bv = mi_vset(bv, a, get(bv, a, 0.0) + z[a] * yc);
+    }
+    syy = syy + yc * yc;
+  }
+  let coef: float[] = mi_solve(A, bv);
+  if (len(coef) != k) {
+    let fills2: float[] = [];
+    for (let m2 = 0; m2 < len(missr); m2 = m2 + 1) { push(fills2, mu); }
+    return { ok: true, cur: mi_apply_col(cur, j, missr, fills2), s: state,
+      filled: len(missr), n_fit: len(trainr), k_used: 0, method: "mean",
+      binary: binary, reason: "设计阵奇异（预测变量共线）：退回均值填充" };
+  }
+  let rss: float = syy;
+  for (let g = 0; g < k; g = g + 1) { rss = rss - coef[g] * bv[g]; }
+  if (rss < 0.0) { rss = 0.0; }
+  let df: int = len(trainr) - k - 1;
+  let sig: float = 0.0;
+  if (df > 0) { sig = sqrt(rss / float(df)); }
+  // 抽样：每个缺失格推进一次 LCG（连续列再乘 σ）
+  let st: int = state;
+  let fills: float[] = [];
+  for (let m3 = 0; m3 < len(missr); m3 = m3 + 1) {
+    let rr: int = int(missr[m3]);
+    let eta: float = mu;
+    for (let q3 = 0; q3 < k; q3 = q3 + 1) {
+      eta = eta + coef[q3] * (get(cur[rr], int(kept[q3]), 0.0) - pm[q3]) / ps[q3];
+    }
+    let g1: map = mi_unif(st);
+    st = int(get(g1, "s", 1));
+    let u: float = float(get(g1, "v", 0.5));
+    if (binary) {
+      let phat: float = eta;
+      if (phat < MI_P_EPS) { phat = MI_P_EPS; }
+      if (phat > 1.0 - MI_P_EPS) { phat = 1.0 - MI_P_EPS; }
+      if (u < phat) { push(fills, 1.0); } else { push(fills, 0.0); }
+    } else {
+      push(fills, eta + sig * mi_norm_q(u));
+    }
+  }
+  return { ok: true, cur: mi_apply_col(cur, j, missr, fills), s: st,
+    filled: len(missr), n_fit: len(trainr), k_used: k,
+    method: binary ? "logit-approx" : "ols-stochastic", binary: binary, reason: "" };
+}
+
+// ── 四、链与重复 ───────────────────────────────────────────────
+
+// 一份完整数据：maxit 轮，每轮对每个待插补列重抽一次全部缺失格。
+// imp_cols 是要插补的列；pred_cols 是分析用到的列（每列拿「其余列」做预测变量）。
+export func mi_chain(X: float[][], M: float[][], imp_cols: int[],
+                     pred_cols: int[], maxit: int, seed: int): map {
+  let st0: map = mi_start(X, M);
+  if (not bool(get(st0, "ok", false))) {
+    return { ok: false, X: [], iters: 0,
+      reason: str(get(st0, "reason", "初值失败")) };
+  }
+  let cur: float[][] = get(st0, "X", []);
+  let cols: int[] = [];
+  let p: int = 0;
+  if (len(X) > 0) { p = len(X[0]); }
+  for (let q = 0; q < len(imp_cols); q = q + 1) {
+    let c: int = int(imp_cols[q]);
+    if (c < 0 or c >= p) {
+      return { ok: false, X: [], iters: 0,
+        reason: "imp_cols 里有越界列号: " + str(c) };
+    }
+    let miss: float = 0.0;
+    for (let r = 0; r < len(X); r = r + 1) {
+      if (get(M[r], c, 1.0) < 0.5) { miss = miss + 1.0; }
+    }
+    if (miss > 0.0) { push(cols, c); }
+  }
+  if (len(cols) == 0) {
+    return { ok: false, X: [], iters: 0,
+      reason: "要插补的列没有缺失值：直接跑完整数据分析即可" };
+  }
+  let it: int = maxit;
+  if (it < 1) { it = 1; }
+  if (it > 50) { it = 50; }
+  let state: int = mi_seed(seed);
+  let filled: int = 0;
+  let rounds: int = 0;
+  for (let round = 0; round < it; round = round + 1) {
+    for (let q2 = 0; q2 < len(cols); q2 = q2 + 1) {
+      let j: int = cols[q2];
+      let pr: int[] = [];
+      for (let q3 = 0; q3 < len(pred_cols); q3 = q3 + 1) {
+        let c3: int = int(pred_cols[q3]);
+        if (c3 != j and c3 >= 0 and c3 < p) { push(pr, c3); }
+      }
+      let res: map = mi_impute_col(X, M, cur, j, pr, state);
+      cur = get(res, "cur", cur);
+      state = int(get(res, "s", state));
+      filled = filled + int(get(res, "filled", 0));
+    }
+    rounds = round + 1;
+  }
+  return { ok: true, X: cur, iters: rounds, cols: cols, cells: filled,
+    s: state, reason: "" };
+}
+
+// m 份独立插补，按行堆叠成 (m·n)×p：第 r 份占第 r·n 到 (r+1)·n−1 行。
+// 三星数组在编译后端不被打包，所以用堆叠而不是 float[][][]。
+export func mi_reps(X: float[][], M: float[][], imp_cols: int[],
+                    pred_cols: int[], m: int, maxit: int, seed: int): map {
+  if (m < 2) {
+    return { ok: false, X: [], n: 0, p: 0, m: m, rows: 0,
+      reason: "多重插补至少要 m=2 份（口径建议 5，再少 B 估不准）" };
+  }
+  let mm: int = m;
+  if (mm > 100) { mm = 100; }
+  let n: int = len(X);
+  let p: int = 0;
+  if (n > 0) { p = len(X[0]); }
+  let out: float[][] = [];
+  let base: int = mi_seed(seed);
+  for (let r = 0; r < mm; r = r + 1) {
+    let sd: int = (base + r * 7919) % MI_MOD;
+    if (sd <= 0) { sd = sd + 1; }
+    let one: map = mi_chain(X, M, imp_cols, pred_cols, maxit, sd);
+    if (not bool(get(one, "ok", false))) {
+      return { ok: false, X: [], n: n, p: p, m: mm, rows: 0,
+        reason: "第 " + str(r + 1) + " 份失败：" + str(get(one, "reason", "")) };
+    }
+    let mat: float[][] = get(one, "X", []);
+    for (let i = 0; i < len(mat); i = i + 1) { push(out, mat[i]); }
+  }
+  return { ok: true, X: out, n: n, p: p, m: mm, rows: len(out),
+    iters: maxit, s: base, reason: "" };
+}
+
+// 完整病例子集（供「插补 vs listwise」对照）：保留所有列都观测到的行
+export func mi_cc(X: float[][], M: float[][]): map {
+  let keep: int[] = [];
+  let out: float[][] = [];
+  for (let r = 0; r < len(X); r = r + 1) {
+    let ok: bool = true;
+    for (let c = 0; c < len(X[r]); c = c + 1) {
+      if (get(M[r], c, 1.0) < 0.5) { ok = false; }
+    }
+    if (ok) { push(keep, r); push(out, X[r]); }
+  }
+  return { ok: true, X: out, keep: keep, n: len(out) };
+}
+
+// ── 五、Rubin 合并 ─────────────────────────────────────────────
+
+// 单个参数：coefs/ses 是 m 份插补各自的估计与标准误。
+// df_com 是完整数据的残差自由度（n − 参数个数），只用于 Barnard–Rubin 校正；
+// 不知道就给 0，此时自由度退化为 ν_old（更保守）。
+export func mi_pool(name: string, coefs: float[], ses: float[],
+                    df_com: float, level: float): map {
+  let m: int = len(coefs);
+  if (m < 2) {
+    return { ok: false, name: name, reason: "m < 2：最少两份插补才能估组间方差", m: m };
+  }
+  if (len(ses) != m) {
+    return { ok: false, name: name, reason: "coefs 与 ses 长度不一致", m: m };
+  }
+  let qbar: float = 0.0;
+  for (let i = 0; i < m; i = i + 1) { qbar = qbar + coefs[i]; }
+  qbar = qbar / float(m);
+  let w: float = 0.0;
+  for (let j = 0; j < m; j = j + 1) { w = w + ses[j] * ses[j]; }
+  w = w / float(m);
+  let b: float = 0.0;
+  for (let k = 0; k < m; k = k + 1) {
+    let d: float = coefs[k] - qbar;
+    b = b + d * d;
+  }
+  b = b / float(m - 1);
+  let f: float = 1.0 + 1.0 / float(m);
+  let tvar: float = w + f * b;
+  if (w <= 0.0 and b <= 0.0) {
+    return { ok: false, name: name, reason: "组内/组间方差都为 0：无法算合并 SE", m: m };
+  }
+  let se: float = sqrt(tvar);
+  // Barnard–Rubin：ν_old = (m−1)(1 + 1/r)²，r = (1 + 1/m)B/W；再并上完整数据 df
+  let df: float = 0.0;
+  let df_old: float = 0.0;
+  if (b > 0.0 and w > 0.0) {
+    let r: float = f * b / w;
+    df_old = float(m - 1) * (1.0 + 1.0 / r) * (1.0 + 1.0 / r);
+    if (df_com > 0.0) {
+      df = df_old * df_com / (df_old + df_com);
+    } else {
+      df = df_old;
+    }
+  } else if (df_com > 0.0) {
+    df = df_com;
+  }
+  let t: float = 0.0;
+  if (se > 0.0) { t = qbar / se; }
+  let pv: float = 1.0;
+  let crit: float = 0.0;
+  let zbased: bool = false;
+  if (df > 0.0) {
+    pv = stats.stat_t_p(t, df);
+    crit = stats.stat_t_ppf(1.0 - level, df);
+  } else {
+    zbased = true;
+    pv = stats.stat_z_p(t);
+    crit = stats.stat_z_crit(level);
+  }
+  let lam: float = 0.0;
+  let riv: float = 0.0;
+  if (tvar > 0.0) { lam = f * b / tvar; }
+  if (w > 0.0) { riv = f * b / w; }
+  return { ok: true, name: name, m: m, coef: qbar, se: se, t: t, df: df,
+    df_old: df_old, p: pv, ci_lo: qbar - crit * se, ci_hi: qbar + crit * se,
+    within: w, between: b, total: tvar, fmi: lam, riv: riv, z: zbased,
+    reason: "" };
+}
+
+// 多参数一次性合并：names 长度 = k，coefs/ses 是 k×m（外层下标 = 参数）。
+// 返回平行数组（不分嵌套 map：两个编译后端从嵌套 map 取 map[] 会拿到空表）。
+export func mi_pool_all(names: string[], coefs: float[][], ses: float[][],
+                        df_com: float, level: float): map {
+  let k: int = len(names);
+  if (len(coefs) != k or len(ses) != k) {
+    return { ok: false, k: 0, reason: "names / coefs / ses 的个数不一致" };
+  }
+  let nm: string[] = [];
+  let est: float[] = [];
+  let seo: float[] = [];
+  let tt: float[] = [];
+  let dd: float[] = [];
+  let pp: float[] = [];
+  let lo: float[] = [];
+  let hi: float[] = [];
+  let ww: float[] = [];
+  let bb: float[] = [];
+  let tv: float[] = [];
+  let lam: float[] = [];
+  let od: int[] = [];
+  for (let q = 0; q < k; q = q + 1) {
+    let rp: map = mi_pool(names[q], coefs[q], ses[q], df_com, level);
+    push(nm, names[q]);
+    push(od, bool(get(rp, "ok", false)) ? 1 : 0);
+    push(est, float(get(rp, "coef", 0.0)));
+    push(seo, float(get(rp, "se", 0.0)));
+    push(tt, float(get(rp, "t", 0.0)));
+    push(dd, float(get(rp, "df", 0.0)));
+    push(pp, float(get(rp, "p", 1.0)));
+    push(lo, float(get(rp, "ci_lo", 0.0)));
+    push(hi, float(get(rp, "ci_hi", 0.0)));
+    push(ww, float(get(rp, "within", 0.0)));
+    push(bb, float(get(rp, "between", 0.0)));
+    push(tv, float(get(rp, "total", 0.0)));
+    push(lam, float(get(rp, "fmi", 0.0)));
+  }
+  return { ok: true, k: k, name: nm, coef: est, se: seo, t: tt, df: dd,
+    p: pp, ci_lo: lo, ci_hi: hi, within: ww, between: bb, total: tv,
+    fmi: lam, ok_flag: od, reason: "" };
+}
