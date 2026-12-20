@@ -1,0 +1,349 @@
+// ════════════════════════════════════════════════════════════════
+// survival.lume — 生存分析：Kaplan–Meier 曲线 / log-rank 检验
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：时间-事件数据的非参数层。**不做 CSV 解析、不做分组编码**——
+//      输入一律是平行数组，怎么从表里切列、把字符串类别编码成 0..k−1
+//      是调用方的事（本库不该猜列名）。
+//
+// 契约（写死在这里，避免下游各写一套）：
+//   - `time: float[]` 随访时间，`event: float[]` 事件指示（非 0 = 事件，
+//     0 = 删失），两者等长；不等长时按较短的那条截断（不报错）。
+//   - 曲线以**平行数组**返回（`t/s/lo/hi/at_risk/d`），不是 `map[]`：
+//     原生后端对 any 列表的下标支持有洞（见 lib/stats.lume 的说明），
+//     平行 float[] 能直接下标，三后端也更稳。
+//   - 首个点固定是 `(0, 1)`，即 t=0 处 S=1、风险集 n；其后每个点是
+//     **一个事件时刻**，`s` 取该时刻跳变**之后**的值（右连续阶梯）。
+//   - 置信区间用 **log-log 变换**：se = sqrt(Greenwood) / |ln S|，
+//     `S^exp(±1.96·se)`，与 R survival::survfit 的默认口径一致。
+//     不用 linear 口径：它在 S 接近 1 时会给出超过 1 的荒谬上界。
+//   - 中位数 = 首次 S(t) ≤ 0.5 的时刻；95%CI 用 **Brookmeyer–Crowley**
+//     反演（最早 lo ≤ 0.5 与最早 hi ≤ 0.5 两点），两端任一不存在就两端
+//     都不报——宁可缺字段也不印半截区间。
+//   - 无定义量按「字段存在性即契约」省略（没有 `nan` 字面量）；需要标量
+//     的场合用 `surv_km_median` / `surv_km_quantile`，未达到返回 −1。
+//   - log-rank 的超几何方差用 (n−d)/(n−1) 因子，**不再乘 (1−p)**
+//     （乘了方差偏小、χ² 偏大）；k>2 时用协方差矩阵的广义逆解
+//     `Z' V⁻¹ Z`（复用 lib/linalg.mat_solve，不自己写一遍消元）。
+// ════════════════════════════════════════════════════════════════
+
+import "linalg.lume" as la;
+import "stats.lume" as stats;
+
+export let SURVIVAL_VERSION = "0.1.0";
+
+// 往数组尾部追加（平行数组风格下到处要用）。
+func sv_push(a: float[], v: float): float[] { return push(a, v); }
+
+// 下标替换：.lume 的列表不能下标赋值，只能重建（lib/stats.lume 的
+// replace_at 同理）。i 越界时原样返回。
+func sv_set(a: float[], i: int, v: float): float[] {
+  let out: float[] = [];
+  for (let j = 0; j < len(a); j = j + 1) {
+    if (j == i) { out = sv_push(out, v); } else { out = sv_push(out, a[j]); }
+  }
+  return out;
+}
+
+func sv_set_i(a: int[], i: int, v: int): int[] {
+  let out: int[] = [];
+  for (let j = 0; j < len(a); j = j + 1) {
+    if (j == i) { push(out, v); } else { push(out, a[j]); }
+  }
+  return out;
+}
+
+// 二维下标替换（协方差矩阵累积用）：重建整张表，k 很小，代价可忽略。
+func sv_set2(M: float[][], i: int, j: int, v: float): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < len(M); r = r + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < len(M[r]); c = c + 1) {
+      if (r == i && c == j) { row = sv_push(row, v); } else { row = sv_push(row, M[r][c]); }
+    }
+    out = push(out, row);
+  }
+  return out;
+}
+
+// 唯一值 + 计数（输入已排序）：返回 { vals, counts }。counts 用 float 存，
+// 下游直接参与算术，省掉 int[][] 这种嵌套整数表的类型问题。
+func sv_unique_counts(sorted: float[]): map {
+  let vals: float[] = [];
+  let counts: float[] = [];
+  let i: int = 0;
+  while (i < len(sorted)) {
+    let v: float = sorted[i];
+    let c: int = 0;
+    while (i < len(sorted) && sorted[i] == v) { c = c + 1; i = i + 1; }
+    vals = sv_push(vals, v);
+    counts = sv_push(counts, float(c));
+  }
+  return { vals: vals, counts: counts };
+}
+
+// Kaplan–Meier：整体曲线。
+// 返回 { n, n_events, n_censored, t, s, lo, hi, at_risk, d,
+//         median?, median_lo?, median_hi? }
+export func surv_km(time: float[], event: float[]): map {
+  let n: int = len(time);
+  if (len(event) < n) { n = len(event); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+
+  // 全部时间排序（风险集用），事件时间单独排序去重计数。
+  let all_t: float[] = [];
+  let ev_t: float[] = [];
+  let n_events: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    all_t = sv_push(all_t, float(time[i]));
+    if (float(event[i]) != 0.0) {
+      ev_t = sv_push(ev_t, float(time[i]));
+      n_events = n_events + 1;
+    }
+  }
+  all_t = sort(all_t);
+  let uc: map = sv_unique_counts(sort(ev_t));
+  let ets: float[] = get(uc, "vals", []);
+  let edc: float[] = get(uc, "counts", []);
+
+  let ts: float[] = [0.0];
+  let ss: float[] = [1.0];
+  let los: float[] = [1.0];
+  let his: float[] = [1.0];
+  let risks: float[] = [float(n)];
+  let deaths: float[] = [0.0];
+
+  let s: float = 1.0;
+  let var_sum: float = 0.0;
+  let ptr: int = 0;
+  for (let j = 0; j < len(ets); j = j + 1) {
+    let tj: float = ets[j];
+    while (ptr < n && all_t[ptr] < tj) { ptr = ptr + 1; }
+    let nj: int = n - ptr;
+    let dj: int = int(get(edc, j, 0.0));
+    if (nj <= 0) { continue; }
+    s = s * (1.0 - float(dj) / float(nj));
+    if (nj - dj > 0) { var_sum = var_sum + float(dj) / (float(nj) * float(nj - dj)); }
+    // log-log 带：S 恰为 1 或 0 时该式退化，此时区间就是 [S, S]。
+    let lo: float = s;
+    let hi: float = s;
+    if (s > 0.0 && s < 1.0) {
+      let se_log: float = sqrt(var_sum) / abs(ln(s));
+      lo = exp(exp(1.959963985 * se_log) * ln(s));
+      hi = exp(exp(-1.959963985 * se_log) * ln(s));
+    }
+    ts = sv_push(ts, tj);
+    ss = sv_push(ss, s);
+    los = sv_push(los, lo);
+    his = sv_push(his, hi);
+    risks = sv_push(risks, float(nj));
+    deaths = sv_push(deaths, float(dj));
+  }
+
+  put(out, "n_events", n_events);
+  put(out, "n_censored", n - n_events);
+  put(out, "t", ts);
+  put(out, "s", ss);
+  put(out, "lo", los);
+  put(out, "hi", his);
+  put(out, "at_risk", risks);
+  put(out, "d", deaths);
+
+  // 中位数无条件报（曲线跨过 0.5 就有）；95%CI 用 Brookmeyer–Crowley 反演，
+  // **两端缺一就都不报**：只印半截区间比不印更容易被误读成「已确定」。
+  let median: float = surv_km_median_pt(ts, ss);
+  if (median >= 0.0) {
+    put(out, "median", median);
+    let mlo: float = -1.0;
+    let mhi: float = -1.0;
+    for (let q = 0; q < len(ts); q = q + 1) {
+      if (mlo < 0.0 && los[q] <= 0.5) { mlo = ts[q]; }
+      if (mhi < 0.0 && his[q] <= 0.5) { mhi = ts[q]; }
+    }
+    if (mlo >= 0.0 && mhi >= 0.0) {
+      put(out, "median_lo", mlo);
+      put(out, "median_hi", mhi);
+    }
+  }
+  return out;
+}
+
+// 中位数在平行数组上的定位（供 surv_km 内部复用，也避免回读 map）。
+// 返回 −1 表示曲线始终没降到 0.5 以下（随访不足）。
+func surv_km_median_pt(ts: float[], ss: float[]): float {
+  for (let i = 0; i < len(ts); i = i + 1) {
+    if (ss[i] <= 0.5) { return ts[i]; }
+  }
+  return -1.0;
+}
+
+// 曲线中位数（−1 = 未达到）。
+export func surv_km_median(curve: map): float {
+  return float(get(curve, "median", -1.0));
+}
+
+// 任意时刻的生存率：取最后一个 step_t ≤ t 的值（右连续）。t 小于首个
+// 事件时刻时返回 1。
+export func surv_at(curve: map, tt: float): float {
+  let ts: float[] = get(curve, "t", []);
+  let ss: float[] = get(curve, "s", []);
+  let v: float = 1.0;
+  for (let i = 0; i < len(ts); i = i + 1) {
+    if (ts[i] <= tt) { v = ss[i]; } else { break; }
+  }
+  return v;
+}
+
+// 生存率降到 ≤ 1−q 的最早时刻（q=0.5 即中位数）；未达到返回 −1。
+// 例：surv_km_quantile(curve, 0.75) 给出「75% 已发生事件」的时间。
+export func surv_km_quantile(curve: map, q: float): float {
+  let ts: float[] = get(curve, "t", []);
+  let ss: float[] = get(curve, "s", []);
+  let target: float = 1.0 - q;
+  for (let i = 0; i < len(ts); i = i + 1) {
+    if (ss[i] <= target) { return ts[i]; }
+  }
+  return -1.0;
+}
+
+// log-rank 检验（k 组，k ≥ 2）。
+//   `group: int[]` 组标签，必须是 0..k−1 且不留空号（缺组会被当成空组参与
+//   计算，风险集恒为 0，不影响结论但会多出一行 0/0）。
+// 返回 { k, df, chi2, p, observed, expected, n }
+//   observed / expected 是各组的事件数（O_g）与期望事件数（E_g）。
+export func surv_logrank(time: float[], event: float[], group: int[]): map {
+  let n: int = len(time);
+  if (len(event) < n) { n = len(event); }
+  if (len(group) < n) { n = len(group); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+
+  let k: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let g: int = int(group[i]);
+    if (g + 1 > k) { k = g + 1; }
+  }
+  if (k < 2) { return out; }
+
+  // 每组：排序后的全部时间、事件时间（去重）与其计数。
+  let gt: float[][] = [];
+  let ets: float[][] = [];
+  let edc: float[][] = [];
+  for (let g2 = 0; g2 < k; g2 = g2 + 1) {
+    let allg: float[] = [];
+    let evg: float[] = [];
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      if (int(group[i2]) == g2) {
+        allg = sv_push(allg, float(time[i2]));
+        if (float(event[i2]) != 0.0) { evg = sv_push(evg, float(time[i2])); }
+      }
+    }
+    let uc: map = sv_unique_counts(sort(evg));
+    gt = push(gt, sort(allg));
+    ets = push(ets, get(uc, "vals", []));
+    edc = push(edc, get(uc, "counts", []));
+  }
+
+  // 全局事件时间网格 = 各组事件时间的并集（排序去重）。
+  let grid_raw: float[] = [];
+  for (let g3 = 0; g3 < k; g3 = g3 + 1) {
+    let e3: float[] = ets[g3];
+    for (let m = 0; m < len(e3); m = m + 1) { grid_raw = sv_push(grid_raw, e3[m]); }
+  }
+  let grid: float[] = get(sv_unique_counts(sort(grid_raw)), "vals", []);
+
+  let risk: int[] = [];
+  let pbase: int[] = [];
+  for (let g4 = 0; g4 < k; g4 = g4 + 1) { risk = push(risk, 0); pbase = push(pbase, 0); }
+
+  let obs: float[] = [];
+  let exp: float[] = [];
+  let var: float[] = [];
+  let cov: float[][] = [];
+  for (let g5 = 0; g5 < k; g5 = g5 + 1) {
+    obs = sv_push(obs, 0.0);
+    exp = sv_push(exp, 0.0);
+    var = sv_push(var, 0.0);
+    let row: float[] = [];
+    for (let h = 0; h < k; h = h + 1) { row = sv_push(row, 0.0); }
+    cov = push(cov, row);
+  }
+
+  for (let gi = 0; gi < len(grid); gi = gi + 1) {
+    let tj: float = grid[gi];
+    let nij: float[] = [];
+    let dij: float[] = [];
+    let ntot: int = 0;
+    let dtot: int = 0;
+    for (let g6 = 0; g6 < k; g6 = g6 + 1) {
+      let gtg: float[] = gt[g6];
+      let ng: int = len(gtg);
+      let r: int = risk[g6];
+      while (r < ng && gtg[r] < tj) { r = r + 1; }
+      risk = sv_set_i(risk, g6, r);
+      let ng_risk: int = ng - r;
+      let etg: float[] = ets[g6];
+      let ecg: float[] = edc[g6];
+      let pe: int = pbase[g6];
+      while (pe < len(etg) && etg[pe] < tj) { pe = pe + 1; }
+      pbase = sv_set_i(pbase, g6, pe);
+      let dg: float = 0.0;
+      if (pe < len(etg) && etg[pe] == tj) { dg = ecg[pe]; }
+      nij = sv_push(nij, float(ng_risk));
+      dij = sv_push(dij, dg);
+      ntot = ntot + ng_risk;
+      dtot = dtot + int(dg);
+    }
+    if (ntot <= 0) { continue; }
+    let pj: float = float(dtot) / float(ntot);
+    // 超几何方差因子；不再乘 (1−p)，否则 χ² 系统性偏大。
+    let varfac: float = 1.0;
+    if (ntot > 1) { varfac = float(ntot - dtot) / float(ntot - 1); }
+    for (let g7 = 0; g7 < k; g7 = g7 + 1) {
+      let ng7: float = nij[g7];
+      let dg7: float = dij[g7];
+      obs = sv_set(obs, g7, obs[g7] + dg7);
+      exp = sv_set(exp, g7, exp[g7] + pj * ng7);
+      var = sv_set(var, g7, var[g7] + pj * varfac * ng7 * (1.0 - ng7 / float(ntot)));
+    }
+    for (let g8 = 0; g8 < k; g8 = g8 + 1) {
+      for (let g9 = g8 + 1; g9 < k; g9 = g9 + 1) {
+        let c: float = -pj * varfac * nij[g8] * nij[g9] / float(ntot);
+        cov = sv_set2(cov, g8, g9, cov[g8][g9] + c);
+        cov = sv_set2(cov, g9, g8, cov[g9][g8] + c);
+      }
+    }
+  }
+
+  let df: int = k - 1;
+  let chi2: float = 0.0;
+  if (k == 2) {
+    if (var[0] <= 0.0) { return { n: n, k: k, df: df, chi2: 0.0, p: 1.0, observed: obs, expected: exp }; }
+    let z: float = obs[0] - exp[0];
+    chi2 = z * z / var[0];
+  } else {
+    // 丢掉最后一组（秩亏），对 (k−1)×(k−1) 协方差解一次线性方程组。
+    let V: float[][] = [];
+    let Z: float[] = [];
+    for (let i3 = 0; i3 < df; i3 = i3 + 1) {
+      let row3: float[] = [];
+      for (let j3 = 0; j3 < df; j3 = j3 + 1) {
+        if (i3 == j3) { row3 = sv_push(row3, var[i3]); } else { row3 = sv_push(row3, cov[i3][j3]); }
+      }
+      V = push(V, row3);
+      Z = sv_push(Z, obs[i3] - exp[i3]);
+    }
+    let sol: float[] = la.mat_solve(V, Z);
+    for (let i4 = 0; i4 < df; i4 = i4 + 1) { chi2 = chi2 + Z[i4] * sol[i4]; }
+    if (chi2 < 0.0) { chi2 = 0.0; }
+  }
+
+  put(out, "k", k);
+  put(out, "df", df);
+  put(out, "chi2", chi2);
+  put(out, "p", stats.stat_chisq_p(chi2, float(df)));
+  put(out, "observed", obs);
+  put(out, "expected", exp);
+  return out;
+}
