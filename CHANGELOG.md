@@ -8,6 +8,22 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`lib/survival.lume` v0.1.0：Kaplan–Meier + log-rank（新库）**。生存分析的非参数层，
+  输入一律平行数组（不做 CSV 解析、不猜列名、不替调用方编码类别）。
+  `surv_km` 返回**平行数组**而不是 `map[]`——原生后端对 any 列表的下标有洞，
+  平行 `float[]` 能直接下标，三后端也更稳；置信带用 **log-log 变换**
+  （`S^exp(±1.959963985·se)`，Greenwood 累积方差），不用 linear 口径
+  （它在 S→1 时会给出 >1 的上界）；中位数走 Brookmeyer–Crowley 反演，
+  两端缺一就不印区间，但**点估计照报**（第一版把点估计和区间绑在一起，
+  在「上界始终 >0.5」的数据上连中位数一起丢了，差分对拍时被引擎抓到）。
+  `surv_logrank` 支持 k 组：超几何方差用 `(n−d)/(n−1)` 因子、不乘 `(1−p)`
+  （乘了方差偏小、χ² 系统性偏大），k>2 时按 `ZᵀV⁻¹Z` 解协方差子系统，
+  复用 `linalg.mat_solve` 而不另写一遍消元。
+  回归：`tests/survival-consistency.lume`（期望值来自独立 Python 参考实现）
+  + `tests/survival_backends.sh`（已接入 `make lib-backends`），三腿逐字节一致。
+  差分验证对照 medical-stats 的 `engine/survival.lume`：42 行真实随访数据上
+  KM 的 S 序列完全相同、log-rank 在两分组（χ²=1.723）与四分组（χ²=0.857052）
+  上逐位相同；带区间的差异 5e-6 来自对方向 1.96 取整、本库用精确分位数。
 - **`lib/stats.lume` v0.1.0：统计推断层（新库）**。定位是「**不重复 C 内建**」——
   §6.7 已有描述统计与单样本检验，本库只补那一层没有的东西：成套检验（单样本 /
   两样本 Welch 与等方差 / 配对 t、方差分析含 η²、列联表 χ²、2×2 Yates、Fisher

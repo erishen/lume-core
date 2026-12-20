@@ -1,0 +1,69 @@
+// survival-consistency.lume — 生存分析库三后端一致性套件
+// 运行：tests/survival_backends.sh（或 make lib-backends）
+//
+// 只打印**标量**与平行数组的逐元素值：map 的键序不属于三后端契约。
+// 期望值来自独立的 Python 参考实现（标准 KM / log-rank 公式，
+// 用 Fraction 级精度手算校核），不是从本库输出去反抄的。
+
+import "../lib/survival.lume" as sv;
+
+// ── 案例 A：5 个个体全部发生事件 ──
+// S 阶梯 = 1, 4/5, 3/5, 2/5, 1/5, 0；中位数 = 3（首次 ≤0.5）
+let tA: float[] = [1.0, 2.0, 3.0, 4.0, 5.0];
+let eA: float[] = [1.0, 1.0, 1.0, 1.0, 1.0];
+let cA = sv.surv_km(tA, eA);
+let sA: float[] = get(cA, "s", []);
+let nA: float[] = get(cA, "at_risk", []);
+print("A points=", len(sA), " n=", get(cA, "n", 0), " events=", get(cA, "n_events", 0));
+print("A s=", sA[0], sA[1], sA[2], sA[3], sA[4], sA[5]);
+print("A risk=", nA[0], nA[1], nA[2], nA[3], nA[4], nA[5]);
+print("A median=", sv.surv_km_median(cA));
+print("A S(2.5)=", sv.surv_at(cA, 2.5), " q75=", sv.surv_km_quantile(cA, 0.75));
+
+// ── 案例 B：中间两个删失（事件在 1/3/5）──
+// 风险集 5→3→1，S = 0.8, 0.533333, 0；Greenwood 累积 0.05, 0.216667
+let tB: float[] = [1.0, 2.0, 3.0, 4.0, 5.0];
+let eB: float[] = [1.0, 0.0, 1.0, 0.0, 1.0];
+let cB = sv.surv_km(tB, eB);
+let sB: float[] = get(cB, "s", []);
+print("B s=", sB[0], sB[1], sB[2], sB[3], " censored=", get(cB, "n_censored", 0));
+print("B median=", sv.surv_km_median(cB));
+// log-log 带在 S=0.8 处：se_log = sqrt(0.05)/|ln 0.8| = 1.0009216…
+let loB: float[] = get(cB, "lo", []);
+let hiB: float[] = get(cB, "hi", []);
+print("B CI@1=", loB[1], hiB[1]);
+// S 落到 0 的点：区间退化为 [0, 0]（log-log 在该点无定义，不做假外推）
+print("B CI@last=", loB[3], hiB[3]);
+
+// ── 案例 C：两组 log-rank（Python 参考 chi2=1.511784047691，p=0.218867058234）──
+let tC: float[] = [1.0, 2.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 6.0, 7.0];
+let eC: float[] = [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0];
+let gC: int[] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+let lrC = sv.surv_logrank(tC, eC, gC);
+let oC: float[] = get(lrC, "observed", []);
+let eC_exp: float[] = get(lrC, "expected", []);
+print("C chi2=", get(lrC, "chi2", 0.0), " df=", get(lrC, "df", 0), " p=", get(lrC, "p", 0.0));
+print("C O=", oC[0], oC[1], " E=", eC_exp[0], eC_exp[1]);
+
+// ── 案例 D：三组 log-rank（走协方差矩阵 + mat_solve 路径；Python 参考
+//    chi2=4.358097011057，df=2，p=0.113149140219）──
+let tD: float[] = [1.0, 2.0, 3.0, 4.0, 2.0, 3.0, 5.0, 5.0, 1.0, 4.0, 6.0, 7.0, 8.0];
+let eD: float[] = [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
+let gD: int[] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2];
+let lrD = sv.surv_logrank(tD, eD, gD);
+let oD: float[] = get(lrD, "observed", []);
+let eD_exp: float[] = get(lrD, "expected", []);
+print("D chi2=", get(lrD, "chi2", 0.0), " df=", get(lrD, "df", 0), " p=", get(lrD, "p", 0.0));
+print("D O=", oD[0], oD[1], oD[2], " E=", eD_exp[0], eD_exp[1], eD_exp[2]);
+
+// ── 退化输入：空表 / 单组 / 全删失，必须给出字段缺失而不是崩溃或 NaN ──
+let none: float[] = [];
+let cEmpty = sv.surv_km(none, none);
+print("empty n=", get(cEmpty, "n", -1), " median=", sv.surv_km_median(cEmpty));
+let eNone: float[] = [0.0, 0.0, 0.0];
+let cNone = sv.surv_km(tA, eNone);
+print("all-censored points=", len(get(cNone, "s", [])), " events=", get(cNone, "n_events", -1), " median=", sv.surv_km_median(cNone));
+let gOne: int[] = [0, 0, 0, 0, 0];
+let lrOne = sv.surv_logrank(tA, eA, gOne);
+print("one-group k=", get(lrOne, "k", -1), " has chi2=", get(lrOne, "chi2", -1.0));
+print("version=", sv.SURVIVAL_VERSION);
