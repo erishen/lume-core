@@ -1,0 +1,682 @@
+// ════════════════════════════════════════════════════════════════
+// mixed.lume — 线性混合模型（随机截距，REML / ML）
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：同一批人量了多次（随访、双眼、多中心内的个体、重复实验孔），
+//      各行不独立时用随机截距把「个体基线差异」从残差里分出来。
+//      **不做 CSV 解析、不做因子展开**：输入一律是数组
+//      （设计矩阵 X 由调用方编好，分类变量先展成哑变量，首列 1.0 是截距）。
+//
+// 模型：y_ij = x_ij'β + b_i + ε_ij，b_i ~ N(0, σ_b²)，ε_ij ~ N(0, σ²)
+// 结构：V_i = σ²(I_{n_i} + τ J_{n_i})，τ = σ_b²/σ²
+//
+// 七个入口，分开给，不合成黑盒：
+//   1. `mx_groups(sid)`        受试者分组（keys / 行号 / 每组行数）
+//   2. `mx_fit(X, y, sid, mode)`  拟合：β / SE / t / p / CI / vcov / σ² / σ_b² /
+//                              ICC / 对数似然；mode 取 "reml"（默认）或 "ml"
+//   3. `mx_lrt(n2ll_full, p_full, n2ll_red, p_red)`  嵌套模型似然比检验
+//                              （只在两个模型都用 ML 拟合时成立）
+//   4. `mx_blup(X, y, sid, beta, tau)`  个体随机截距的经验贝叶斯估计
+//   5. `mx_predict(beta, vcov, Xnew)`   固定效应预测值 + SE（不含个体随机效应）
+//   6. `mx_icc_profile(X, y, sid, tau, n2ll_min, level, mode)`  ICC 的**剖面似然**区间
+//                              + 经 delta 法的 SE（引擎没有这一层）
+//
+// 口径（写死在这里，别的地方各写一套就会对不上）：
+//   - 方差成分用 τ = σ_b²/σ² 一维参数化，把 σ² **剖面化**掉：
+//     给定 τ 后 σ² 有闭式解 r'V⁻¹r/(N−p)（REML）或 /N（ML），
+//     于是二维优化塌成一维，网格 + 黄金分割即可，不用 EM/牛顿。
+//     逐受试者的充分统计量（S=Σx、P=Σxx'、Py=Σxy、sy=Σy、syy=Σy²）与 τ 无关，
+//     只算一次；V_i⁻¹ = (1/σ²)(I − c·J)，c = τ/(1+τn_i)，所以内层是**精确**的
+//     解析式，不是近似。
+//   - REML 的对数似然含 log|X'V⁻¹X| 惩罚项、σ² 用 N−p 归一；ML 不含惩罚项、
+//     σ² 用 N 归一。两者混用（比如 REML 拟合却拿 ML 的 df）会让 REML 似然
+//     低于 ML、LRT 反过来。
+//   - **嵌套模型比较只能在同一 mode 内做**：REML 的惩罚项 log|X'V⁻¹X| 随固定
+//     效应个数变，两个不同固定效应结构的 REML 似然不可比；要检验 group×time
+//     这类固定效应，必须两边都重拟成 ML 再比（nlme::anova 也是这么做的）。
+//   - 固定效应的 t 检验 df = 受试者数 − 固定效应数（与 medical-stats 引擎同口径，
+//     比 Satterthwaite/KR 保守）：小样本不虚高 p 值，代价是略保守。
+//     注意 nlme 默认给的是 N−p 或 containment df，两者数值不同，别混着报。
+//   - 缺失按 MAR 处理：只用观测到的行，不插补；不要求每人随访次数相同，
+//     也不要求时间点对齐（这是 LMM 相对重复测量 ANOVA 的实质优势）。
+//   - 只做随机截距：个体内相关按可交换（CS）处理；随机斜率、AR(1)、
+//     异方差未实现。ICC = σ_b²/(σ_b²+σ²)。
+//   - ICC 区间用**剖面似然**（在 log τ 上把 neg2ll 抬到 min+χ²_{1,1−α} 反解），
+//     不用 Wald 区间：τ 接近 0 时 Wald 区间会越过 0、给出负方差。
+//   - 库内不抛错：数据不足 / 设计奇异 / 残差非正 → `ok:false` + `reason`，
+//     不返回半成品系数。
+// ════════════════════════════════════════════════════════════════
+
+import "stats.lume" as stats;
+
+export let MIXED_VERSION = "0.1.0";
+
+// log τ 的搜索边界：τ ∈ [1e-8, 1e4]。下界不是 0 是为了让 log 有定义；
+// 上界 τ=1e4 已覆盖 ICC=0.9999，再大只是数值噪声。
+let MX_LTAU_LO: float = -18.420680743952367;
+let MX_LTAU_HI: float = 9.210340371976184;
+let MX_BIG: float = 100000000000000000000.0;
+
+func mx_push(a: float[], v: float): float[] { return push(a, v); }
+
+func mx_zeros(n: int): float[] {
+  let v: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { v = mx_push(v, 0.0); }
+  return v;
+}
+
+func mx_zero_mat(r: int, c: int): float[][] {
+  let M: float[][] = [];
+  for (let i = 0; i < r; i = i + 1) { M = push(M, mx_zeros(c)); }
+  return M;
+}
+
+func mx_copy_row(M: float[][], i: int): float[] {
+  let out: float[] = [];
+  let src: float[] = M[i];
+  for (let j = 0; j < len(src); j = j + 1) { out = mx_push(out, src[j]); }
+  return out;
+}
+
+func mx_row_set(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let k = 0; k < len(M); k = k + 1) { out = push(out, k == i ? row : M[k]); }
+  return out;
+}
+
+func mx_vset(v: float[], i: int, val: float): float[] {
+  let out: float[] = [];
+  for (let k = 0; k < len(v); k = k + 1) { out = mx_push(out, k == i ? val : v[k]); }
+  return out;
+}
+
+// 高斯消元（部分选主元）解 Ax=b；近奇异返回空数组（库内不抛错）。
+// 阈值 1e-12 是对**主元绝对值**说的：A = X'V⁻¹X 的元素量级是观测数，
+// 真共线（重复列、某组只有 1 例）会让主元掉到 1e-16 量级，能被抓住。
+func mx_solve(A: float[][], b: float[]): float[] {
+  let n: int = len(b);
+  let M: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = mx_copy_row(A, i);
+    row = push(row, b[i]);
+    M = push(M, row);
+  }
+  for (let c = 0; c < n; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(M[c][c]);
+    for (let r = c + 1; r < n; r = r + 1) {
+      let av: float = abs(M[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best < 1e-12) { let empty: float[] = []; return empty; }
+    if (piv != c) {
+      let tmp: float[] = M[c];
+      M = mx_row_set(M, c, M[piv]);
+      M = mx_row_set(M, piv, tmp);
+    }
+    let pv: float = M[c][c];
+    for (let r2 = c + 1; r2 < n; r2 = r2 + 1) {
+      let f: float = M[r2][c] / pv;
+      if (f != 0.0) {
+        let rowc: float[] = M[c];
+        let rowr: float[] = M[r2];
+        let newrow: float[] = [];
+        for (let k = 0; k < n + 1; k = k + 1) {
+          newrow = mx_push(newrow, rowr[k] - f * rowc[k]);
+        }
+        M = mx_row_set(M, r2, newrow);
+      }
+    }
+  }
+  let x: float[] = mx_zeros(n);
+  for (let i2 = n - 1; i2 >= 0; i2 = i2 - 1) {
+    let s: float = M[i2][n];
+    for (let j2 = i2 + 1; j2 < n; j2 = j2 + 1) { s = s - M[i2][j2] * x[j2]; }
+    let dg: float = M[i2][i2];
+    if (abs(dg) < 1e-12) { let empty: float[] = []; return empty; }
+    x = mx_vset(x, i2, s / dg);
+  }
+  return x;
+}
+
+// log|A|（A 对称正定，主元取绝对值累加即可）；近奇异返回 −MX_BIG。
+func mx_logdet(A: float[][]): float {
+  let n: int = len(A);
+  let M: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) { M = push(M, mx_copy_row(A, i)); }
+  let s: float = 0.0;
+  for (let c = 0; c < n; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(M[c][c]);
+    for (let r = c + 1; r < n; r = r + 1) {
+      let av: float = abs(M[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best < 1e-12) { return 0.0 - MX_BIG; }
+    if (piv != c) {
+      let tmp: float[] = M[c];
+      M = mx_row_set(M, c, M[piv]);
+      M = mx_row_set(M, piv, tmp);
+    }
+    let pv: float = M[c][c];
+    s = s + log(abs(pv));
+    for (let r2 = c + 1; r2 < n; r2 = r2 + 1) {
+      let f: float = M[r2][c] / pv;
+      if (f != 0.0) {
+        let rowc: float[] = M[c];
+        let rowr: float[] = M[r2];
+        let newrow: float[] = [];
+        for (let k = 0; k < n; k = k + 1) { newrow = mx_push(newrow, rowr[k] - f * rowc[k]); }
+        M = mx_row_set(M, r2, newrow);
+      }
+    }
+  }
+  return s;
+}
+
+// Gauss–Jordan 求逆；近奇异返回空矩阵。
+func mx_inv(A: float[][]): float[][] {
+  let n: int = len(A);
+  let M: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = mx_copy_row(A, i);
+    for (let j = 0; j < n; j = j + 1) { row = mx_push(row, i == j ? 1.0 : 0.0); }
+    M = push(M, row);
+  }
+  for (let c = 0; c < n; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(M[c][c]);
+    for (let r = c + 1; r < n; r = r + 1) {
+      let av: float = abs(M[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best < 1e-12) { let empty: float[][] = []; return empty; }
+    if (piv != c) {
+      let tmp: float[] = M[c];
+      M = mx_row_set(M, c, M[piv]);
+      M = mx_row_set(M, piv, tmp);
+    }
+    let pv: float = M[c][c];
+    let nrow: float[] = [];
+    for (let k = 0; k < 2 * n; k = k + 1) { nrow = mx_push(nrow, M[c][k] / pv); }
+    M = mx_row_set(M, c, nrow);
+    for (let r3 = 0; r3 < n; r3 = r3 + 1) {
+      if (r3 == c) { continue; }
+      let f: float = M[r3][c];
+      if (f != 0.0) {
+        let rowc: float[] = M[c];
+        let rowr: float[] = M[r3];
+        let newrow: float[] = [];
+        for (let k2 = 0; k2 < 2 * n; k2 = k2 + 1) {
+          newrow = mx_push(newrow, rowr[k2] - f * rowc[k2]);
+        }
+        M = mx_row_set(M, r3, newrow);
+      }
+    }
+  }
+  let out: float[][] = mx_zero_mat(n, n);
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let row2: float[] = [];
+    for (let j2 = 0; j2 < n; j2 = j2 + 1) { row2 = mx_push(row2, M[i2][n + j2]); }
+    out = mx_row_set(out, i2, row2);
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 一、分组
+// ════════════════════════════════════════════════════════════════
+
+// 按受试者编号归组，保持首次出现的顺序（不是字典序：调用方要能把
+// BLUP 值按原顺序贴回数据）。rows 里存的是行号。
+export func mx_groups(sid: string[]): map {
+  let keys: string[] = [];
+  let rows: float[][] = [];
+  let sizes: float[] = [];
+  let where: map = {};
+  for (let i = 0; i < len(sid); i = i + 1) {
+    let k: string = str(sid[i]);
+    let pos: int = int(get(where, k, -1));
+    if (pos < 0) {
+      pos = len(keys);
+      put(where, k, pos);
+      keys = push(keys, k);
+      let blank: float[] = [];
+      rows = push(rows, blank);
+      sizes = mx_push(sizes, 0.0);
+    }
+    let cur: float[] = rows[pos];
+    cur = mx_push(cur, float(i));
+    rows = mx_row_set(rows, pos, cur);
+    sizes = mx_vset(sizes, pos, sizes[pos] + 1.0);
+  }
+  return { keys: keys, rows: rows, sizes: sizes, n: len(keys) };
+}
+
+// ════════════════════════════════════════════════════════════════
+// 二、充分统计量（与 τ 无关，只算一次）
+// ════════════════════════════════════════════════════════════════
+
+func mx_aggs(X: float[][], y: float[], rows: float[][], p: int): map {
+  let S: float[][] = [];
+  let Py: float[][] = [];
+  let P: float[][] = [];
+  let sy: float[] = [];
+  let syy: float[] = [];
+  let nn: float[] = [];
+  for (let s = 0; s < len(rows); s = s + 1) {
+    let idx: float[] = rows[s];
+    let ni: int = len(idx);
+    let Ss: float[] = mx_zeros(p);
+    let Pys: float[] = mx_zeros(p);
+    let ys: float = 0.0;
+    let yys: float = 0.0;
+    for (let a = 0; a < ni; a = a + 1) {
+      let ri: int = int(idx[a]);
+      let row: float[] = X[ri];
+      let yi: float = y[ri];
+      for (let j = 0; j < p; j = j + 1) {
+        let v: float = row[j];
+        Ss = mx_vset(Ss, j, Ss[j] + v);
+        Pys = mx_vset(Pys, j, Pys[j] + v * yi);
+      }
+      ys = ys + yi;
+      yys = yys + yi * yi;
+    }
+    let Ps: float[] = mx_zeros(p * p);
+    for (let a2 = 0; a2 < ni; a2 = a2 + 1) {
+      let row2: float[] = X[int(idx[a2])];
+      for (let j1 = 0; j1 < p; j1 = j1 + 1) {
+        let v1: float = row2[j1];
+        if (v1 == 0.0) { continue; }
+        for (let j2 = 0; j2 < p; j2 = j2 + 1) {
+          let q: int = j1 * p + j2;
+          Ps = mx_vset(Ps, q, Ps[q] + v1 * row2[j2]);
+        }
+      }
+    }
+    S = push(S, Ss);
+    Py = push(Py, Pys);
+    P = push(P, Ps);
+    sy = mx_push(sy, ys);
+    syy = mx_push(syy, yys);
+    nn = mx_push(nn, float(ni));
+  }
+  return { S: S, Py: Py, P: P, sy: sy, syy: syy, nn: nn };
+}
+
+// 给定 τ（按 σ²=1 缩放）组装 A=X'V⁻¹X、b=X'V⁻¹y、r'V⁻¹y 与 Σlog(1+τn_i)。
+func mx_system(S: float[][], Py: float[][], P: float[][], sy: float[],
+               syy: float[], nn: float[], tau: float, p: int): map {
+  let A: float[][] = mx_zero_mat(p, p);
+  let b: float[] = mx_zeros(p);
+  let rr: float = 0.0;
+  let ldv: float = 0.0;
+  for (let s = 0; s < len(nn); s = s + 1) {
+    let ni: float = nn[s];
+    let c: float = tau / (1.0 + tau * ni);
+    let Ss: float[] = S[s];
+    let Pys: float[] = Py[s];
+    let Ps: float[] = P[s];
+    let ys: float = sy[s];
+    let yys: float = syy[s];
+    for (let i = 0; i < p; i = i + 1) {
+      let si: float = Ss[i];
+      b = mx_vset(b, i, b[i] + Pys[i] - c * si * ys);
+      let arow: float[] = A[i];
+      let newrow: float[] = [];
+      for (let j = 0; j < p; j = j + 1) {
+        newrow = mx_push(newrow, arow[j] + Ps[i * p + j] - c * si * Ss[j]);
+      }
+      A = mx_row_set(A, i, newrow);
+    }
+    rr = rr + yys - c * ys * ys;
+    ldv = ldv + log(1.0 + tau * ni);
+  }
+  return { A: A, b: b, rr: rr, ldv: ldv };
+}
+
+// 剖面负二倍对数似然：σ² 已解析剖面化掉，只剩 τ 一个参数。
+// 失败（奇异 / 残差非正 / df 非正）返回 MX_BIG——优化器见到大数就绕开，
+// 不需要异常语义。
+func mx_prof(S: float[][], Py: float[][], P: float[][], sy: float[],
+             syy: float[], nn: float[], tau: float, p: int, N: int, mode: string): float {
+  if (tau <= 0.0) { return MX_BIG; }
+  let sysr: map = mx_system(S, Py, P, sy, syy, nn, tau, p);
+  let A: float[][] = get(sysr, "A", []);
+  let b: float[] = get(sysr, "b", []);
+  let beta: float[] = mx_solve(A, b);
+  if (len(beta) == 0) { return MX_BIG; }
+  let dot: float = 0.0;
+  for (let j = 0; j < p; j = j + 1) { dot = dot + beta[j] * b[j]; }
+  // r'V⁻¹r = y'V⁻¹y − β'X'V⁻¹y（残余的是「残差」，不是原始 y）
+  let rr: float = float(get(sysr, "rr", 0.0)) - dot;
+  let df: int = mode == "ml" ? N : N - p;
+  if (df <= 0 || rr <= 0.0) { return MX_BIG; }
+  let sigma2: float = rr / float(df);
+  let ld: float = mx_logdet(A);
+  if (ld < 0.0 - MX_BIG * 0.5) { return MX_BIG; }
+  let val: float = float(df) * log(6.283185307179586) + float(df) * log(sigma2)
+    + float(get(sysr, "ldv", 0.0)) + rr / sigma2;
+  if (mode != "ml") { val = val + ld; }
+  return val;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 三、τ 的一维优化
+// ════════════════════════════════════════════════════════════════
+
+// 先在对数网格（48 格）上定位，再在最小格两侧做黄金分割。
+// 黄金分割 60 轮把区间压到 0.618⁶⁰ ≈ 1e-13，比 τ 的有效数字多得多，
+// 所以「优化器精度」不会是锚点对不上的借口（nlme 默认 tol 只到 1e-7，
+// 这就是为什么本库的 τ 与 nlme 的第 6 位小数会不同）。
+func mx_best(S: float[][], Py: float[][], P: float[][], sy: float[],
+             syy: float[], nn: float[], p: int, N: int, mode: string): map {
+  let steps: int = 48;
+  let span: float = MX_LTAU_HI - MX_LTAU_LO;
+  let bestu: float = MX_LTAU_LO;
+  let bestv: float = MX_BIG;
+  let bestk: int = 0;
+  for (let k = 0; k <= steps; k = k + 1) {
+    let u: float = MX_LTAU_LO + span * float(k) / float(steps);
+    let v: float = mx_prof(S, Py, P, sy, syy, nn, exp(u), p, N, mode);
+    if (v < bestv) { bestv = v; bestu = u; bestk = k; }
+  }
+  if (bestv >= MX_BIG) { return { tau: 0.0, neg2ll: MX_BIG, interior: false }; }
+  let lo_k: int = bestk > 0 ? bestk - 1 : 0;
+  let hi_k: int = bestk < steps ? bestk + 1 : steps;
+  let a: float = MX_LTAU_LO + span * float(lo_k) / float(steps);
+  let bnd: float = MX_LTAU_LO + span * float(hi_k) / float(steps);
+  let gr: float = 0.6180339887498949;
+  let c1: float = bnd - gr * (bnd - a);
+  let c2: float = a + gr * (bnd - a);
+  let f1: float = mx_prof(S, Py, P, sy, syy, nn, exp(c1), p, N, mode);
+  let f2: float = mx_prof(S, Py, P, sy, syy, nn, exp(c2), p, N, mode);
+  for (let it = 0; it < 60; it = it + 1) {
+    if (f1 < f2) {
+      bnd = c2;
+      c2 = c1;
+      f2 = f1;
+      c1 = bnd - gr * (bnd - a);
+      f1 = mx_prof(S, Py, P, sy, syy, nn, exp(c1), p, N, mode);
+    } else {
+      a = c1;
+      c1 = c2;
+      f1 = f2;
+      c2 = a + gr * (bnd - a);
+      f2 = mx_prof(S, Py, P, sy, syy, nn, exp(c2), p, N, mode);
+    }
+  }
+  let u2: float = 0.5 * (a + bnd);
+  let v2: float = mx_prof(S, Py, P, sy, syy, nn, exp(u2), p, N, mode);
+  if (v2 > bestv) { return { tau: exp(bestu), neg2ll: bestv, interior: bestk > 0 && bestk < steps }; }
+  return { tau: exp(u2), neg2ll: v2, interior: bestk > 0 && bestk < steps };
+}
+
+// ════════════════════════════════════════════════════════════════
+// 四、对外：剖面似然（画剖面图 / 自己反解区间都够用）
+// ════════════════════════════════════════════════════════════════
+
+// τ 处的负二倍剖面对数似然。-2·(REML logLik) 就应等于它在 τ̂ 处的取值，
+// 与 nlme 的 logLik(reml=TRUE) 可直接对拍（锚点里就是这么验的）。
+export func mx_neg2ll(X: float[][], y: float[], sid: string[], tau: float, mode: string): float {
+  let N: int = len(y);
+  if (N == 0 || len(X) != N || len(sid) != N) { return MX_BIG; }
+  let p: int = len(X[0]);
+  if (p <= 0 || N <= p) { return MX_BIG; }
+  let g: map = mx_groups(sid);
+  let rows: float[][] = get(g, "rows", []);
+  if (len(rows) < 2) { return MX_BIG; }
+  let ag: map = mx_aggs(X, y, rows, p);
+  return mx_prof(get(ag, "S", []), get(ag, "Py", []), get(ag, "P", []),
+                 get(ag, "sy", []), get(ag, "syy", []), get(ag, "nn", []),
+                 tau, p, N, mode);
+}
+
+// ════════════════════════════════════════════════════════════════
+// 五、拟合
+// ════════════════════════════════════════════════════════════════
+
+export func mx_fit(X: float[][], y: float[], sid: string[], mode: string): map {
+  let md: string = mode == "ml" ? "ml" : "reml";
+  let N: int = len(y);
+  if (N == 0 || len(X) != N || len(sid) != N) {
+    return { ok: false, reason: "X / y / sid 长度不一致" };
+  }
+  let p: int = len(X[0]);
+  if (p <= 0) { return { ok: false, reason: "设计矩阵没有列" }; }
+  for (let i = 0; i < N; i = i + 1) {
+    if (len(X[i]) != p) { return { ok: false, reason: "设计矩阵各行长度不一致" }; }
+  }
+  if (N <= p) { return { ok: false, reason: "观测数不超过参数个数（N=" + str(N) + "，p=" + str(p) + "）" }; }
+  let g: map = mx_groups(sid);
+  let rows: float[][] = get(g, "rows", []);
+  let sizes: float[] = get(g, "sizes", []);
+  let nsub: int = len(rows);
+  if (nsub < 3) { return { ok: false, reason: "受试者不足 3 例（实际 " + str(nsub) + " 例）" }; }
+  let multi: bool = false;
+  for (let s = 0; s < nsub; s = s + 1) { if (sizes[s] > 1.0) { multi = true; } }
+  if (!multi) {
+    return { ok: false, reason: "每个受试者只有 1 次观测，个体间与个体内变异不可区分（随机截距不可识别）" };
+  }
+  let ag: map = mx_aggs(X, y, rows, p);
+  let S: float[][] = get(ag, "S", []);
+  let Py: float[][] = get(ag, "Py", []);
+  let P: float[][] = get(ag, "P", []);
+  let sy: float[] = get(ag, "sy", []);
+  let syy: float[] = get(ag, "syy", []);
+  let nn: float[] = get(ag, "nn", []);
+  let bt: map = mx_best(S, Py, P, sy, syy, nn, p, N, md);
+  let tau: float = float(get(bt, "tau", 0.0));
+  let n2ll: float = float(get(bt, "neg2ll", MX_BIG));
+  if (tau <= 0.0 || n2ll >= MX_BIG) {
+    return { ok: false, singular: true, reason: "没有找到可行的 τ（剖面似然全为不可行：设计矩阵共线，或残差恒为 0）" };
+  }
+  let sysr: map = mx_system(S, Py, P, sy, syy, nn, tau, p);
+  let A: float[][] = get(sysr, "A", []);
+  let b: float[] = get(sysr, "b", []);
+  let beta: float[] = mx_solve(A, b);
+  if (len(beta) == 0) {
+    return { ok: false, singular: true, reason: "设计矩阵奇异（完全共线，或某分类水平只出现在 1 个受试者里）" };
+  }
+  let dot: float = 0.0;
+  for (let j = 0; j < p; j = j + 1) { dot = dot + beta[j] * b[j]; }
+  let rr: float = float(get(sysr, "rr", 0.0)) - dot;
+  let df: int = md == "ml" ? N : N - p;
+  if (rr <= 0.0 || df <= 0) { return { ok: false, reason: "残差平方和非正（数据可能是完美拟合的常数）" }; }
+  let sigma2: float = rr / float(df);
+  let sigma_b2: float = tau * sigma2;
+  let Ainv: float[][] = mx_inv(A);
+  if (len(Ainv) == 0) { return { ok: false, singular: true, reason: "X'V⁻¹X 无法求逆（共线）" }; }
+  let vcov: float[][] = mx_zero_mat(p, p);
+  for (let i2 = 0; i2 < p; i2 = i2 + 1) {
+    let row2: float[] = [];
+    for (let j2 = 0; j2 < p; j2 = j2 + 1) { row2 = mx_push(row2, sigma2 * Ainv[i2][j2]); }
+    vcov = mx_row_set(vcov, i2, row2);
+  }
+  let dfr: int = nsub - p;
+  if (dfr < 1) { dfr = 1; }
+  let tcrit: float = stats.stat_t_ppf(0.05, float(dfr));
+  let se: float[] = [];
+  let tval: float[] = [];
+  let pval: float[] = [];
+  let ci_lo: float[] = [];
+  let ci_hi: float[] = [];
+  for (let j3 = 0; j3 < p; j3 = j3 + 1) {
+    let vj: float = vcov[j3][j3];
+    let s: float = vj > 0.0 ? sqrt(vj) : 0.0;
+    let t: float = s > 0.0 ? beta[j3] / s : 0.0;
+    se = mx_push(se, s);
+    tval = mx_push(tval, t);
+    pval = mx_push(pval, stats.stat_t_p(t, float(dfr)));
+    ci_lo = mx_push(ci_lo, beta[j3] - tcrit * s);
+    ci_hi = mx_push(ci_hi, beta[j3] + tcrit * s);
+  }
+  // τ̂ 处的曲率 → se(log τ)（Wald 尺度上的不确定性，给 ICC 的 SE 用）
+  let u0: float = log(tau);
+  let h: float = 0.001;
+  let f0: float = mx_prof(S, Py, P, sy, syy, nn, tau, p, N, md);
+  let fp: float = mx_prof(S, Py, P, sy, syy, nn, exp(u0 + h), p, N, md);
+  let fm: float = mx_prof(S, Py, P, sy, syy, nn, exp(u0 - h), p, N, md);
+  let curv: float = (fp - 2.0 * f0 + fm) / (h * h);
+  let se_lt: float = curv > 0.0 ? sqrt(2.0 / curv) : 0.0;
+  let icc: float = sigma_b2 + sigma2 > 0.0 ? sigma_b2 / (sigma_b2 + sigma2) : 0.0;
+  return {
+    ok: true, mode: md, n_obs: N, n_subjects: nsub, p: p, df_resid: dfr,
+    beta: beta, se: se, t: tval, pval: pval, ci_low: ci_lo, ci_high: ci_hi,
+    tcrit: tcrit, vcov: vcov,
+    tau: tau, sigma2: sigma2, sigma_b2: sigma_b2,
+    sd_resid: sqrt(sigma2), sd_intercept: sqrt(sigma_b2),
+    icc: icc, logtau_se: se_lt, icc_se: tau / ((1.0 + tau) * (1.0 + tau)) * se_lt,
+    neg2ll: n2ll, loglik: 0.0 - 0.5 * n2ll,
+    interior: bool(get(bt, "interior", false)),
+    singular: false
+  };
+}
+
+// ════════════════════════════════════════════════════════════════
+// 六、嵌套模型比较（只对同一 mode 的两个拟合成立）
+// ════════════════════════════════════════════════════════════════
+
+export func mx_lrt(n2ll_full: float, p_full: float, n2ll_red: float, p_red: float): map {
+  let df: float = p_full - p_red;
+  if (df <= 0.0) { return { chi2: 0.0, df: 0.0, p: 1.0, ok: false }; }
+  let chi2: float = n2ll_red - n2ll_full;
+  if (chi2 < 0.0) { chi2 = 0.0; }
+  return { chi2: chi2, df: df, p: stats.stat_chisq_p(chi2, df), ok: true };
+}
+
+// ════════════════════════════════════════════════════════════════
+// 七、个体随机截距（BLUP / 经验贝叶斯）
+// ════════════════════════════════════════════════════════════════
+
+// b̂_i = τ/(1+τn_i) · Σ_j r_ij，r = y − Xβ。这是条件均值（BLUP），
+// 不是「个体真实基线」：n_i 越小、τ 越小，它越向 0 收缩。
+export func mx_blup(X: float[][], y: float[], sid: string[], beta: float[], tau: float): map {
+  let g: map = mx_groups(sid);
+  let keys: string[] = get(g, "keys", []);
+  let rows: float[][] = get(g, "rows", []);
+  let p: int = len(beta);
+  let vals: float[] = [];
+  for (let s = 0; s < len(rows); s = s + 1) {
+    let idx: float[] = rows[s];
+    let acc: float = 0.0;
+    for (let a = 0; a < len(idx); a = a + 1) {
+      let ri: int = int(idx[a]);
+      let xb: float = 0.0;
+      for (let j = 0; j < p; j = j + 1) { xb = xb + X[ri][j] * beta[j]; }
+      acc = acc + (y[ri] - xb);
+    }
+    let ni: float = float(len(idx));
+    vals = mx_push(vals, tau > 0.0 ? tau / (1.0 + tau * ni) * acc : 0.0);
+  }
+  return { ids: keys, values: vals, sizes: get(g, "sizes", []) };
+}
+
+// ════════════════════════════════════════════════════════════════
+// 八、固定效应预测（level 0，不含个体随机效应）
+// ════════════════════════════════════════════════════════════════
+
+export func mx_predict(beta: float[], vcov: float[][], Xnew: float[][]): map {
+  let p: int = len(beta);
+  let fit: float[] = [];
+  let se: float[] = [];
+  for (let r = 0; r < len(Xnew); r = r + 1) {
+    let x: float[] = Xnew[r];
+    if (len(x) != p) { return { ok: false, reason: "Xnew 第 " + str(r) + " 行长度与 β 不符" }; }
+    let mu: float = 0.0;
+    for (let j = 0; j < p; j = j + 1) { mu = mu + x[j] * beta[j]; }
+    let q: float = 0.0;
+    for (let j1 = 0; j1 < p; j1 = j1 + 1) {
+      let s: float = 0.0;
+      for (let j2 = 0; j2 < p; j2 = j2 + 1) { s = s + vcov[j1][j2] * x[j2]; }
+      q = q + x[j1] * s;
+    }
+    fit = mx_push(fit, mu);
+    se = mx_push(se, q > 0.0 ? sqrt(q) : 0.0);
+  }
+  return { ok: true, fit: fit, se: se };
+}
+
+// ════════════════════════════════════════════════════════════════
+// 九、ICC 的剖面似然区间
+// ════════════════════════════════════════════════════════════════
+
+// 在 log τ 上反解 neg2ll(τ) = neg2ll(τ̂) + χ²_{1,1−α}：
+// 单参数、剖面似然区间就是「似然比检验反解」，与 χ² 1 自由度严格对应，
+// 不需要正态近似。τ→0 的边界解会停在搜索下界（此时 ICC 下界记 0）。
+export func mx_icc_profile(X: float[][], y: float[], sid: string[], tau: float,
+                           n2ll_min: float, level: float, mode: string): map {
+  let N: int = len(y);
+  if (N == 0 || len(X) != N || len(sid) != N) { return { ok: false, reason: "X / y / sid 长度不一致" }; }
+  let p: int = len(X[0]);
+  if (p <= 0 || N <= p) { return { ok: false, reason: "观测数不足以估计（N ≤ p）" }; }
+  if (tau <= 0.0) { return { ok: false, reason: "τ 必须为正（先跑 mx_fit）" }; }
+  let g: map = mx_groups(sid);
+  let rows: float[][] = get(g, "rows", []);
+  if (len(rows) < 3) { return { ok: false, reason: "受试者不足 3 例" }; }
+  let ag: map = mx_aggs(X, y, rows, p);
+  let S: float[][] = get(ag, "S", []);
+  let Py: float[][] = get(ag, "Py", []);
+  let P: float[][] = get(ag, "P", []);
+  let sy: float[] = get(ag, "sy", []);
+  let syy: float[] = get(ag, "syy", []);
+  let nn: float[] = get(ag, "nn", []);
+  let md: string = mode == "ml" ? "ml" : "reml";
+  let z: float = stats.stat_z_crit(level);
+  let crit: float = z * z;
+  let target: float = n2ll_min + crit;
+  let u0: float = log(tau);
+  // 下界：从 u0 往左倍增步长，直到剖面值超过 target（或撞到下界）
+  let step: float = 0.5;
+  let lo_out: float = u0 - step;
+  let hit_lo: bool = false;
+  for (let it = 0; it < 40; it = it + 1) {
+    if (lo_out < MX_LTAU_LO) { lo_out = MX_LTAU_LO; hit_lo = true; break; }
+    if (mx_prof(S, Py, P, sy, syy, nn, exp(lo_out), p, N, md) > target) { break; }
+    step = step * 2.0;
+    lo_out = u0 - step;
+  }
+  let a1: float = lo_out;
+  let b1: float = u0;
+  for (let it2 = 0; it2 < 80; it2 = it2 + 1) {
+    let mid: float = 0.5 * (a1 + b1);
+    if (mx_prof(S, Py, P, sy, syy, nn, exp(mid), p, N, md) > target) { a1 = mid; } else { b1 = mid; }
+  }
+  let lo_u: float = hit_lo ? MX_LTAU_LO : 0.5 * (a1 + b1);
+  // 上界：对称，往右
+  step = 0.5;
+  let hi_out: float = u0 + step;
+  let hit_hi: bool = false;
+  for (let it3 = 0; it3 < 40; it3 = it3 + 1) {
+    if (hi_out > MX_LTAU_HI) { hi_out = MX_LTAU_HI; hit_hi = true; break; }
+    if (mx_prof(S, Py, P, sy, syy, nn, exp(hi_out), p, N, md) > target) { break; }
+    step = step * 2.0;
+    hi_out = u0 + step;
+  }
+  let a2: float = u0;
+  let b2: float = hi_out;
+  for (let it4 = 0; it4 < 80; it4 = it4 + 1) {
+    let mid2: float = 0.5 * (a2 + b2);
+    if (mx_prof(S, Py, P, sy, syy, nn, exp(mid2), p, N, md) > target) { b2 = mid2; } else { a2 = mid2; }
+  }
+  let hi_u: float = hit_hi ? MX_LTAU_HI : 0.5 * (a2 + b2);
+  let h: float = 0.001;
+  let f0: float = mx_prof(S, Py, P, sy, syy, nn, tau, p, N, md);
+  let fp: float = mx_prof(S, Py, P, sy, syy, nn, exp(u0 + h), p, N, md);
+  let fm: float = mx_prof(S, Py, P, sy, syy, nn, exp(u0 - h), p, N, md);
+  let curv: float = (fp - 2.0 * f0 + fm) / (h * h);
+  let se_lt: float = curv > 0.0 ? sqrt(2.0 / curv) : 0.0;
+  let tau_lo: float = exp(lo_u);
+  let tau_hi: float = exp(hi_u);
+  return {
+    ok: true, mode: md, level: level, crit: crit,
+    tau: tau, icc: tau / (1.0 + tau),
+    tau_lo: tau_lo, tau_hi: tau_hi,
+    icc_lo: tau_lo / (1.0 + tau_lo),
+    icc_hi: tau_hi / (1.0 + tau_hi),
+    logtau_lo: lo_u, logtau_hi: hi_u,
+    logtau_se: se_lt, icc_se: tau / ((1.0 + tau) * (1.0 + tau)) * se_lt,
+    at_lower_bound: hit_lo, at_upper_bound: hit_hi
+  };
+}

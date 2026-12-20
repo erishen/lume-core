@@ -7,6 +7,33 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/mixed.lume` v0.1.0：线性混合模型（随机截距，REML / ML）**。补的是
+  「同一批人量了多次」这一层——随访、双眼、多中心内的个体、重复实验孔，各行
+  不独立，普通回归的 SE 会假小。七个入口分开给：`mx_groups(sid)` 归组、
+  `mx_fit(X, y, sid, mode)` 拟合（β/SE/t/p/CI/完整 vcov/σ²/σ_b²/ICC/对数似然，
+  mode 取 `"reml"` 或 `"ml"`）、`mx_lrt(...)` 嵌套模型似然比、`mx_blup(...)`
+  个体随机截距的经验贝叶斯估计、`mx_predict(...)` 固定效应预测 + SE、
+  `mx_neg2ll(...)` 剖面似然、`mx_icc_profile(...)` **ICC 的剖面似然区间**。
+  比引擎多了三件：`mode` 双档（REML 估方差成分、ML 供 LRT）、`mx_predict` 的
+  预测 SE、以及 ICC 的**剖面似然区间**（不用 Wald——τ→0 时 Wald 区间会越过 0、
+  给出负方差）。
+  方法：把 τ=σ_b²/σ² 当唯一参数、σ² 解析剖面化掉（REML 用 `r'V⁻¹r/(N−p)`、
+  ML 用 `/N`），二维优化塌成一维；逐受试者充分统计量（S/P/Py/sy/syy）与 τ 无关
+  只算一次，内层 `V_i⁻¹=(I−cJ)/σ², c=τ/(1+τn_i)` 是**精确**式而不是迭代近似，
+  外层对数网格 48 格定位 + 黄金分割 60 轮细化（0.618⁶⁰≈1e-13，保证「优化器精度」
+  不会成为对不上锚点的借口）。REML 带 log|X'V⁻¹X| 惩罚、ML 不带；**嵌套模型比较
+  只能在同一 mode 内做**，因为惩罚项随固定效应个数变（nlme::anova 也是两边重拟）。
+  固定效应 t 的 df = 受试者数 − 参数个数（与 medical-stats 引擎同口径，比
+  Satterthwaite/KR 保守；nlme 默认给 N−p 或 containment df，别混着报）。
+  锚点：点估计与 SE 对 **`nlme::lme(random=~1|id, method="REML"/"ML")`**；同时在
+  R 里按 `V_i=σ²(I+τJ)` **逐步组矩阵求逆**独立重写剖面似然（`optimize(tol=1e-12)`）
+  作为第二锚点——两条独立实现互相印证到 1e-10；BLUP 对 `ranef`、predict 对
+  `Xβ` 与 `X vcov X'`、LRT 对两个 ML 拟合的 −2logLik 之差。容差分两档，理由写进
+  测试头注：剖面似然在极小点附近是**平的**（neg2ll~5e2、双精度噪声 1e-13、
+  二阶导 12.7 ⇒ τ̂ 不确定度 ~1.3e-7），所以**公式类**（固定 τ 处的剖面值、
+  τ×2 与 τ÷4 处的剖面值）收 1e-11，**经优化器**的方差成分/SE/ICC 收 1e-6~1e-7；
+  硬把 τ̂ 收到 1e-11 只会得到随平台抖动的红条。
+  门禁 `tests/mixed_backends.sh` 已进 `make lib-backends`（22 个库，162 条断言）。
 - **`lib/nri.lume` v0.1.0：模型增量价值（NRI / IDI / AUC / 校准）**。补的是
   「换个模型、加个指标到底有没有更准」这一层——AUC 对「把中危推向高危、把低危
   拉回中危」这类重分类不敏感，三个量必须一起报：
@@ -238,6 +265,19 @@ All notable changes to Lume are documented here. The format follows
 
 ### Known issues
 
+- **从 map 里取标量必须走 `get(m, "k", 默认)`；`float(m["k"])` 与
+  `let v: float = m["k"]` 在两个编译后端都过不去**。前者报
+  `float() only converts an int or a string here`，后者报
+  `cannot convert i8* to double`（解释器两条都能跑，所以只在门禁里露头）：
+
+  ```lume
+  let m: map = { a: 1.5 };
+  let bad: float = m["a"];          // 解释器 ok；文本 IR / libLLVM 报错
+  let ok: float = get(m, "a", 0.0); // 三后端一致
+  ```
+
+  库内部早就统一用 `get`，这次是测试侧踩到。`get(m, "k", {})` 另有一条旧账
+  （不加 `: map` 注解会被推错类型），一并见上文。
 - **`float[]` 字面量里的整数元素在两个编译后端上会变成次正规数**。声明了
   `float[]` 也不救：
 
