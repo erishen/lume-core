@@ -4,6 +4,20 @@ All notable changes to Lume are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions aim for
 [SemVer](https://semver.org/).
 
+## [0.17.2] - 2026-12-20
+
+### Added
+
+- **`LUME_GC_REQUEST_BYTES`：请求边界的强制回收**（默认 2MB，0 = 关；纯字节或 K/M/G
+  后缀）。serve 循环在上一个请求回完、连接已关时（栈空，`call_result` / `server_config` /
+  `routes` / `session_table` 都在 GC 根里）看一眼：`bytes_allocated` 超过阈值就立刻回收，
+  把峰值压在「一个请求的开销」而不是「积到 `gc_threshold`（2MB→16MB）的开销」——
+  一个「处理多少数据就分配多少堆」的 handler 以前只能靠 threshold 兜底。
+  `vm_stats().gc_request_bytes` 之前恒报 0（机制不存在），现在报配置值；`gc_collections`
+  会随请求增长。语义与宿主 `lang/bridge.c` 的同名旋钮一致（宿主是 prefork，同一个值
+  在两边同义）。回归：`tests/gc-request-boundary-gate.sh`（挂进 `make check`），阈值 1
+  字节时计数必须随请求涨、阈值 0 时必须停在 0，一对正负对照。
+
 ## [0.17.1] - 2026-12-19
 
 ### Fixed

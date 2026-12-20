@@ -30,7 +30,7 @@ CFLAGS   += $(TARGET_TRIPLE_DEFS) $(RT_DEFS)
 # 不再让 0.5.0 在 main.c / bridge_lsp.c / bridge_mcp.c 多处硬编码漂移。
 # 打 release 前在此递增值, 保证二进制自报与 GitHub Release tag 一致
 # (make pack 走 PACK_CFLAGS, 这个 -D 不在 RT_DEFS 里, 会一并带进去)。
-LUME_CORE_VERSION ?= 0.17.1
+LUME_CORE_VERSION ?= 0.17.2
 CFLAGS   += -DLUME_CORE_VERSION=\"$(LUME_CORE_VERSION)\"
 
 # --- 平台 feature-test: 与宿主版/agent-httpd/Makefile:8-22 同口径, 但这里不 ---
@@ -574,7 +574,7 @@ endif
 # covers the warning set of whichever compiler it uses — gcc on ubuntu,
 # clang on macOS, gcc 13 in the bookworm container. Leaving it out of here is
 # what let the target stay red for two months (2026-10).
-check: all lint ir-check check-rt-parts check-quant-pairs check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate vm-stats-native-gate $(UNAVAILABLE_GATE)
+check: all lint ir-check check-rt-parts check-quant-pairs check-inc-globs check-frag-refs check-file-size check-errv-frees backend-parity special-fn-parity $(CHECK_UNIT_TESTS) spawn-native-gate stream-native-gate sse-native-gate peer-native-gate delegate-native-gate chacha20poly1305-gate stats-numeric-gate check-run-gate typecheck-empty-list-arg-gate vm-stats-native-gate gc-request-boundary-gate $(UNAVAILABLE_GATE)
 	@for f in $(EXAMPLES); do ./$(TARGET) --check $$f || exit 1; done
 
 # 原生后端端到端: --compile 产出可执行, 跑一遍再和解释器口径下的期望比对。
@@ -1750,6 +1750,12 @@ spawn-native-gate: all
 # 布尔，见 tests/vm-stats.lume。
 vm-stats-native-gate: all
 	@sh tests/vm-stats-native-gate.sh
+
+# 请求边界回收（2026-12-20）：LUME_GC_REQUEST_BYTES 这个旋钮以前只是报了个 0，
+# 机制本身不存在。门禁是一对正负对照 —— 阈值 1 字节时计数必须随请求涨，
+# 阈值 0 时必须停在 0 —— 见 tests/gc-request-boundary-gate.sh。
+gc-request-boundary-gate: all
+	@sh tests/gc-request-boundary-gate.sh
 
 # P17 emitter gate (decision (a) extended to inbound SSE): http_stream stays
 # interpreter-only, exactly like spawn. Asserts no stream token exists in the

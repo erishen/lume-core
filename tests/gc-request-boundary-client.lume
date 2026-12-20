@@ -1,0 +1,11 @@
+// 请求边界回收门禁的客户端：打两次 /gc，把两次读到的计数分行打出来。
+//
+// 用 lume 自己当客户端（http_get），不依赖 curl —— 这条门禁要在 Linux、
+// macOS 和 Windows/mingw 三条 lane 上跑，多一个外部命令就多一处环境假设。
+// 127.0.0.1 是私有地址，要显式 allow_private（与 http_get 同一个闸门）。
+let a = argv();
+let url = "http://127.0.0.1:" + a[0] + "/gc";
+let r1 = http_get(url, { allow_private: true });
+let r2 = http_get(url, { allow_private: true });
+print(get(r1, "body", ""));
+print(get(r2, "body", ""));

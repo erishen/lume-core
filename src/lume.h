@@ -366,6 +366,10 @@ struct Env {
 /* ---- GC / heap ---- */
 Obj *gc_alloc(VM *vm, ObjType type, size_t size);
 void gc_collect(VM *vm);
+/* 从环境读一个字节数：纯字节或带 K/M/G 后缀（1M = 1048576，大小写不敏感），
+ * 未设/空/解析不了返回 def，显式 0 返回 0（调用方读作「关」）。与宿主的
+ * lang/value.c 同一套语义 —— 部署里同一个旋钮在两边行为要一致。 */
+size_t lume_env_size(const char *name, size_t def);
 char *gc_strdup(VM *vm, const char *s, size_t n);
 char *gc_cstr(VM *vm, const char *s);
 
@@ -456,9 +460,14 @@ struct VM {
     Obj *objs;                /* GC-linked heap */
     size_t bytes_allocated;
     size_t gc_threshold;
-    /* vm_stats() 暴露：累计回收次数。gc_request_bytes 是「请求边界的强制回收
-     * 阈值」，本版本尚未实现该机制，vm_stats 固定报 0（= off）。 */
+    /* vm_stats() 暴露：累计回收次数。 */
     size_t gc_collections;
+    /* 请求边界的强制回收阈值（LUME_GC_REQUEST_BYTES，默认 2MB，0 = 关）。
+     * serve 循环在每个请求结束、响应发完之后看一眼：这个请求攒下的垃圾
+     * 超过它就立刻收一次，把峰值压在「一个请求的开销」而不是「积到
+     * gc_threshold 的开销」。只有 serve 有请求边界 —— 一次性脚本和两条
+     * 编译后端都没有，那里 vm_stats 报 0。 */
+    size_t gc_request_bytes;
 
     Value stack[AL_STACK_MAX];
     int stack_count;

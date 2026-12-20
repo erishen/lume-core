@@ -10,6 +10,9 @@
 void vm_init(VM *vm) {
     memset(vm, 0, sizeof(*vm));
     vm->gc_threshold = 2 * 1024 * 1024;
+    /* 请求边界的强制回收阈值，和宿主的 LUME_GC_REQUEST_BYTES 同名同义
+     * （默认 2MB，0 = 关）。只在 serve 循环里有请求边界，见 lume.h 的字段注释。 */
+    vm->gc_request_bytes = lume_env_size("LUME_GC_REQUEST_BYTES", 2 * 1024 * 1024);
     vm->globals = (Env *)AS_OBJ(make_env(vm, NULL));
     bridge_seed_builtins(vm);
 }

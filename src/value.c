@@ -1,4 +1,5 @@
 #include "lume.h"
+#include <ctype.h>  /* lume_env_size: suffix parsing */
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(__GLIBC__)
@@ -28,6 +29,39 @@ extern void sql_tx_finalize(Obj *o);
  * 谁哪天真把某个不可变常量塞进 OBJ_STRING,那两处转换不会替他报错。 */
 char *obj_string(Obj *o) { return (char *)(o + 1); }
 size_t obj_string_len(Obj *o) { return o->as.str.len; }
+
+/* 从环境读一个字节数：纯字节或带 K/M/G 后缀（1M = 1048576，大小写不敏感）。
+ * 未设/空/解析不了返回 def，显式 0 返回 0（调用方读作「关」）。
+ *
+ * 与宿主的 lang/value.c 是同一套语义，故意逐字对齐：LUME_GC_CEILING /
+ * LUME_GC_REQUEST_BYTES 在两边必须是同一个意思，否则同一份部署参数换一个
+ * 二进制行为就变了。 */
+size_t lume_env_size(const char *name, size_t def) {
+    const char *v = getenv(name);
+    if (!v || !*v) return def;
+    while (*v == ' ') v++;
+    if (*v < '0' || *v > '9') return def;
+    size_t n = 0;
+    while (*v >= '0' && *v <= '9') {
+        size_t next = n * 10 + (size_t)(*v - '0');
+        if (next < n) return def; /* overflow: ignore the setting */
+        n = next;
+        v++;
+    }
+    while (*v == ' ') v++;
+    size_t mul = 1;
+    switch (tolower((unsigned char)*v)) {
+        case 'k': mul = 1024; break;
+        case 'm': mul = 1024 * 1024; break;
+        case 'g': mul = (size_t)1024 * 1024 * 1024; break;
+        default: mul = 1; break;
+    }
+    if (mul > 1) v++;
+    while (*v == ' ' || *v == 'b') v++;
+    if (*v) return def; /* trailing garbage: ignore the setting */
+    if (n > (size_t)-1 / mul) return def;
+    return n * mul;
+}
 
 /* ---------- GC ---------- */
 
