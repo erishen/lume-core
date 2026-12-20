@@ -1,0 +1,387 @@
+// ════════════════════════════════════════════════════════════════
+// pcor.lume — 偏相关 / 半偏相关（控制协变量后的 Pearson 相关）
+// 版本：v0.1.0（2026-12-20）
+//
+// 用途：卒中研究里「MMSE 与梗死体积相关」往往被年龄、教育年限混淆——
+// 两者都同时影响 MMSE 与体积。偏相关 r(x,y|C) 回答的是「扣掉 C 能解释的
+// 那部分之后，x 与 y 还剩多少关联」。
+//
+// 三条口径写死在头注里：
+//   1. **同一批行**。x、y 与全部控制变量一起做 listwise 删除（任一边非有限值
+//      就整行丢），保证"控制前 r"与"控制后 r"是可比的。用 `v == v &&
+//      abs(v) < 1e300` 认有限值——调用方用 NaN 或极大值当缺失标记都行。
+//   2. **两条例路**。主路径是相关矩阵求逆：
+//        r_xy·C = −P_xy / √(P_xx · P_yy)，P = R⁻¹（R 含 x、y 与全部控制变量）。
+//      与「先各自对 C 回归取残差、再求残差相关」在数学上等价；测试里两条都算了
+//      并要求一致到 1e-12——留着残差那条是因为它是"为什么"、矩逆这条是因为它快，
+//      而且能直接给半偏相关（见 3）。
+//   3. **偏相关 ≠ 半偏相关**。偏相关是 x、y **都**扣掉 C 之后的相关（对称，
+//      交换 x/y 不变）；半偏相关只扣 x 那边的 C（y 保持原样，**不对称**）。
+//      做预测/增量 R² 时看半偏，问"控制混杂后还剩多少关联"看偏相关。
+//      报告里只写「partial correlation」而没说清是哪一个，是常见混淆。
+//
+// 显著性：t = r·√df / √(1−r²)，df = n − k − 2（k = 控制变量个数），双侧 p。
+// 半偏：t = sr·√(df·P_yy)，与「加入 x 后 y 的回归系数是否为 0」同一个 t。
+// 区间：Fisher z 变换，z = atanh(r)，se = 1/√(n − k − 3)（k=0 时退化成 n−3，
+// 即经典 Fisher 区间）；反变换回 r 尺度。**n − k − 3 ≤ 0 时不给区间**（ok 仍为
+// true，ci_lo/ci_hi 记 0 并在 ci_ok 标 0）——df 够做 t 检验不代表够做区间。
+//
+// k = 0（没有控制变量）时 `pc_partial` 退化成普通 Pearson——注意 .lume 里空
+// 字面量不能当实参，要先 `let none: float[][] = []` 再传（语言约束，不是本库的）。，`method` 标
+// `"pearson"`，df = n − 2，区间 se = 1/√(n−3)。
+//
+// 退化一律 `ok:false` + `reason`（库内不抛错）：长度不一致、有效行 < 4、
+// 某列方差为 0（常数协变量）、相关矩阵奇异（完全共线）、df 不足。
+// ════════════════════════════════════════════════════════════════
+
+import "stats.lume" as stats;
+
+export let PCOR_VERSION = "0.1.0";
+
+func pc_fail(msg: string, n: int): map {
+  return { ok: false, reason: msg, n: n, k: 0 };
+}
+
+func pc_fin(v: float): bool {
+  return v == v && abs(v) < 1e300;
+}
+
+func pc_level_ok(level: float): float {
+  if (level <= 0.0 || level >= 1.0) { return 0.95; }
+  return level;
+}
+
+// 高斯-约当求逆（部分选主元）。自带：`linalg.mat_inv` 对奇异矩阵除零致命，
+// 这里必须能"失败"而不是崩。返回 { ok, inv, reason }
+func pc_inv(A: float[][]): map {
+  let n: int = len(A);
+  let M: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let ar: float[] = A[i];
+    let row: float[] = [];
+    for (let j = 0; j < n; j = j + 1) { push(row, ar[j]); }
+    for (let k = 0; k < n; k = k + 1) {
+      if (i == k) { push(row, 1.0); } else { push(row, 0.0); }
+    }
+    push(M, row);
+  }
+  let w: int = 2 * n;
+  for (let col = 0; col < n; col = col + 1) {
+    let piv: int = col;
+    let best: float = abs(M[col][col]);
+    for (let r = col + 1; r < n; r = r + 1) {
+      let v: float = abs(M[r][col]);
+      if (v > best) { best = v; piv = r; }
+    }
+    if (best < 1e-12) { return { ok: false, inv: M, reason: "correlation matrix is singular" }; }
+    if (piv != col) {
+      let tmp: float[] = M[col];
+      M = pc_set_row(M, col, M[piv]);
+      M = pc_set_row(M, piv, tmp);
+    }
+    let pv: float = M[col][col];
+    let cr: float[] = M[col];
+    let nr: float[] = [];
+    for (let c = 0; c < w; c = c + 1) { push(nr, cr[c] / pv); }
+    M = pc_set_row(M, col, nr);
+    for (let r2 = 0; r2 < n; r2 = r2 + 1) {
+      if (r2 == col) { continue; }
+      let f: float = M[r2][col];
+      if (f == 0.0) { continue; }
+      let rr: float[] = M[r2];
+      let br: float[] = M[col];
+      let out: float[] = [];
+      for (let c2 = 0; c2 < w; c2 = c2 + 1) { push(out, rr[c2] - f * br[c2]); }
+      M = pc_set_row(M, r2, out);
+    }
+  }
+  let inv: float[][] = [];
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let src: float[] = M[i2];
+    let row2: float[] = [];
+    for (let j2 = 0; j2 < n; j2 = j2 + 1) { push(row2, src[n + j2]); }
+    push(inv, row2);
+  }
+  return { ok: true, inv: inv, reason: "" };
+}
+
+func pc_set_row(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let k = 0; k < len(M); k = k + 1) {
+    if (k == i) { push(out, row); } else { push(out, M[k]); }
+  }
+  return out;
+}
+
+// 列 → 相关矩阵。cols 为若干等长 float[]；先滤有限行（**所有列同时有效**）。
+// 返回 { ok, n, R, reason }
+func pc_corr_mat(cols: float[][]): map {
+  let m: int = len(cols);
+  if (m < 2) { return { ok: false, n: 0, R: [], reason: "need at least 2 columns" }; }
+  let n0: int = len(cols[0]);
+  for (let c = 1; c < m; c = c + 1) {
+    if (len(cols[c]) != n0) { return { ok: false, n: 0, R: [], reason: "column length mismatch" }; }
+  }
+  let rows: int[] = [];
+  for (let i = 0; i < n0; i = i + 1) {
+    let good: bool = true;
+    for (let c2 = 0; c2 < m; c2 = c2 + 1) {
+      if (!pc_fin(cols[c2][i])) { good = false; }
+    }
+    if (good) { push(rows, i); }
+  }
+  let n: int = len(rows);
+  if (n < 4) { return { ok: false, n: n, R: [], reason: "fewer than 4 complete rows" }; }
+  let mean: float[] = [];
+  for (let c3 = 0; c3 < m; c3 = c3 + 1) {
+    let s: float = 0.0;
+    for (let r = 0; r < n; r = r + 1) { s = s + cols[c3][rows[r]]; }
+    push(mean, s / float(n));
+  }
+  let ss: float[] = [];
+  for (let c4 = 0; c4 < m; c4 = c4 + 1) {
+    let q: float = 0.0;
+    for (let r2 = 0; r2 < n; r2 = r2 + 1) {
+      let d: float = cols[c4][rows[r2]] - mean[c4];
+      q = q + d * d;
+    }
+    if (q <= 0.0) { return { ok: false, n: n, R: [], reason: "a column has zero variance" }; }
+    push(ss, q);
+  }
+  let R: float[][] = [];
+  for (let a = 0; a < m; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < m; b = b + 1) {
+      let s2: float = 0.0;
+      for (let r3 = 0; r3 < n; r3 = r3 + 1) {
+        s2 = s2 + (cols[a][rows[r3]] - mean[a]) * (cols[b][rows[r3]] - mean[b]);
+      }
+      let d: float = sqrt(ss[a] * ss[b]);
+      let v: float = d > 0.0 ? s2 / d : 0.0;
+      if (v > 1.0) { v = 1.0; }
+      if (v < -1.0) { v = -1.0; }
+      push(row, v);
+    }
+    push(R, row);
+  }
+  return { ok: true, n: n, R: R, reason: "" };
+}
+
+// 零阶 Pearson 相关（同一套 listwise 规则）。
+// { ok, n, r, df, t, p }
+export func pc_corr(x: float[], y: float[]): map {
+  let cols: float[][] = [x, y];
+  let cm: map = pc_corr_mat(cols);
+  if (!get(cm, "ok", false)) { return pc_fail(get(cm, "reason", "correlation failed"), get(cm, "n", 0)); }
+  let n: int = get(cm, "n", 0);
+  let R: float[][] = get(cm, "R", []);
+  let r: float = R[0][1];
+  let df: float = float(n - 2);
+  let t: float = 0.0;
+  let pv: float = 1.0;
+  if (df >= 1.0) {
+    let den: float = 1.0 - r * r;
+    if (den > 0.0) { t = r * sqrt(df) / sqrt(den); }
+    pv = stats.stat_t_p(t, df);
+  }
+  return { ok: true, reason: "", n: n, k: 0, r: r, df: df, t: t, p: pv };
+}
+
+// 相关矩阵求逆路线：给 R（含 x、y 与全部控制变量，x 在第 ix、y 在第 iy），
+// 直接算偏相关。{ ok, r, k, df, t, p }
+export func pc_from_corr(R: float[][], ix: int, iy: int): map {
+  let m: int = len(R);
+  if (m < 2) { return pc_fail("correlation matrix too small", 0); }
+  if (ix < 0 || iy < 0 || ix >= m || iy >= m || ix == iy) {
+    return pc_fail("column index out of range", 0);
+  }
+  let im: map = pc_inv(R);
+  if (!get(im, "ok", false)) { return pc_fail(get(im, "reason", "singular"), 0); }
+  let P: float[][] = get(im, "inv", []);
+  let pxx: float = P[ix][ix];
+  let pyy: float = P[iy][iy];
+  if (pxx <= 0.0 || pyy <= 0.0) { return pc_fail("non-positive diagonal in inverse", 0); }
+  let r: float = 0.0 - P[ix][iy] / sqrt(pxx * pyy);
+  if (r > 1.0) { r = 1.0; }
+  if (r < -1.0) { r = -1.0; }
+  return { ok: true, reason: "", r: r, k: m - 2, df: 0.0, t: 0.0, p: 1.0 };
+}
+
+// 只有 r 时的显著性：t = r·√df/√(1−r²)，df = n − k − 2，双侧 p。
+// { ok, df, t, p }。给「从相关矩阵或论文里拿到 r」的场合用（pc_from_corr 只有 r）。
+export func pc_corr_test(r: float, n: float, k: float): map {
+  let df: float = n - k - 2.0;
+  if (df < 1.0) { return { ok: false, df: df, t: 0.0, p: 1.0 }; }
+  if (r >= 1.0 || r <= -1.0) { return { ok: false, df: df, t: 0.0, p: 1.0 }; }
+  let t: float = r * sqrt(df) / sqrt(1.0 - r * r);
+  return { ok: true, df: df, t: t, p: stats.stat_t_p(t, df) };
+}
+
+// 只有 r 时的 Fisher z 区间：se = 1/√(n − k − 3)。
+// { ok, lo, hi, z }
+export func pc_corr_ci(r: float, n: float, k: float, level: float): map {
+  let lev: float = pc_level_ok(level);
+  let nm: float = n - k - 3.0;
+  if (nm <= 0.0 || r >= 1.0 || r <= -1.0) { return { ok: false, lo: 0.0, hi: 0.0, z: 0.0 }; }
+  let z: float = 0.5 * ln((1.0 + r) / (1.0 - r));
+  let se: float = 1.0 / sqrt(nm);
+  let zc: float = stats.stat_z_crit(lev);
+  let a: float = z - zc * se;
+  let b: float = z + zc * se;
+  return { ok: true, lo: (exp(2.0 * a) - 1.0) / (exp(2.0 * a) + 1.0),
+           hi: (exp(2.0 * b) - 1.0) / (exp(2.0 * b) + 1.0), z: z };
+}
+
+func pc_ci_inner(r: float, n: int, k: int, level: float): map {
+  // Fisher z：se = 1/√(n − k − 3)
+  let nm: float = float(n - k - 3);
+  if (nm <= 0.0) { return { ci_ok: false, lo: 0.0, hi: 0.0, z: 0.0 }; }
+  if (r <= -1.0 || r >= 1.0) { return { ci_ok: false, lo: 0.0, hi: 0.0, z: 0.0 }; }
+  let z: float = 0.5 * ln((1.0 + r) / (1.0 - r));
+  let se: float = 1.0 / sqrt(nm);
+  let zc: float = stats.stat_z_crit(level);
+  return {
+    ci_ok: true,
+    lo: (exp(2.0 * (z - zc * se)) - 1.0) / (exp(2.0 * (z - zc * se)) + 1.0),
+    hi: (exp(2.0 * (z + zc * se)) - 1.0) / (exp(2.0 * (z + zc * se)) + 1.0),
+    z: z
+  };
+}
+
+// 偏相关：r(x, y | C)，C 为 k 列（可为空）。
+// 返回
+//   { ok, n, k, r, df, t, p, ci_lo, ci_hi, ci_ok, z,
+//     r0, p0,             // 未控制的零阶相关及其 p（同一批行）
+//     method }            // "partial" / "pearson"
+// 残差那条路**不**在这里再算一遍——测试里用 `glm` 拟合 `x ~ C`、`y ~ C` 取残差
+// 再求相关，与 `r` 对到 1e-12。放着不实现是为了不让库里同一件事有两份代码
+// 一起漂；但它是这条公式的独立证据，所以必须在门禁里出现。
+export func pc_partial(x: float[], y: float[], C: float[][], level: float): map {
+  let lev: float = pc_level_ok(level);
+  let n0: int = len(x);
+  if (len(y) != n0) { return pc_fail("x and y length mismatch", 0); }
+  let k: int = len(C);
+  for (let c = 0; c < k; c = c + 1) {
+    if (len(C[c]) != n0) { return pc_fail("control column length mismatch", 0); }
+  }
+  let cols: float[][] = [x, y];
+  for (let c2 = 0; c2 < k; c2 = c2 + 1) { push(cols, C[c2]); }
+  let cm: map = pc_corr_mat(cols);
+  if (!get(cm, "ok", false)) { return pc_fail(get(cm, "reason", "correlation failed"), get(cm, "n", 0)); }
+  let n: int = get(cm, "n", 0);
+  let R: float[][] = get(cm, "R", []);
+  let r0: float = R[0][1];
+  let df: float = float(n - k - 2);
+  if (k == 0) {
+    // 退化成普通 Pearson
+    let t0: float = 0.0;
+    let p0: float = 1.0;
+    if (df >= 1.0) {
+      let den0: float = 1.0 - r0 * r0;
+      if (den0 > 0.0) { t0 = r0 * sqrt(df) / sqrt(den0); }
+      p0 = stats.stat_t_p(t0, df);
+    }
+    let ci0: map = pc_ci_inner(r0, n, 0, lev);
+    return {
+      ok: true, reason: "", n: n, k: 0, r: r0, df: df, t: t0, p: p0, r0: r0, p0: p0,
+      ci_lo: get(ci0, "lo", 0.0), ci_hi: get(ci0, "hi", 0.0), ci_ok: get(ci0, "ci_ok", false),
+      z: get(ci0, "z", 0.0), r_resid: r0, method: "pearson"
+    };
+  }
+  if (df < 1.0) { return pc_fail("not enough residual degrees of freedom", n); }
+  let im: map = pc_inv(R);
+  if (!get(im, "ok", false)) { return pc_fail(get(im, "reason", "singular"), n); }
+  let P: float[][] = get(im, "inv", []);
+  let pxx: float = P[0][0];
+  let pyy: float = P[1][1];
+  if (pxx <= 0.0 || pyy <= 0.0) { return pc_fail("non-positive diagonal in inverse", n); }
+  let r: float = 0.0 - P[0][1] / sqrt(pxx * pyy);
+  if (r > 1.0) { r = 1.0; }
+  if (r < -1.0) { r = -1.0; }
+  let den: float = 1.0 - r * r;
+  let t: float = 0.0;
+  if (den > 0.0) { t = r * sqrt(df) / sqrt(den); }
+  let pv: float = stats.stat_t_p(t, df);
+  let p0: float = 1.0;
+  let den0: float = 1.0 - r0 * r0;
+  if (den0 > 0.0) { p0 = stats.stat_t_p(r0 * sqrt(float(n - 2)) / sqrt(den0), float(n - 2)); }
+  let ci: map = pc_ci_inner(r, n, k, lev);
+  return {
+    ok: true, reason: "", n: n, k: k, r: r, df: df, t: t, p: pv,
+    ci_lo: get(ci, "lo", 0.0), ci_hi: get(ci, "hi", 0.0), ci_ok: get(ci, "ci_ok", false),
+    z: get(ci, "z", 0.0), r0: r0, p0: p0, method: "partial"
+  };
+}
+
+// 半偏相关（part correlation）：只把 x 对 C 残差化、y 保持原样。
+//   S = A11 − A12·R_CC⁻¹·A21（对 C 块取 Schur 补），
+//   sr = S_12 / √S_11，  S_11 = 1 − R²_{x·C}，S_22 = 1 − R²_{y·C}
+//   ⇒ sr = pr · √S_22；   t = sr·√(df·P_yy)，P = R⁻¹（full）
+// **两个坑**（第一版都踩了，被 R 的 `cor(resid(lm(x~C)), y)` 当场否掉）：
+//   1. 那个 √ 是 **y 那边**的（S_22），不是 x 那边的 S_11——写成 pr/√S_11 得
+//      −0.199，而正确值是 −0.243；
+//   2. S_22 **不等于** 1/P_yy。full 逆的对角元和 Schur 补差一个因子
+//      （P_yy·S_22 = P_xx·S_11 = 1.0639 在这份数据上），拿 1/P_yy 当
+//      「y 未解释的方差」会得 −0.235。所以这里必须真算 Schur 补。
+// 返回 { ok, n, k, sr, r_partial, df, t, p, method:"semipartial" }
+// **不对称**：交换 x 与 y 结果不同，这是它与偏相关的根本区别（见头注 3）。
+export func pc_semipartial(x: float[], y: float[], C: float[][], level: float): map {
+  let pm: map = pc_partial(x, y, C, level);
+  if (!get(pm, "ok", false)) { return pm; }
+  let k: int = get(pm, "k", 0);
+  let n: int = get(pm, "n", 0);
+  let pr: float = get(pm, "r", 0.0);
+  if (k == 0) {
+    let out: map = { ok: true, reason: "", n: n, k: 0, sr: pr, r_partial: pr,
+                     df: get(pm, "df", 0.0), t: get(pm, "t", 0.0), p: get(pm, "p", 1.0),
+                     method: "semipartial" };
+    return out;
+  }
+  let cols: float[][] = [x, y];
+  for (let c = 0; c < k; c = c + 1) { push(cols, C[c]); }
+  let cm: map = pc_corr_mat(cols);
+  if (!get(cm, "ok", false)) { return pc_fail(get(cm, "reason", "correlation failed"), n); }
+  let R: float[][] = get(cm, "R", []);
+  // C 块：R[2..k+1][2..k+1]
+  let Rcc: float[][] = [];
+  for (let i = 0; i < k; i = i + 1) {
+    let src: float[] = R[2 + i];
+    let row: float[] = [];
+    for (let j = 0; j < k; j = j + 1) { push(row, src[2 + j]); }
+    push(Rcc, row);
+  }
+  let icm: map = pc_inv(Rcc);
+  if (!get(icm, "ok", false)) { return pc_fail(get(icm, "reason", "control block singular"), n); }
+  let Icc: float[][] = get(icm, "inv", []);
+  // a = corr(x, C)，b = corr(y, C)
+  let s11: float = 1.0;
+  let s12: float = R[0][1];
+  for (let a = 0; a < k; a = a + 1) {
+    let ax: float = R[0][2 + a];
+    let by: float = R[1][2 + a];
+    let qa: float = 0.0;
+    let qb: float = 0.0;
+    for (let b = 0; b < k; b = b + 1) {
+      let mid: float = Icc[a][b];
+      qa = qa + mid * R[0][2 + b];
+      qb = qb + mid * R[1][2 + b];
+    }
+    s11 = s11 - ax * qa;
+    s12 = s12 - ax * qb;
+  }
+  if (s11 <= 0.0) { return pc_fail("x is perfectly explained by the controls", n); }
+  let sr: float = s12 / sqrt(s11);
+  // t 需要 full 逆的 P_yy（= 1/S_yy_full，见上面第 2 个坑）
+  let im: map = pc_inv(R);
+  if (!get(im, "ok", false)) { return pc_fail(get(im, "reason", "singular"), n); }
+  let P: float[][] = get(im, "inv", []);
+  let pyy: float = P[1][1];
+  if (pyy <= 0.0) { return pc_fail("non-positive diagonal in inverse", n); }
+  let df: float = float(n - k - 2);
+  let t: float = sr * sqrt(df * pyy);
+  let pv: float = stats.stat_t_p(t, df);
+  return {
+    ok: true, reason: "", n: n, k: k, sr: sr, r_partial: pr, df: df, t: t, p: pv,
+    method: "semipartial"
+  };
+}
