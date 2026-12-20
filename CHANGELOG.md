@@ -8,6 +8,32 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **`lib/glm.lume` v0.1.0：广义线性模型（新库）**。补的是「回归推断」这一层：
+  §6.7 的统计内建只到检验层面（尾概率、bootstrap 区间），`lib/ml.lume` 是学习
+  口径的拟合器（判分/损失），两者都给不出 se、偏差分析或 AIC，也没法做「调整混杂
+  后的效应量」。家族刻意只做三对（gaussian→identity / binomial→logit /
+  poisson→log），不做任意 link 的抽象：真需求是「把协变量接上去」，不是「支持
+  所有 link」。
+  设计取舍：设计矩阵**自带截距**（`glm_design` 生成，库不偷偷加——无截距模型是
+  合法需求）；`w` 是先验权重、`off` 是线性预测子偏移（rates 模型传 log 人年），
+  与 R 同义，比例场合 y 传比例 + w 传 n 即等价 `cbind(k, n−k)`；se 取观测信息阵
+  逆 × dispersion（gaussian 用 dev/df_resid，binomial/poisson 固定 1，不做 quasi
+  口径）；`z/p` 一律正态，gaussian 要 t 推断自己拿 `df_resid` 配 `stat_t_p`；
+  外加 **HC0 sandwich**（`inv(H)·(Σw²r²xx')·inv(H)`，不做 HC1/HC3、不做聚类）。
+  锚点全部来自 **R 4.5.2 的 `glm()`**，并且是 `epsilon=1e-15` 收紧后的值——
+  R 默认 `epsilon=1e-8` 会早停，其 summary 的 se 是「早停点」的 se：案例 C
+  （近分离）默认口径 1.38224303915，收紧后 1.38226593229，而本库一直落在后者
+  （梯度 ~1e-15，R 早停点 ~1e-9）。拿默认值当锚点等于把 R 优化器的松弛记成本库误差。
+  差分：n=500、p=5 的两族大样本对照 R，coef/se/deviance/logLik/HC0 最大相对
+  偏差 2.7e-13，两个模型（5–6 轮 IRLS）解释器下合计 1s。
+  修掉的三个真问题：① gaussian 的 logLik 忘了除 σ²（直接把 −0.5Σr² 当 ll，
+  差 3.9）；② binomial 的 ll 漏 `lchoose(n_i, k_i)` 组合常数（AIC 与 R 差常数项，
+  LR 不受影响但 AIC 跨模型比较就废了）；③ logistic 的 mu 贴到 1 时
+  `w·(y−mu)/mu'` 是 0/0——解释器报 division by zero、原生后端给 nan，三后端立刻
+  分叉，改成先判 mu'=0 再算（极限是 0）。
+  回归：`tests/glm-consistency.lume`（A–E 五组 R 锚点 + LR + CI + 共线/欠定/
+  完全分离三条退化路径 + w/off 长度补齐）+ `tests/glm_backends.sh`（已接入
+  `make lib-backends`），三腿逐字节一致。
 - **`lib/survival.lume` v0.1.0：Kaplan–Meier + log-rank（新库）**。生存分析的非参数层，
   输入一律平行数组（不做 CSV 解析、不猜列名、不替调用方编码类别）。
   `surv_km` 返回**平行数组**而不是 `map[]`——原生后端对 any 列表的下标有洞，
@@ -56,6 +82,22 @@ All notable changes to Lume are documented here. The format follows
   引擎的同规模 cox（4 轮 9.0s，≈2.3s/轮）快约 1.7×/轮；同一数据上 max|Δcoef| 1e-9、
   max|Δse| 5e-13、ll 与 LR 完全一致。**结论没变：p≥40 或要 bootstrap 仍需 C 快路径，
   但 p≤20 的常规回顾性队列纯 .lume 够用。**
+
+### Known issues
+
+- **文本 IR 后端：把「返回 map 的函数调用」直接当实参会让编出的二进制段错误**。
+  最小复现（解释器与 libLLVM 都正常，只有 `--compile-text` 的产物崩）：
+
+  ```lume
+  let f1 = g.glm("binomial", X, y);
+  let lr = g.glm_lr(f1, g.glm("binomial", X, y));  // ← 段错误
+  ```
+
+  先绑到变量再传即可（`let f2 = g.glm(...); g.glm_lr(f1, f2)`）。回归里保留了
+  这条注释与「先绑定」的写法，编译器侧尚未修。同一轮还确认了两条同类坑：
+  `get(m, "k", [])[i]`（内层结果被当成 i64 句柄再按下标取）会报 `list_at_f`
+  类型错，必须先绑到带类型的变量；`float(null)` 与 `try(...)` 结果的
+  `get(r, "ok", [])` 在原生后端都不可靠（lib 内一律绕开）。
 
 ### Fixed
 
