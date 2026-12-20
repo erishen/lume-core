@@ -66,4 +66,58 @@ print("all-censored points=", len(get(cNone, "s", [])), " events=", get(cNone, "
 let gOne: int[] = [0, 0, 0, 0, 0];
 let lrOne = sv.surv_logrank(tA, eA, gOne);
 print("one-group k=", get(lrOne, "k", -1), " has chi2=", get(lrOne, "chi2", -1.0));
+// ── 案例 E：Cox 单协变量（R survival 3.8.3 卵巢癌数据硬锚点）──
+// coxph(Surv(futime, fustat) ~ age)：coef 0.1616199、se 0.0497401、
+// z 3.249285、p 0.00115695、ll −27.83815、ll0 −34.98494、LR 14.2936
+let ocsv = "59,1,72.3315,0\n115,1,74.4932,0\n156,1,66.4658,0\n421,0,53.3644,1\n"
+         + "431,1,50.3397,0\n448,0,56.4301,0\n464,1,56.937,1\n475,1,59.8548,1\n"
+         + "477,0,64.1753,0\n563,1,55.1781,1\n638,1,56.7562,0\n744,0,50.1096,1\n"
+         + "769,0,59.6301,1\n770,0,57.0521,1\n803,0,39.2712,0\n855,0,43.1233,0\n"
+         + "1040,0,38.8932,0\n1106,0,44.6,0\n1129,0,53.9068,1\n1206,0,44.2055,1\n"
+         + "1227,0,59.589,1\n268,1,74.5041,0\n329,1,43.137,0\n353,1,63.2192,1\n"
+         + "365,1,64.4247,1\n377,0,58.3096,1\n";
+let otime: float[] = [];
+let oevent: float[] = [];
+let oage: float[][] = [];
+let o2: float[][] = [];
+let olines = split(ocsv, "\n");
+for (let i = 0; i < len(olines); i = i + 1) {
+  let ln = trim(olines[i]);
+  if (ln == "") { continue; }
+  let f = split(ln, ",");
+  push(otime, float(f[0]));
+  push(oevent, float(f[1]));
+  push(oage, [float(f[2])]);
+  push(o2, [float(f[2]), float(f[3])]);
+}
+let c1 = sv.surv_cox(otime, oevent, oage);
+let c1b: float[] = get(c1, "beta", []);
+let c1se: float[] = get(c1, "se", []);
+let c1z: float[] = get(c1, "z", []);
+let c1p: float[] = get(c1, "pval", []);
+print("Cox1 coef=", c1b[0], " se=", c1se[0]);
+print("Cox1 z=", c1z[0], " p=", c1p[0]);
+print("Cox1 ll=", get(c1, "loglik", 0.0), " lr=", get(c1, "lr_chi2", 0.0), " it=", get(c1, "iterations", 0));
+print("Cox1 conv=", get(c1, "converged", false), " singular=", get(c1, "singular", false));
+
+// ── 案例 F：Efron 并列（把随访时间向下取整到 100 的倍数）──
+// R：coef 0.1500025 / −0.7202719、ll −27.34766。误做成 Breslow 会得到
+// 0.1463423 / −0.7705446，这一行就是 Efron 的判别用例。
+let ofloor: float[] = [];
+for (let i2 = 0; i2 < len(otime); i2 = i2 + 1) {
+  push(ofloor, floor(otime[i2] / 100.0) * 100.0);
+}
+let c2 = sv.surv_cox(ofloor, oevent, o2);
+let c2b: float[] = get(c2, "beta", []);
+print("Cox2(efron) b0=", c2b[0], " b1=", c2b[1]);
+print("Cox2 ll=", get(c2, "loglik", 0.0), " conv=", get(c2, "converged", false));
+
+// ── 退化：两列共线 → 信息矩阵奇异，必须标记而不是崩/给 nan ──
+let ocol: float[][] = [];
+for (let i3 = 0; i3 < len(otime); i3 = i3 + 1) {
+  push(ocol, [oage[i3][0], oage[i3][0]]);
+}
+let cs = sv.surv_cox(otime, oevent, ocol);
+print("Cox singular=", get(cs, "singular", false), " se_len=", len(get(cs, "se", [])));
+
 print("version=", sv.SURVIVAL_VERSION);
