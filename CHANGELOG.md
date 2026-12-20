@@ -7,6 +7,36 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/mi.lume` v0.1.0：多重插补（MICE / FCS 链式方程）+ Rubin 合并**。补的是
+  「某个化验/评分 10–30% 缺失」这一层：直接完整案例分析会砍掉样本、也可能带来
+  选择偏倚，而插补 + 合并这件事每一步都有静默出错的余地。输入一律是数组
+  （`X` 数值矩阵 + `M` 0/1 观测掩码，lume 没有 nan，缺失必须显式表达），
+  目标模型由调用方在各份完整数据上自己跑（glm / mixed 都行），本库只负责
+  「插补」和「合并」两件事：
+  `mi_norm_q(p)` Φ⁻¹（Wichura AS241/PPND16，全定义域双精度）、
+  `mi_seed / mi_unif / mi_rnorm` 可复现 LCG（16807 模 2³¹−1，返回 `{s, v}`）、
+  `mi_mask_from / mi_mask_all / mi_missing / mi_start` 掩码与缺失概览、
+  `mi_impute_col(...)` 单列插补、`mi_chain(...)` 一份完整数据、
+  `mi_reps(...)` m 份按行堆叠成 (m·n)×p、`mi_pool` / `mi_pool_all` Rubin 合并、
+  `mi_cc(...)` 完整病例子集。
+  比引擎（`medical-stats/engine/mi.lume`）多了五件：**0/1 列自动按伯努利抽样**
+  （线性概率 + clamp，引擎直接拒绝非纯数值列）、`mi_pool` 给 **FMI 与 RIV**、
+  `mi_pool_all` 一次合并多参数、`mi_reps` 的堆叠约定（不吃三星数组）、
+  `mi_cc` 的 listwise 对照。**还修了一个真缺陷**：引擎在同一份插补里从第 2 轮起
+  没有把待插补单元格重置为缺失，`impute_column` 见「格子已有值」就直接返回
+  空 fills，于是 `maxit>1` 静默空转、等效 maxit=1；本库每轮只从**原始掩码**
+  取训练行、缺失格全部重抽，测试里用 `maxit=1` 与 `maxit=2` 两套锚点分别钉住。
+  口径：插补模型是标准化后的 OLS（先减均值除样本 sd 再解法方程，否则 age 与
+  LDL 量级差两个数量级、主元阈值会把正常数据判成共线），连续列加 N(0, σ²)
+  残差噪声（条件均值插补会把方差压小、p 值压低），共线预测变量逐个丢弃、
+  训练行不足退回观测均值并在 `method` 里标 `"mean"`；Rubin 合并给
+  W / B / T = W+(1+1/m)B、**Barnard–Rubin** df（ν=ν_old·ν_com/(ν_old+ν_com)）、
+  t / p / CI / λ / RIV，B=0 时退化为完整数据 df，df_com 未知时退化为 ν_old。
+  锚点：在 R 里**独立重写整条链**（同一 LCG、`lm.fit` 求系数、同样的抽样顺序），
+  60 例 × 5 列 / 24 个缺失格（含 4 行双缺失，逼出「用已插补值当预测变量」
+  这条路径）逐格对到 1e-9；Rubin 每个字段按 Rubin(1987)/Barnard–Rubin(1999)
+  的公式在 R 里重算；Φ⁻¹ 对 R 的 `qnorm` 在 1e-16 / 1e-100 / 1e-300 处差 < 4e-15。
+  门禁 `tests/mi_backends.sh` 已进 `make lib-backends`（23 个库，157 条断言）。
 - **`lib/mixed.lume` v0.1.0：线性混合模型（随机截距，REML / ML）**。补的是
   「同一批人量了多次」这一层——随访、双眼、多中心内的个体、重复实验孔，各行
   不独立，普通回归的 SE 会假小。七个入口分开给：`mx_groups(sid)` 归组、
@@ -264,6 +294,19 @@ All notable changes to Lume are documented here. The format follows
   但 p≤20 的常规回顾性队列纯 .lume 够用。**
 
 ### Known issues
+
+- **`get(矩阵, i, [])` 与 `get(get(矩阵, i, []), j, 默认)` 在文本 IR 后端生不出
+  合法 IR**（`%t = call i64 @lume_list_at_obj(...)` 之后当 `i8*` 用，
+  `clang` 报 `defined with type 'i64' but expected 'ptr'`；解释器与 libLLVM
+  后端都不报，所以只在 `make lib-backends` 里露头）。空列表默认值把返回类型推成
+  i64，行取出来就成了整数。绕法：用下标 `M[i]`（三后端都正常），或者把行先绑进
+  `let row: float[] = M[i]` 再 `get(row, j, 默认)`：
+
+  ```lume
+  let bad: float = get(get(M, 3, []), 1, 0.0);  // 文本 IR 后端编译失败
+  let row: float[] = M[3];
+  let ok: float = get(row, 1, 0.0);             // 三后端一致
+  ```
 
 - **从 map 里取标量必须走 `get(m, "k", 默认)`；`float(m["k"])` 与
   `let v: float = m["k"]` 在两个编译后端都过不去**。前者报
