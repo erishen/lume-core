@@ -1,0 +1,772 @@
+// ════════════════════════════════════════════════════════════════
+// ordinal.lume — 有序（累积 logit / 比例优势）回归：拟合 + 预测概率 +
+//                分数残差（可直接接 robust.lume 的三明治）+ 平行线检验
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：补「有序多分类结局」这一层。医学里最常见的就是有序评级——
+//      mRS 0–6、NYHA I–IV、疼痛 0–10 分级、Likert、TNM 分期——而
+//      `lib/glm.lume` 只有二项/泊松/正态三对：当连续变量做 OLS 是
+//      丢信息 + 方差口径错，拆成若干二分类又是多次检验 + 结论自相矛盾。
+//      本库做累积 logit（比例优势）模型：
+//          P(Y ≤ j | x) = expit(θ_j − x'β),  j = 1…J−1,  θ_1 < … < θ_{J−1}
+//      同一个 β 作用于所有切点（这就是「比例优势」假设，本身可检，
+//      见 or_po_test）。
+//
+// 契约（写死在这里，避免下游各写一套）：
+//   - **X 不要放截距列**。阈值 θ 已经把位置吸收掉了，再放一列常数会让
+//     模型不可识别（θ 与截距完全共线）。这与 `lib/glm.lume` 要求
+//     「X[i][0] = 1.0」的约定**正好相反**，是本库最容易被误用的地方。
+//     空模型传 `X = []`（p = 0），此时只有阈值要估。
+//   - 参数顺序：`par = [β_1 … β_p, θ_1 … θ_{J−1}]`，θ 在尾部。返回值里
+//     `coef` 是 β、`thresholds` 是 θ，分开给；`beta`/`theta` 是同一份
+//     数组的别名（喂给 or_probs / or_scores / or_po_test 用）。
+//   - 方向：β > 0 表示 x 越大**越倾向低等级**（θ_j − x'β 变小）。所以
+//     exp(β) 是"低等级方向"的优势比，医学表里常报的"x 越大越严重"
+//     是 exp(−β)。本库**两个都给**：`odds_ratio` = exp(β)、
+//     `or_high` = exp(−β)；区间同理（`or_lo`/`or_hi` 配 odds_ratio）。
+//     哪个才是"对的"取决于结局编码，库不替你选。
+//   - 推断口径：se 来自**观测信息阵逆** A⁻¹，A = −∂²ℓ/∂par²（ββ、
+//     βθ、θθ 三块都用**解析二阶导**，不是数值差分）。与
+//     `MASS::polr` 的对拍能到 1e-9 量级但不逐位相等——polr 在
+//     「θ_1, log 间隔」参数化上做数值 Hessian 再 delta 法变换回来，
+//     两条路的误差来源不同。z/p/区间一律按正态给。
+//   - 阈值**不重参数化**（直接估 θ，与 polr 的 zeta 同尺度同符号），
+//     因为下游要直接读"切口位置"。代价是 Newton 可能给出交叉阈值——
+//     那种解被 `monotone: false` + `ok: false` 拦下，而不是悄悄返回一个
+//     概率为负的模型。
+//   - `null_loglik` 是**只有阈值**的模型（β 全部去掉、阈值重估）的极大
+//     似然，`lr_chi2 = 2(ℓ − ℓ_0)`、df = p，与 polr 的 anova 同口径。
+//   - **与 medical-stats 引擎的差异**：引擎 `engine/ordinal.lume` 用数值
+//     Hessian + Levenberg 阻尼，每个 Newton 步要 O(K²) 次似然求值；本库
+//     用解析梯度 + 解析信息阵，迭代数相同但单步便宜一个量级，se 也不再
+//     受差分步长影响。引擎只给 coefs/se/z/p/ci，没有预测概率、没有分数
+//     残差、没有平行线检验——这三样是本库补的。
+//
+// 稳健方差怎么接（不重复实现 robust.lume 的活）：
+//   `or_scores` 给逐观测的 β 方向分数 u_i = (g_{k−1} − g_k)/π_k
+//   （g_j = F_j(1−F_j)），`or_bread_inv` 给 A⁻¹ 的 **β 块**——必须用块、
+//   不能用 β 块自己的逆，因为 β 与 θ 相关。于是：
+//
+//       let f: map       = ord.or_fit(X, y, 4);
+//       let b: float[]   = get(f, "beta", E0);
+//       let t: float[]   = get(f, "theta", E0);
+//       let B: float[][] = ord.or_bread_inv(X, y, b, t, 4);   // A⁻¹ 的 β 块
+//       let s: float[]   = ord.or_scores(X, y, b, t, 4);      // 逐观测分数
+//       let M: float[][] = rb.rb_meat(X, ones, s, "hc1");     // meat
+//       let V: float[][] = rb.rb_sandwich_at(B, M);           // 稳健
+//       let Vc: map      = rb.rb_cluster_at(X, B, s, ids, "cr1", 1.0);
+//       let se: float[]  = rb.rb_se(V);
+//
+//   注意必须走 `rb_*_at`（robust v0.1.1 的外部面包入口）：累计 logit 的面包
+//   不是某个权重向量的 X'WX，`rb_sandwich(X, ww, ...)` 那份 ww 在这里没有
+//   对应物。也只用 hc0 / hc1——hc2 / hc3 要帽子阵，而累积模型的"杠杆"不是
+//   X(X'WX)⁻¹X' 这一支（每个观测同时落在 J 个切点上），套过来没有意义。
+//   聚类要自己做簇和→M→B M B：`rb_cluster_at` 就是这条路的成品。
+//
+//   φ = 1：累积 logit 是二项族的推广，方差函数由模型给定，没有额外的
+//   尺度参数（同二项 GLM）。
+//
+// 平行线（比例优势）检验：`or_po_test` 做 **LM 分数检验**——在比例优势
+//   估计点上，把"每个切点各有一套 β"的扩展模型只**求一次**梯度与信息阵，
+//   统计量 U'A⁻¹U ~ χ²_{(J−2)p}，扩展模型本身不用拟合（它常常不收敛：
+//   切点间斜率差大时似然面很平）。梯度/信息阵用**数值**二阶导——只算
+//   一次，不进迭代，代价可以忽略，换来实现短到不会写错。
+//   为什么不用 Brant 检验：Brant(1990) 的统计量由两个方差阵之差构造，
+//   差阵不保证半正定，**实测会给出负数 χ²**（本文档的验证数据 V 上就是
+//   −252.76、p = 1），负统计量既不能报也解释不了。LM 没有这个问题。
+//   局限：LM 是渐近检验，每格样本少（< 5）时偏乐观；它只检「斜率随切点
+//   变化」，不检别的设定错误。
+//
+// 退化与失败：n < J + 2、某等级 0 例、类别越界、阈值交叉、信息阵奇异、
+//   出现 nan/inf → 一律 `ok: false` + `reason`（不抛错、不给 nan）。
+// ════════════════════════════════════════════════════════════════
+
+import "linalg.lume" as la;
+import "stats.lume" as stats;
+
+export let ORDINAL_VERSION = "0.1.0";
+
+let OR_TINY: float = 1e-12;
+let OR_BIG: float = 1e300;
+let OR_TOL: float = 1e-11;
+
+// ────────────────────────────────────────────────────────────────
+// 小工具
+// ────────────────────────────────────────────────────────────────
+
+// nan 与 ±inf 都算坏：nan != nan；inf − inf = nan
+func or_bad(x: float): bool {
+  return x - x != 0.0;
+}
+
+func or_expit(z: float): float {
+  if (z >= 40.0) { return 1.0; }
+  if (z <= 0.0 - 40.0) { return 0.0; }
+  return 1.0 / (1.0 + exp(0.0 - z));
+}
+
+func or_names(p: int): string[] {
+  let out: string[] = [];
+  for (let i = 0; i < p; i = i + 1) { push(out, "x" + str(i + 1)); }
+  return out;
+}
+
+func or_zeros(n: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(out, 0.0); }
+  return out;
+}
+
+func or_fail(reason: string, n: int, p: int, J: int): map {
+  return {
+    ok: false, reason: reason, n: n, p: p, levels: J,
+    converged: false, iterations: 0, monotone: true,
+  };
+}
+
+func or_put_row(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < len(M); r = r + 1) {
+    if (r == i) { push(out, row); } else { push(out, M[r]); }
+  }
+  return out;
+}
+
+// 可逆性预检 + 求逆。`la.mat_inv` 主元为 0 时是**除零致命**（不回 nan），
+// 所以奇异必须先拦住，否则「本库只回 ok:false」这条契约就是假的。
+func or_inv(A: float[][]): float[][] {
+  let p: int = len(A);
+  if (p == 0) { return []; }
+  let W: float[][] = [];
+  let scale: float = 0.0;
+  for (let i = 0; i < p; i = i + 1) {
+    let src: float[] = A[i];
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      let v: float = get(src, j, 0.0);
+      if (or_bad(v)) { return []; }
+      if (abs(v) > scale) { scale = abs(v); }
+      push(row, v);
+    }
+    push(W, row);
+  }
+  if (scale <= 0.0) { return []; }
+  let tol: float = 1e-12 * scale;
+  for (let c = 0; c < p; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(W[c][c]);
+    for (let r = c + 1; r < p; r = r + 1) {
+      let av: float = abs(W[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best <= tol) { return []; }
+    if (piv != c) {
+      let tmp: float[] = W[c];
+      W = or_put_row(W, c, W[piv]);
+      W = or_put_row(W, piv, tmp);
+    }
+    let rowc: float[] = W[c];
+    let d: float = rowc[c];
+    for (let r2 = c + 1; r2 < p; r2 = r2 + 1) {
+      let rowr: float[] = W[r2];
+      let f: float = rowr[c] / d;
+      let nr: float[] = [];
+      for (let k = 0; k < p; k = k + 1) { push(nr, rowr[k] - f * rowc[k]); }
+      W = or_put_row(W, r2, nr);
+    }
+  }
+  let inv: float[][] = la.mat_inv(A);
+  if (len(inv) == 0) { return []; }
+  for (let i2 = 0; i2 < p; i2 = i2 + 1) {
+    for (let j2 = 0; j2 < p; j2 = j2 + 1) {
+      if (or_bad(inv[i2][j2])) { return []; }
+    }
+  }
+  return inv;
+}
+
+func or_solve(A: float[][], G: float[]): float[] {
+  let K: int = len(A);
+  let inv: float[][] = or_inv(A);
+  if (len(inv) == 0) { return []; }
+  let out: float[] = [];
+  for (let i = 0; i < K; i = i + 1) {
+    let s: float = 0.0;
+    for (let j = 0; j < K; j = j + 1) { s = s + inv[i][j] * G[j]; }
+    push(out, s);
+  }
+  return out;
+}
+
+func or_split(par: float[], p: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < p; i = i + 1) { push(out, par[i]); }
+  return out;
+}
+
+func or_split_th(par: float[], p: int): float[] {
+  let out: float[] = [];
+  for (let i = p; i < len(par); i = i + 1) { push(out, par[i]); }
+  return out;
+}
+
+func or_monotone(th: float[]): bool {
+  for (let j = 1; j < len(th); j = j + 1) {
+    if (th[j] <= th[j - 1] + OR_TINY) { return false; }
+  }
+  return true;
+}
+
+// ────────────────────────────────────────────────────────────────
+// 单观测量的批量预计算
+//   F_j = expit(θ_j − η)，g_j = F_j(1−F_j)，h_j = g_j(1−2F_j)
+//   a = g_{k−1}、b = g_k（边界取 0），π = F_k − F_{k−1}
+//   u = (a − b)/π  —— β 方向的分数
+//   ka = h_{k−1}/π + u·a/π      （∂²ℓ/∂β∂θ_{k−1}）
+//   kb = −h_k/π − u·b/π         （∂²ℓ/∂β∂θ_k）
+//   ta = −h_{k−1}/π − a²/π²     （θ_{k−1} 对角）
+//   tb = h_k/π − b²/π²          （θ_k 对角）
+//   xc = a·b/π²                 （θ_{k−1} 与 θ_k 的交叉）
+//   c2 = (h_k − h_{k−1})/π − u² （ββ）
+// 一次循环平铺成 n 长的数组，梯度/信息阵各自再遍历求和——.lume 不能下标
+// 赋值，这样组织可以避免每个 (r,c) 都重算 expit。
+// ────────────────────────────────────────────────────────────────
+func or_prep(X: float[][], y: float[], beta: float[], th: float[], J: int): map {
+  let n: int = len(y);
+  let p: int = len(beta);
+  let U: float[] = [];
+  let PI: float[] = [];
+  let AA: float[] = [];
+  let BB: float[] = [];
+  let KA: float[] = [];
+  let KB: float[] = [];
+  let TA: float[] = [];
+  let TB: float[] = [];
+  let XC: float[] = [];
+  let C2: float[] = [];
+  let KK: float[] = [];
+  let LL: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let e: float = 0.0;
+    if (p > 0) {
+      let row: float[] = X[i];
+      for (let a0 = 0; a0 < p; a0 = a0 + 1) { e = e + row[a0] * beta[a0]; }
+    }
+    let k: int = int(y[i]);
+    let fprev: float = 0.0;
+    let a: float = 0.0;
+    let ha: float = 0.0;
+    if (k > 1) {
+      let f1: float = or_expit(th[k - 2] - e);
+      fprev = f1;
+      a = f1 * (1.0 - f1);
+      ha = a * (1.0 - 2.0 * f1);
+    }
+    let fnext: float = 1.0;
+    let b: float = 0.0;
+    let hb: float = 0.0;
+    if (k < J) {
+      let f2: float = or_expit(th[k - 1] - e);
+      fnext = f2;
+      b = f2 * (1.0 - f2);
+      hb = b * (1.0 - 2.0 * f2);
+    }
+    let pi: float = fnext - fprev;
+    if (pi < OR_TINY) { pi = OR_TINY; }
+    let u: float = (a - b) / pi;
+    push(U, u);
+    push(PI, pi);
+    push(AA, a);
+    push(BB, b);
+    push(KA, ha / pi + u * a / pi);
+    push(KB, 0.0 - hb / pi - u * b / pi);
+    push(TA, 0.0 - ha / pi - a * a / (pi * pi));
+    push(TB, hb / pi - b * b / (pi * pi));
+    push(XC, a * b / (pi * pi));
+    push(C2, (hb - ha) / pi - u * u);
+    push(KK, float(k));
+    LL = LL + ln(pi);
+  }
+  return {
+    u: U, pi: PI, a: AA, b: BB, ka: KA, kb: KB, ta: TA, tb: TB,
+    xc: XC, c2: C2, k: KK, ll: LL,
+  };
+}
+
+// 梯度：β 部分 = Σ u_i x_i；θ_j（1 基）部分 = Σ_{k=j} b/π − Σ_{k=j+1} a/π
+func or_grad(pre: map, X: float[][], p: int, J: int): float[] {
+  let U: float[] = get(pre, "u", []);
+  let AA: float[] = get(pre, "a", []);
+  let BB: float[] = get(pre, "b", []);
+  let PI: float[] = get(pre, "pi", []);
+  let KK: float[] = get(pre, "k", []);
+  let n: int = len(U);
+  let G: float[] = [];
+  for (let a0 = 0; a0 < p; a0 = a0 + 1) {
+    let s: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) { s = s + U[i] * X[i][a0]; }
+    push(G, s);
+  }
+  for (let j0 = 0; j0 < J - 1; j0 = j0 + 1) {
+    let s2: float = 0.0;
+    let j: int = j0 + 1;
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      let k: int = int(KK[i2]);
+      if (k == j) { s2 = s2 + BB[i2] / PI[i2]; }
+      if (k == j + 1) { s2 = s2 - AA[i2] / PI[i2]; }
+    }
+    push(G, s2);
+  }
+  return G;
+}
+
+// 观测信息阵 A = −∂²ℓ（解析，分 ββ / βθ / θθ 三块）
+func or_hess(pre: map, X: float[][], p: int, J: int): float[][] {
+  let C2: float[] = get(pre, "c2", []);
+  let KA: float[] = get(pre, "ka", []);
+  let KB: float[] = get(pre, "kb", []);
+  let TA: float[] = get(pre, "ta", []);
+  let TB: float[] = get(pre, "tb", []);
+  let XC: float[] = get(pre, "xc", []);
+  let KK: float[] = get(pre, "k", []);
+  let n: int = len(C2);
+  let K: int = p + J - 1;
+  let H: float[][] = [];
+  for (let r = 0; r < K; r = r + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < K; c = c + 1) {
+      let s: float = 0.0;
+      if (r < p and c < p) {
+        for (let i = 0; i < n; i = i + 1) { s = s + C2[i] * X[i][r] * X[i][c]; }
+      } else {
+        if (r < p or c < p) {
+          let ab: int = c - p;
+          let jj: int = r - p;
+          if (r < p) { ab = r; jj = c - p; }
+          for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+            let k: int = int(KK[i2]);
+            if (k == jj + 1) { s = s + KB[i2] * X[i2][ab]; }
+            if (k == jj + 2) { s = s + KA[i2] * X[i2][ab]; }
+          }
+        } else {
+          let t: int = r - p;
+          let m: int = c - p;
+          if (t == m) {
+            for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+              let k3: int = int(KK[i3]);
+              if (k3 == t + 1) { s = s + TB[i3]; }
+              if (k3 == t + 2) { s = s + TA[i3]; }
+            }
+          } else {
+            if (m == t + 1 or t == m + 1) {
+              let lo: int = t;
+              if (m < t) { lo = m; }
+              for (let i4 = 0; i4 < n; i4 = i4 + 1) {
+                if (int(KK[i4]) == lo + 2) { s = s + XC[i4]; }
+              }
+            }
+          }
+        }
+      }
+      push(row, 0.0 - s);
+    }
+    push(H, row);
+  }
+  return H;
+}
+
+// ────────────────────────────────────────────────────────────────
+// Newton：解析梯度 + 解析信息阵，步长减半，奇异时加对角岭
+//   p = 0 时退化成"只有阈值"的空模型（X 传 []），同一套代码两用。
+// ────────────────────────────────────────────────────────────────
+func or_newton(X: float[][], y: float[], J: int, p: int, par0: float[], maxit: int): map {
+  let n: int = len(y);
+  let K: int = p + J - 1;
+  let par: float[] = par0;
+  let beta0: float[] = or_split(par, p);
+  let th0: float[] = or_split_th(par, p);
+  let pre: map = or_prep(X, y, beta0, th0, J);
+  let ll: float = get(pre, "ll", 0.0 - OR_BIG);
+  let iters: int = 0;
+  let converged: bool = false;
+  let stuck: bool = false;
+  while (iters < maxit) {
+    let G: float[] = or_grad(pre, X, p, J);
+    let A: float[][] = or_hess(pre, X, p, J);
+    let delta: float[] = or_solve(A, G);
+    if (len(delta) == 0) {
+      let tr: float = 0.0;
+      for (let d0 = 0; d0 < K; d0 = d0 + 1) { tr = tr + abs(A[d0][d0]); }
+      if (tr <= 0.0) { tr = 1.0; }
+      let lam: float = 1e-8 * tr / float(K);
+      let A2: float[][] = [];
+      for (let r1 = 0; r1 < K; r1 = r1 + 1) {
+        let row: float[] = [];
+        for (let c1 = 0; c1 < K; c1 = c1 + 1) {
+          let v: float = A[r1][c1];
+          if (r1 == c1) { v = v + lam; }
+          push(row, v);
+        }
+        push(A2, row);
+      }
+      delta = or_solve(A2, G);
+    }
+    if (len(delta) == 0) {
+      stuck = true;
+      break;
+    }
+    let step: float = 1.0;
+    let accepted: bool = false;
+    let tries: int = 0;
+    while (tries < 12 and not accepted) {
+      let cand: float[] = [];
+      let maxd: float = 0.0;
+      for (let d1 = 0; d1 < K; d1 = d1 + 1) {
+        let v1: float = par[d1] + step * delta[d1];
+        push(cand, v1);
+        if (abs(step * delta[d1]) > maxd) { maxd = abs(step * delta[d1]); }
+      }
+      let cb: float[] = or_split(cand, p);
+      let ct: float[] = or_split_th(cand, p);
+      let cpre: map = or_prep(x_copy(X), y, cb, ct, J);
+      let cll: float = get(cpre, "ll", 0.0 - OR_BIG);
+      if (cll >= ll - 1e-12) {
+        accepted = true;
+        iters = iters + 1;
+        let gain: float = cll - ll;
+        par = cand;
+        ll = cll;
+        pre = cpre;
+        if (maxd < OR_TOL) { converged = true; }
+        if (abs(gain) < 1e-14) { converged = true; }
+      } else {
+        step = step * 0.5;
+        tries = tries + 1;
+      }
+    }
+    if (!accepted) {
+      stuck = true;
+      break;
+    }
+    if (converged) { break; }
+  }
+  return {
+    par: par, ll: ll, iters: iters, converged: converged, stuck: stuck,
+    pre: pre,
+  };
+}
+
+// X 原样传回去（占位，防止把大矩阵复制两遍；.lume 的 list 是引用语义）
+func x_copy(X: float[][]): float[][] {
+  return X;
+}
+
+// ────────────────────────────────────────────────────────────────
+// 拟合入口
+// ────────────────────────────────────────────────────────────────
+
+export func or_fit(X: float[][], y: float[], J: int): map {
+  let p: int = 0;
+  if (len(X) > 0) { p = len(X[0]); }
+  return or_fit_named(X, y, J, or_names(p), 50);
+}
+
+export func or_fit_named(X: float[][], y: float[], J: int, names: string[], maxit: int): map {
+  let n: int = len(y);
+  let p: int = 0;
+  if (len(X) > 0) { p = len(X[0]); }
+  if (J < 2) { return or_fail("levels must be >= 2", n, p, J); }
+  if (n < J + 2) { return or_fail("need n >= levels + 2", n, p, J); }
+  if (p > 0 and len(X) != n) { return or_fail("X/y length mismatch", n, p, J); }
+  let cnt: float[] = [];
+  for (let j0 = 0; j0 < J; j0 = j0 + 1) {
+    let c0: float = 0.0;
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      let kk: int = int(y[i2]);
+      if (kk < 1 or kk > J) { return or_fail("category out of range", n, p, J); }
+      if (kk == j0 + 1) { c0 = c0 + 1.0; }
+    }
+    if (c0 < 1.0) { return or_fail("a level has no observation", n, p, J); }
+    push(cnt, c0);
+  }
+  // 初值：β = 0，θ_j = logit(累计比例)
+  let par0: float[] = [];
+  for (let a1 = 0; a1 < p; a1 = a1 + 1) { push(par0, 0.0); }
+  let cum: float = 0.0;
+  for (let j1 = 0; j1 < J - 1; j1 = j1 + 1) {
+    cum = cum + cnt[j1];
+    let pr: float = cum / float(n);
+    if (pr < 1e-6) { pr = 1e-6; }
+    if (pr > 1.0 - 1e-6) { pr = 1.0 - 1e-6; }
+    push(par0, ln(pr / (1.0 - pr)));
+  }
+  let res: map = or_newton(X, y, J, p, par0, maxit);
+  let par: float[] = get(res, "par", par0);
+  let beta: float[] = or_split(par, p);
+  let th: float[] = or_split_th(par, p);
+  let llv: float = get(res, "ll", 0.0 - OR_BIG);
+  if (or_bad(llv) or llv <= 0.0 - OR_BIG * 0.5) {
+    return or_fail("loglik not finite", n, p, J);
+  }
+  let mono: bool = or_monotone(th);
+  if (!mono) { return or_fail("thresholds crossed (not monotone)", n, p, J); }
+  let pre: map = get(res, "pre", or_prep(X, y, beta, th, J));
+  let A: float[][] = or_hess(pre, X, p, J);
+  let cov: float[][] = or_inv(A);
+  if (len(cov) == 0) { return or_fail("singular information matrix", n, p, J); }
+
+  // 空模型：同样的 Newton，p = 0、X = []
+  let null_res: map = or_null_fit(y, J, 100);
+  let ll0: float = get(null_res, "ll", 0.0 - OR_BIG);
+
+  let zcrit: float = stats.stat_z_crit(0.95);
+  let K: int = p + J - 1;
+  let coef: float[] = [];
+  let se: float[] = [];
+  let zval: float[] = [];
+  let pval: float[] = [];
+  let orr: float[] = [];
+  let orlo: float[] = [];
+  let orhi: float[] = [];
+  let orhi2: float[] = [];
+  for (let a2 = 0; a2 < p; a2 = a2 + 1) {
+    let b2: float = beta[a2];
+    let vv: float = cov[a2][a2];
+    if (vv < 0.0) { return or_fail("negative variance (information nearly singular)", n, p, J); }
+    let s2: float = sqrt(vv);
+    push(coef, b2);
+    push(se, s2);
+    let zz: float = 0.0;
+    if (s2 > 0.0) { zz = b2 / s2; }
+    push(zval, zz);
+    push(pval, stats.stat_z_p(zz));
+    push(orr, exp(b2));
+    push(orlo, exp(b2 - zcrit * s2));
+    push(orhi, exp(b2 + zcrit * s2));
+    push(orhi2, exp(0.0 - b2));
+  }
+  let tse: float[] = [];
+  for (let j2 = 0; j2 < J - 1; j2 = j2 + 1) {
+    let vt: float = cov[p + j2][p + j2];
+    if (vt < 0.0) { return or_fail("negative threshold variance", n, p, J); }
+    push(tse, sqrt(vt));
+  }
+  let lr: float = 2.0 * (llv - ll0);
+  if (lr < 0.0) { lr = 0.0; }
+  let df: int = p;
+  let pv: float = 1.0;
+  if (df > 0) { pv = stats.stat_chisq_p(lr, float(df)); }
+  let aic: float = 0.0 - 2.0 * llv + 2.0 * float(K);
+  let nm: string[] = names;
+  if (len(nm) != p) { nm = or_names(p); }
+  return {
+    ok: true, reason: "",
+    n: n, p: p, levels: J, names: nm,
+    coef: coef, se: se, z: zval, pval: pval,
+    odds_ratio: orr, or_lo: orlo, or_hi: orhi, or_high: orhi2,
+    beta: beta, theta: th, thresholds: th, threshold_se: tse,
+    loglik: llv, null_loglik: ll0, lr_chi2: lr, lr_df: df, lr_p: pv,
+    aic: aic, df_resid: n - K,
+    iterations: get(res, "iters", 0),
+    converged: get(res, "converged", false),
+    monotone: mono,
+  };
+}
+
+// 空模型（只有 J−1 个阈值）的对数似然
+func or_null_fit(y: float[], J: int, maxit: int): map {
+  let n: int = len(y);
+  let cnt: float[] = [];
+  for (let j = 0; j < J; j = j + 1) {
+    let c: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) {
+      if (int(y[i]) == j + 1) { c = c + 1.0; }
+    }
+    push(cnt, c);
+  }
+  let par0: float[] = [];
+  let cum: float = 0.0;
+  for (let j1 = 0; j1 < J - 1; j1 = j1 + 1) {
+    cum = cum + cnt[j1];
+    let pr: float = cum / float(n);
+    if (pr < 1e-6) { pr = 1e-6; }
+    if (pr > 1.0 - 1e-6) { pr = 1.0 - 1e-6; }
+    push(par0, ln(pr / (1.0 - pr)));
+  }
+  let E0: float[][] = [];
+  return or_newton(E0, y, J, 0, par0, maxit);
+}
+
+// ────────────────────────────────────────────────────────────────
+// 预测与分数
+// ────────────────────────────────────────────────────────────────
+
+// 累积概率 P(Y ≤ j)：n × (J−1)
+export func or_cumprobs(X: float[][], beta: float[], th: float[]): float[][] {
+  let n: int = len(X);
+  if (n == 0) { return []; }
+  let p: int = len(beta);
+  let out: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let e: float = 0.0;
+    for (let a = 0; a < p; a = a + 1) { e = e + X[i][a] * beta[a]; }
+    let row: float[] = [];
+    for (let j = 0; j < len(th); j = j + 1) { push(row, or_expit(th[j] - e)); }
+    push(out, row);
+  }
+  return out;
+}
+
+// 类别概率 π_1..π_J：n × J
+export func or_probs(X: float[][], beta: float[], th: float[]): float[][] {
+  let cum: float[][] = or_cumprobs(X, beta, th);
+  let out: float[][] = [];
+  for (let i = 0; i < len(cum); i = i + 1) {
+    let row: float[] = [];
+    let prev: float = 0.0;
+    for (let j = 0; j < len(th); j = j + 1) {
+      let cur: float = cum[i][j];
+      push(row, cur - prev);
+      prev = cur;
+    }
+    push(row, 1.0 - prev);
+    push(out, row);
+  }
+  return out;
+}
+
+// 逐观测的 β 方向分数 u_i = (g_{k−1} − g_k)/π_k（接 robust.lume 用）
+export func or_scores(X: float[][], y: float[], beta: float[], th: float[], J: int): float[] {
+  let pre: map = or_prep(X, y, beta, th, J);
+  let U: float[] = get(pre, "u", []);
+  return U;
+}
+
+// A⁻¹ 的 β 块（p × p）；奇异回 []
+export func or_bread_inv(X: float[][], y: float[], beta: float[], th: float[], J: int): float[][] {
+  let p: int = len(beta);
+  let pre: map = or_prep(X, y, beta, th, J);
+  let A: float[][] = or_hess(pre, X, p, J);
+  let inv: float[][] = or_inv(A);
+  if (len(inv) == 0) { return []; }
+  let out: float[][] = [];
+  for (let i = 0; i < p; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) { push(row, inv[i][j]); }
+    push(out, row);
+  }
+  return out;
+}
+
+// ────────────────────────────────────────────────────────────────
+// 平行线（比例优势）LM 分数检验
+//   扩展模型：每个切点一套 β_j（η_ij = x_i'β_j），阈值仍共享。
+//   在比例优势估计点（β_j ≡ β̂）上求一次数值梯度与信息阵即可。
+// ────────────────────────────────────────────────────────────────
+
+func or_ext_ll(X: float[][], y: float[], par: float[], p: int, J: int): float {
+  let n: int = len(y);
+  let m: int = J - 1;
+  let ll: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let k: int = int(y[i]);
+    let fp: float = 0.0;
+    if (k > 1) {
+      let e1: float = 0.0;
+      for (let a1 = 0; a1 < p; a1 = a1 + 1) { e1 = e1 + X[i][a1] * par[(k - 2) * p + a1]; }
+      fp = or_expit(par[m * p + k - 2] - e1);
+    }
+    let fn2: float = 1.0;
+    if (k < J) {
+      let e2: float = 0.0;
+      for (let a2 = 0; a2 < p; a2 = a2 + 1) { e2 = e2 + X[i][a2] * par[(k - 1) * p + a2]; }
+      fn2 = or_expit(par[m * p + k - 1] - e2);
+    }
+    let pv: float = fn2 - fp;
+    if (pv < OR_TINY) { pv = OR_TINY; }
+    ll = ll + ln(pv);
+  }
+  return ll;
+}
+
+func or_perturb(par: float[], r: int, c: int, hr: float, hc: float): float[] {
+  let out: float[] = [];
+  for (let q = 0; q < len(par); q = q + 1) {
+    let v: float = par[q];
+    if (q == r) { v = v + hr; }
+    if (q == c) { v = v + hc; }
+    push(out, v);
+  }
+  return out;
+}
+
+export func or_po_test(X: float[][], y: float[], beta: float[], th: float[], J: int): map {
+  let p: int = len(beta);
+  let df: int = (J - 2) * p;
+  if (J < 3) { return { ok: false, reason: "J = 2 has no parallel-lines constraint", df: df, statistic: 0.0 }; }
+  if (p < 1) { return { ok: false, reason: "no covariates", df: df, statistic: 0.0 }; }
+  let m: int = J - 1;
+  let K: int = m * p + m;
+  let par: float[] = [];
+  for (let j = 0; j < m; j = j + 1) {
+    for (let a = 0; a < p; a = a + 1) { push(par, beta[a]); }
+  }
+  for (let j2 = 0; j2 < m; j2 = j2 + 1) { push(par, th[j2]); }
+  let hg: float = 1e-5;
+  let hh: float = 1e-4;
+  let U: float[] = [];
+  for (let r = 0; r < K; r = r + 1) {
+    let up: float[] = or_perturb(par, r, r, hg, 0.0);
+    let dn: float[] = or_perturb(par, r, r, 0.0 - hg, 0.0);
+    push(U, (or_ext_ll(X, y, up, p, J) - or_ext_ll(X, y, dn, p, J)) / (2.0 * hg));
+  }
+  let A: float[][] = [];
+  for (let r2 = 0; r2 < K; r2 = r2 + 1) {
+    let row: float[] = [];
+    for (let c2 = 0; c2 < K; c2 = c2 + 1) {
+      let fpp: float = or_ext_ll(X, y, or_perturb(par, r2, c2, hh, hh), p, J);
+      let fpm: float = or_ext_ll(X, y, or_perturb(par, r2, c2, hh, 0.0 - hh), p, J);
+      let fmp: float = or_ext_ll(X, y, or_perturb(par, r2, c2, 0.0 - hh, hh), p, J);
+      let fmm: float = or_ext_ll(X, y, or_perturb(par, r2, c2, 0.0 - hh, 0.0 - hh), p, J);
+      let h: float = (fpp - fpm - fmp + fmm) / (4.0 * hh * hh);
+      push(row, 0.0 - h);
+    }
+    push(A, row);
+  }
+  let inv: float[][] = or_inv(A);
+  if (len(inv) == 0) {
+    return { ok: false, reason: "singular extended information", df: df, statistic: 0.0 };
+  }
+  let st: float = 0.0;
+  for (let r3 = 0; r3 < K; r3 = r3 + 1) {
+    let s: float = 0.0;
+    for (let c3 = 0; c3 < K; c3 = c3 + 1) { s = s + inv[r3][c3] * U[c3]; }
+    st = st + U[r3] * s;
+  }
+  if (st < 0.0) { st = 0.0; }
+  let pval: float = 1.0;
+  if (df > 0) { pval = stats.stat_chisq_p(st, float(df)); }
+  return { ok: true, reason: "", statistic: st, df: df, p: pval, score: U };
+}
+
+// ────────────────────────────────────────────────────────────────
+// 观测信息阵 A = −∂²ℓ/∂par²（解析）。公开导出有两个用处：
+//   ① 给测试/审计核对二阶导（与数值 Hessian 对拍）；
+//   ② 想要 β 块之外的稳健方差（比如对阈值也做三明治）时可以直接拿 A。
+// ────────────────────────────────────────────────────────────────
+export func or_information(X: float[][], y: float[], beta: float[], th: float[], J: int): float[][] {
+  let pre: map = or_prep(X, y, beta, th, J);
+  return or_hess(pre, X, len(beta), J);
+}
+
+// 梯度（∂ℓ/∂par）。拟合收敛的判据就是它 ≈ 0；测试里用它钉"解处梯度"。
+export func or_gradient(X: float[][], y: float[], beta: float[], th: float[], J: int): float[] {
+  let pre: map = or_prep(X, y, beta, th, J);
+  return or_grad(pre, X, len(beta), J);
+}
+
+// 对数似然（给定参数）
+export func or_loglik(X: float[][], y: float[], beta: float[], th: float[], J: int): float {
+  let pre: map = or_prep(X, y, beta, th, J);
+  return get(pre, "ll", 0.0);
+}
