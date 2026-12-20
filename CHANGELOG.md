@@ -8,6 +8,24 @@ All notable changes to Lume are documented here. The format follows
 
 ### Added
 
+- **内嵌模块 API：`load_module_source` / `loader_exec_module` /
+  `loader_set_pre_entry`（加载器）**。补的是「模块可以不经文件」这一层：宿主
+  agent-httpd 的 `builtin://visits`（内嵌 DSL 访客统计）过去是宿主
+  `lang/loader.c` 里的一处 **fork**——为了它，宿主的加载器被标成 host_owned，
+  lume-core 的加载器因此永远同步不进去（`std:` 也就到不了宿主）。现在这三个
+  函数把那段能力收进上游：
+  `load_module_source(vm, "builtin://x", src, …)` 从内存加载并类型检查，
+  身份必须带 scheme（裸名字与路径无法区分，直接拒绝）；`loader_exec_module`
+  让调用方自己决定何时执行（宿主必须在 entry 之前跑，否则路由注册顺序反了）；
+  `loader_set_pre_entry(fn)` 是唯一的注入点，`loader_run` 在 entry 绑定之后、
+  顶层执行之前调用它，`--check` 不调用，且**不随 per-run 重置清空**（它是宿主
+  配置，不是单次运行状态）。
+  一处刻意的限制：内存模块没有目录，所以它内部的 **路径 import 会被拒绝**
+  （`... has no directory — import it as std:<name>`），而不是拿去对着进程 CWD
+  解析——否则一个名字键控的模块能悄悄读到任何文件；`std:` 在内存模块里照常可用。
+  回归：`tests/loader_hook.c`（`make loader-hook-test`，已挂进 `make test`）——
+  裸名被拒、路径 import 被拒、`--check` 不触发、钩子在 entry 之前执行、
+  `std:` 在内存模块里可解析、同一 VM 第二次 run 仍触发。
 - **`std:` 命名空间与 `LUME_LIB` 搜索路径（加载器）**。`import "std:stats" as s;`
   按**名字**在搜索路径里找 `lib/` 的库，而不是按引用文件的目录拼相对路径——
   在此之前，仓库外的程序（medical-stats 之类）要用上这些统计库，只有两条路：

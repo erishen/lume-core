@@ -406,33 +406,45 @@ static char *resolve_import(const char *from_dir, const char *rel,
 
 /* ---------- module loading ---------- */
 
-static int load_module(VM *vm, const char *path, char *errbuf, size_t errbuf_size);
+static int load_module_impl(VM *vm, const char *path, const char *source_in,
+                            char *errbuf, size_t errbuf_size);
 
 /* Collect N_IMPORT statements from a freshly parsed program into the module,
- * rewriting each node's path to its canonical absolute path. */
-static int collect_imports(VM *vm, Module *m, char *errbuf, size_t errbuf_size) {
+ * rewriting each node's path to its canonical absolute path.
+ *
+ * `dir` is the directory relative imports resolve against; NULL means the
+ * module has no directory (it was loaded from an in-memory source under a
+ * `scheme://name` identity), and then only `std:` imports are allowed — a
+ * name-keyed module must not be able to pull files off disk relative to
+ * whatever the process CWD happens to be. */
+static int collect_imports(VM *vm, Module *m, const char *dir,
+                           char *errbuf, size_t errbuf_size) {
     (void)vm; /* the loader rewrites import paths before any VM runs */
-    char *dir = path_dirname(m->path);
-    if (!dir) return -1;
     for (int i = 0; i < m->prog->as.program.count; i++) {
         Node *s = m->prog->as.program.stmts[i];
         if (s->type != N_IMPORT) continue;
         if (s->is_export) {
             snprintf(errbuf, errbuf_size, "line %zu: cannot 'export' an import",
                      s->line);
-            free(dir);
             return -1;
         }
         char *raw = unescape_path(s->as.imp.path, strlen(s->as.imp.path));
         if (!raw) {
             snprintf(errbuf, errbuf_size, "line %zu: malformed import path",
                      s->line);
-            free(dir);
+            return -1;
+        }
+        if (!dir && strncmp(raw, "std:", 4) != 0) {
+            snprintf(errbuf, errbuf_size,
+                     "line %zu: in-memory module '%s' imports '%s' by path, "
+                     "but it has no directory — import it as std:<name>",
+                     s->line, m->path, raw);
+            free(raw);
             return -1;
         }
         char *canon = resolve_import(dir, raw, errbuf, errbuf_size);
         free(raw);
-        if (!canon) { free(dir); return -1; }
+        if (!canon) return -1;
         /* rewrite the node so the interpreter can find the module. The node
          * borrows canon (no free of the arena-owned raw path — abandoned to
          * the reset); ownership of the malloc'd canon sits with the module's
@@ -442,7 +454,7 @@ static int collect_imports(VM *vm, Module *m, char *errbuf, size_t errbuf_size) 
                                   sizeof(char *) * ((size_t)m->import_count + 1));
         m->ns_names = realloc(m->ns_names,
                               sizeof(char *) * ((size_t)m->import_count + 1));
-        if (!m->import_paths || !m->ns_names) { free(dir); return -1; }
+        if (!m->import_paths || !m->ns_names) return -1;
         m->import_paths[m->import_count] = canon;
         /* Borrowed, not strdup'd: the parse arena reclaims imp.ns together
          * with the rest of the AST, and loader_free() only frees the two
@@ -450,7 +462,6 @@ static int collect_imports(VM *vm, Module *m, char *errbuf, size_t errbuf_size) 
         m->ns_names[m->import_count] = s->as.imp.ns;
         m->import_count++;
     }
-    free(dir);
     return 0;
 }
 
@@ -461,7 +472,11 @@ static Module *module_new(const char *path) {
     return m;
 }
 
-static int load_module(VM *vm, const char *path, char *errbuf, size_t errbuf_size) {
+/* Load one module. `source_in` non-NULL means the text came from memory (an
+ * embedded module under a `scheme://name` identity) instead of a file, and
+ * `dir_override` is then NULL — see collect_imports() for what that implies. */
+static int load_module_impl(VM *vm, const char *path, const char *source_in,
+                            char *errbuf, size_t errbuf_size) {
     Module *found = loader_find(vm, path);
     if (found) {
         if (found->loading) {
@@ -483,7 +498,8 @@ static int load_module(VM *vm, const char *path, char *errbuf, size_t errbuf_siz
     if (!m) { snprintf(errbuf, errbuf_size, "out of memory"); return -1; }
 
     size_t len = 0;
-    char *source = read_file(path, &len);
+    /* source_in != NULL: in-memory module (builtin), no file read. */
+    char *source = source_in ? strdup(source_in) : read_file(path, &len);
     if (!source) {
         snprintf(errbuf, errbuf_size, "cannot read %s", path);
         free(m->path);
@@ -515,11 +531,20 @@ static int load_module(VM *vm, const char *path, char *errbuf, size_t errbuf_siz
         return -1;
     }
 
-    if (collect_imports(vm, m, errbuf, errbuf_size) != 0) return -1;
+    if (source_in) {
+        if (collect_imports(vm, m, NULL, errbuf, errbuf_size) != 0) return -1;
+    } else {
+        char *dir = path_dirname(m->path);
+        if (!dir) { snprintf(errbuf, errbuf_size, "out of memory"); return -1; }
+        int rc = collect_imports(vm, m, dir, errbuf, errbuf_size);
+        free(dir);
+        if (rc != 0) return -1;
+    }
 
     /* depth-first: dependencies load + type-check first */
     for (int i = 0; i < m->import_count; i++) {
-        if (load_module(vm, m->import_paths[i], errbuf, errbuf_size) != 0)
+        if (load_module_impl(vm, m->import_paths[i], NULL, errbuf,
+                             errbuf_size) != 0)
             return -1;
     }
 
@@ -535,12 +560,35 @@ static int load_module(VM *vm, const char *path, char *errbuf, size_t errbuf_siz
     return 0;
 }
 
+/* Load a module whose text is already in memory — an embedded/builtin module
+ * (agent-httpd's `builtin://visits` is the reference consumer). `name` is the
+ * module's identity and registry key, so it must carry a scheme and must be
+ * stable across runs; it is also what relative imports inside the module are
+ * refused against (use `std:<name>` there). Loads + type-checks; execution is
+ * the caller's call (loader_exec_module), which is what lets an embedder run
+ * builtin modules before or after the entry script. */
+int load_module_source(VM *vm, const char *name, const char *source,
+                       char *errbuf, size_t errbuf_size) {
+    if (!name || !source) {
+        snprintf(errbuf, errbuf_size, "load_module_source: missing name/source");
+        return -1;
+    }
+    if (!strstr(name, "://")) {
+        snprintf(errbuf, errbuf_size,
+                 "load_module_source: name must carry a scheme (e.g. "
+                 "'builtin://x'), got '%s' — a bare name would be "
+                 "indistinguishable from a file path", name);
+        return -1;
+    }
+    return load_module_impl(vm, name, source, errbuf, errbuf_size);
+}
+
 /* ---------- execution (topological, once each) ---------- */
 
 /* forward from interp.c */
 void exec_module_top(VM *vm, Module *m);
 
-static int exec_module(VM *vm, Module *m, char *errbuf, size_t errbuf_size) {
+int loader_exec_module(VM *vm, Module *m, char *errbuf, size_t errbuf_size) {
     for (int i = 0; i < m->import_count; i++) {
         Module *dep = loader_find(vm, m->import_paths[i]);
         if (!dep) {
@@ -548,7 +596,7 @@ static int exec_module(VM *vm, Module *m, char *errbuf, size_t errbuf_size) {
                      m->import_paths[i]);
             return -1;
         }
-        if (exec_module(vm, dep, errbuf, errbuf_size) != 0) return -1;
+        if (loader_exec_module(vm, dep, errbuf, errbuf_size) != 0) return -1;
     }
     if (m->executed) return 0;
     if (!m->env) {
@@ -609,6 +657,16 @@ void loader_free(VM *vm) {
 
 /* ---------- public entry ---------- */
 
+/* Embedder's injection point: runs after the entry module is bound but before
+ * its top level executes, so a builtin module can register its routes first
+ * (and the entry script, if it re-registers them, collides loudly instead of
+ * silently shadowing). One slot: an embedder with two builtins composes them
+ * in one callback. Not cleared by loader_run — it is host configuration, not
+ * per-run state. */
+static LoaderPreEntryFn g_pre_entry = NULL;
+
+void loader_set_pre_entry(LoaderPreEntryFn fn) { g_pre_entry = fn; }
+
 int loader_run(VM *vm, const char *entry_path, bool check_only,
                char *errbuf, size_t errbuf_size) {
     if (errbuf && errbuf_size) errbuf[0] = '\0';
@@ -637,7 +695,7 @@ int loader_run(VM *vm, const char *entry_path, bool check_only,
         return 1;
     }
 
-    if (load_module(vm, canon, errbuf, errbuf_size) != 0) return 1;
+    if (load_module_impl(vm, canon, NULL, errbuf, errbuf_size) != 0) return 1;
     if (check_only) return 0;
 
     Module *entry = loader_find(vm, canon);
@@ -645,6 +703,7 @@ int loader_run(VM *vm, const char *entry_path, bool check_only,
      * builtins seeded by bridge_seed_builtins stay visible */
     entry->env = vm->globals;
     entry->is_entry = true;   /* only its `main()` call sets the exit status */
-    if (exec_module(vm, entry, errbuf, errbuf_size) != 0) return 1;
+    if (g_pre_entry && g_pre_entry(vm, errbuf, errbuf_size) != 0) return 1;
+    if (loader_exec_module(vm, entry, errbuf, errbuf_size) != 0) return 1;
     return 0;
 }

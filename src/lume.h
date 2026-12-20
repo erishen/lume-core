@@ -651,6 +651,26 @@ int loader_run(VM *vm, const char *entry_path, bool check_only,
                char *errbuf, size_t errbuf_size);
 /* Registry lookup by canonical path; NULL if not loaded. */
 Module *loader_find(VM *vm, const char *canon_path);
+
+/* Embedded modules: text that never lived in a file (agent-httpd's
+ * `builtin://visits` is the reference consumer). `name` is the identity and
+ * the registry key, so it must carry a scheme ("builtin://x") — a bare name
+ * would be indistinguishable from a path. Relative imports are refused inside
+ * such a module (there is no directory to resolve them against); `std:` works.
+ * Loads + type-checks only; run it with loader_exec_module(). */
+int load_module_source(VM *vm, const char *name, const char *source,
+                       char *errbuf, size_t errbuf_size);
+
+/* Execute a loaded module (and its dependencies) now. loader_run does this for
+ * the entry script; an embedder calls it directly for a builtin module. */
+int loader_exec_module(VM *vm, Module *m, char *errbuf, size_t errbuf_size);
+
+/* Pre-entry injection point: called by loader_run after the entry module is
+ * bound, before its top level runs (never in --check mode). Returns 0 to
+ * continue, nonzero to abort the run. Host configuration: it survives
+ * loader_run's per-run reset, since the embedder sets it once at startup. */
+typedef int (*LoaderPreEntryFn)(VM *vm, char *errbuf, size_t errbuf_size);
+void loader_set_pre_entry(LoaderPreEntryFn fn);
 /* Tear the loader down: every module, its AST, its export table and the
  * registry array. Safe to call twice; run it before vm_free() (modules and
  * the AST they own can still be reached through VM roots). */
