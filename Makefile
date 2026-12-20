@@ -1251,7 +1251,7 @@ print-parity: all
 	@chmod +x tests/print_backends.sh && LUME_BIN=./$(TARGET) ./tests/print_backends.sh
 
 lib-backends: all
-	@for s in sci linalg optim pde ml pinn blas dist stats survival glm cmprisk samplesize agreement iptw rcs nri mixed mi robust ordinal paired psm subgroup pcor complex sig graph collide; do \
+	@for s in sci linalg optim pde ml pinn blas dist stats survival glm cmprisk samplesize agreement iptw rcs nri mixed mi robust ordinal paired psm subgroup pcor bland complex sig graph collide; do \
 	  bash tests/$${s}_backends.sh || exit 1; \
 	done
 

@@ -1,0 +1,434 @@
+// bland.lume — Bland–Altman 一致性分析（纯数接口，无 IO）。
+//
+// 两种测量方法 / 两台设备 / 两个评估者在同一批受试者身上的读数能不能直接互换？
+// 配对 t 检验只答「有没有系统偏倚」，答不了「个体层面的差异有多大」；
+// Bland–Altman 同时给三件东西：
+//   ① bias   差值均数（系统偏倚）
+//   ② LoA    一致性界限 = bias ± 1.96·SD（约 95% 的个体差值落在这条带里）
+//   ③ 界限本身也是估计值 —— LoA 的 95%CI（SE ≈ √(3·SD²/n)），样本小的时候带宽很宽
+// 再加两个诊断：**比例偏倚**（差值对均值的回归斜率显著≠0 → 差值随测量水平变，
+// 简单 LoA 不够用）与 **非参数 LoA**（差值偏态/有极端值时用 2.5/97.5 百分位）。
+//
+// 判定「可互换」的常见门槛（写论文/标书时按临床先验定，别照抄）：
+// LoA 上下限都落在事先规定的「临床可接受差异」之内，且偏倚的 95%CI 不含 0
+// （含 0 说明无系统偏倚），回归斜率不显著。三者缺一都不能说可互换。
+//
+// 口径（与 medical-stats `engine/bland.lume` 一致，锚点逐位对上）：
+//   - 三处都是**样本**SD（n−1），bias 的 SE = SD/√n、df = n−1；
+//   - LoA 的乘数固定 1.96（Bland & Altman 的惯例值，不是 t 分位、也不随 level 变）；
+//     `level` 只控制 bias 的 CI 与 LoA 各界限的 CI（那里用 t 分位）；
+//   - LoA 的 SE 用 √(3·SD²/n)，这是「界限也是估计量」的一阶近似，
+//     它不含 bias 的不确定性交叉项，所以上下界限的 CI 是**独立**给的，不是联合区间；
+//   - 百分比口径 100·d/mean 在 mean 贴近 0 时无意义 → 有任何一个 |mean| < 1e-6 就整块不给（不是逐行丢）。
+//
+// 输入是**已经对齐、已经洗干净**的两列等长数值：listwise 删除、缺失行剔除、字符串解析
+// 都属于调用方的事（引擎里由 csv + 列选择做），本库不碰。
+
+import "stats.lume" as stats;
+
+export let BLAND_VERSION = "0.1.0";
+
+// 差值完全相同（SD=0）时 LoA 退化成一条线：此时乘数毫无意义，
+// 也不该假装能给出界限的区间。判据用绝对阈值而不是 `== 0`。
+let BA_TINY: float = 1e-12;
+// 百分比口径要求 mean 不贴近 0。
+let BA_MIN_MEAN: float = 1e-6;
+// Bland & Altman 的惯例乘数。
+let BA_Z: float = 1.96;
+
+func ba_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+func ba_level_ok(level: float): bool {
+  return level > 0.5 and level < 1.0;
+}
+
+// 把两列测量值折成「均值轴 / 差值轴」——Bland–Altman 图的横纵坐标。
+//
+// 差值口径固定 d = a − b：约定 a 是参照方法/金标准、b 是被检验的方法，
+// 于是正的 bias 表示「被检验方法读得偏低」。反了会让 bias 的符号解释反掉，
+// 这是这类分析最常见的口诀错误，所以只提供这一种顺序，不给你 swap。
+export func ba_pairs(a: float[], b: float[]): map {
+  let n: int = len(a);
+  if (len(b) != n) {
+    return ba_fail("a and b must have the same length", n);
+  }
+  if (n < 3) {
+    return ba_fail("need at least 3 paired observations", n);
+  }
+  let diffs: float[] = [];
+  let avg: float[] = [];
+  let sa: float = 0.0;
+  let sb: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let va: float = a[i];
+    let vb: float = b[i];
+    push(diffs, va - vb);
+    push(avg, (va + vb) / 2.0);
+    sa = sa + va;
+    sb = sb + vb;
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "mean_a": sa / float(n),
+    "mean_b": sb / float(n),
+    "diffs": diffs,
+    "avg": avg
+  };
+}
+
+// 系统偏倚 bias 及其 95%CI（配对差值的单样本 t）。
+//
+// `se_kind` 恒为 "paired" —— 同一批受试者身上的两次读数，差值天然配对，
+// 不该用两独立样本的 SE（那会把个体间变异算进误差，区间虚胖）。
+export func ba_bias(a: float[], b: float[], level: float): map {
+  let n: int = len(a);
+  if (not ba_level_ok(level)) {
+    return ba_fail("level must be strictly between 0.5 and 1", n);
+  }
+  let pr: map = ba_pairs(a, b);
+  if (not get(pr, "ok", false)) {
+    return pr;
+  }
+  let diffs: float[] = get(pr, "diffs", []);
+  let nn: int = int(get(pr, "n", 0));
+  let bias: float = stats.stat_mean(diffs);
+  let sd: float = stats.stat_sd(diffs);
+  let se: float = sd / sqrt(float(nn));
+  let df: float = float(nn - 1);
+  let out: map = {
+    "ok": true,
+    "n": nn,
+    "bias": bias,
+    "sd_diff": sd,
+    "se": se,
+    "df": df,
+    "level": level,
+    "se_kind": "paired"
+  };
+  if (sd > BA_TINY) {
+    let t: float = bias / se;
+    let tc: float = stats.stat_t_ppf(1.0 - level, df);
+    put(out, "t", t);
+    put(out, "p", stats.stat_t_p(t, df));
+    put(out, "t_crit", tc);
+    put(out, "ci_low", bias - tc * se);
+    put(out, "ci_high", bias + tc * se);
+  } else {
+    put(out, "note", "all differences identical (SD=0): no t test, no interval");
+  }
+  return out;
+}
+
+// 一致性界限 LoA = bias ± 1.96·SD，连同**界限自己的** 95%CI。
+//
+// 两条界限的 CI 是分别给的、不是联合区间：SE ≈ √(3·SD²/n) 是一阶近似，
+// 它把 bias 与 SD 的不确定性揉在一起，样本量小时会明显偏窄——
+// 所以看「LoA 是否落在临床可接受范围内」时，用 `loa_high_ci_high` 这种**更宽的一端**
+// 去比，才不会被点估计骗过去。
+export func ba_loa(a: float[], b: float[], level: float): map {
+  let n: int = len(a);
+  if (not ba_level_ok(level)) {
+    return ba_fail("level must be strictly between 0.5 and 1", n);
+  }
+  let bs: map = ba_bias(a, b, level);
+  if (not get(bs, "ok", false)) {
+    return bs;
+  }
+  let nn: int = int(get(bs, "n", 0));
+  let bias: float = get(bs, "bias", 0.0);
+  let sd: float = get(bs, "sd_diff", 0.0);
+  let df: float = get(bs, "df", 0.0);
+  let out: map = {
+    "ok": true,
+    "n": nn,
+    "bias": bias,
+    "sd_diff": sd,
+    "loa_mult": BA_Z
+  };
+  if (sd <= BA_TINY) {
+    put(out, "ok", false);
+    put(out, "reason", "all differences identical (SD=0): LoA degenerates to a single line");
+    return out;
+  }
+  let lo: float = bias - BA_Z * sd;
+  let hi: float = bias + BA_Z * sd;
+  let loa_se: float = sqrt(3.0 * sd * sd / float(nn));
+  let tc: float = stats.stat_t_ppf(1.0 - level, df);
+  put(out, "loa_low", lo);
+  put(out, "loa_high", hi);
+  put(out, "loa_se", loa_se);
+  put(out, "loa_low_ci_low", lo - tc * loa_se);
+  put(out, "loa_low_ci_high", lo + tc * loa_se);
+  put(out, "loa_high_ci_low", hi - tc * loa_se);
+  put(out, "loa_high_ci_high", hi + tc * loa_se);
+
+  // 落在带外的比例：理论上约 5%。明显偏高说明差值偏态、或方差随测量水平变化。
+  let pr: map = ba_pairs(a, b);
+  let diffs: float[] = get(pr, "diffs", []);
+  let outside: int = 0;
+  for (let i = 0; i < nn; i = i + 1) {
+    let dd: float = diffs[i];
+    if (dd < lo or dd > hi) {
+      outside = outside + 1;
+    }
+  }
+  put(out, "n_outside", outside);
+  put(out, "pct_outside", 100.0 * float(outside) / float(nn));
+  return out;
+}
+
+// 比例偏倚：差值 d 对均值 m 的 OLS 斜率。斜率显著≠0 ⇒ 差值随测量水平变化，
+// 「一条固定的 ±1.96·SD 带」就不再成立（Bland & Altman 1986 的经典教训）。
+//
+// 斜率符号容易读反：slope < 0 意味着**测量水平越高、a−b 越小**（b 相对读得越高），
+// 应该回原始数据画散点确认，别只看 p。
+export func ba_prop_bias(a: float[], b: float[]): map {
+  let n: int = len(a);
+  let pr: map = ba_pairs(a, b);
+  if (not get(pr, "ok", false)) {
+    return pr;
+  }
+  let diffs: float[] = get(pr, "diffs", []);
+  let avg: float[] = get(pr, "avg", []);
+  let nn: int = int(get(pr, "n", 0));
+  if (nn < 3) {
+    return ba_fail("proportional bias needs at least 3 pairs", nn);
+  }
+  let mx: float = stats.stat_mean(avg);
+  let md: float = stats.stat_mean(diffs);
+  let sxx: float = 0.0;
+  let sxy: float = 0.0;
+  for (let i = 0; i < nn; i = i + 1) {
+    let dx: float = avg[i] - mx;
+    sxx = sxx + dx * dx;
+    sxy = sxy + dx * (diffs[i] - md);
+  }
+  if (sxx <= BA_TINY) {
+    return ba_fail("mean axis is constant: proportional bias undefined", nn);
+  }
+  let slope: float = sxy / sxx;
+  let intercept: float = md - slope * mx;
+  let sse: float = 0.0;
+  for (let i2 = 0; i2 < nn; i2 = i2 + 1) {
+    let fit: float = intercept + slope * avg[i2];
+    let res: float = diffs[i2] - fit;
+    sse = sse + res * res;
+  }
+  let df: float = float(nn - 2);
+  let slope_se: float = sqrt(sse / df / sxx);
+  let out: map = {
+    "ok": true,
+    "n": nn,
+    "slope": slope,
+    "intercept": intercept,
+    "slope_se": slope_se,
+    "df": df
+  };
+  if (slope_se > 0.0) {
+    let tt: float = slope / slope_se;
+    put(out, "slope_t", tt);
+    put(out, "slope_p", stats.stat_t_p(tt, df));
+  } else {
+    put(out, "slope_t", 0.0);
+    put(out, "slope_p", 1.0);
+  }
+  return out;
+}
+
+// 方差齐性线索：|差值| 与测量水平 m 的 Spearman 相关。
+// rho 显著>0 表示「读数越高、差值越散」，这也让固定宽度的 LoA 不成立。
+// 用 Spearman 而不是 Pearson：|d| 的分布右偏、还可能有极端值。
+export func ba_hetero(a: float[], b: float[]): map {
+  let n: int = len(a);
+  let pr: map = ba_pairs(a, b);
+  if (not get(pr, "ok", false)) {
+    return pr;
+  }
+  let diffs: float[] = get(pr, "diffs", []);
+  let avg: float[] = get(pr, "avg", []);
+  let nn: int = int(get(pr, "n", 0));
+  if (nn < 4) {
+    return ba_fail("heteroscedasticity check needs at least 4 pairs", nn);
+  }
+  let absd: float[] = [];
+  for (let i = 0; i < nn; i = i + 1) {
+    push(absd, abs(diffs[i]));
+  }
+  let rho: float = stats.stat_spearman(absd, avg);
+  let out: map = {
+    "ok": true,
+    "n": nn,
+    "rho": rho
+  };
+  let df: float = float(nn - 2);
+  if (abs(rho) < 1.0) {
+    let tt: float = rho * sqrt(df / (1.0 - rho * rho));
+    put(out, "t", tt);
+    put(out, "p", stats.stat_t_p(tt, df));
+    put(out, "df", df);
+  } else {
+    put(out, "p", 0.0);
+  }
+  return out;
+}
+
+// 非参数 LoA：差值的 `tail/2` 与 `1−tail/2` 分位（默认 tail=0.05 → 2.5/97.5）。
+// 差值偏态或有极端值时用它替代 bias±1.96·SD；两套一起给，让读者看到差多少。
+export func ba_nonparam(a: float[], b: float[], tail: float): map {
+  let n: int = len(a);
+  if (tail <= 0.0 or tail >= 0.5) {
+    return ba_fail("tail must be in (0, 0.5) — 0.05 gives the 2.5/97.5 percentiles", n);
+  }
+  let pr: map = ba_pairs(a, b);
+  if (not get(pr, "ok", false)) {
+    return pr;
+  }
+  let diffs: float[] = get(pr, "diffs", []);
+  let nn: int = int(get(pr, "n", 0));
+  return {
+    "ok": true,
+    "n": nn,
+    "tail": tail,
+    "np_low": stats.stat_quantile(diffs, tail / 2.0),
+    "np_high": stats.stat_quantile(diffs, 1.0 - tail / 2.0)
+  };
+}
+
+// 百分比差值口径：100·d/mean，用于测量值跨数量级（浓度、滴度、酶活）的场景。
+// 目的是让 LoA 不被大值主导；代价是 mean 贴近 0 时爆炸，所以整块按阈值放弃。
+export func ba_pct(a: float[], b: float[], level: float): map {
+  let n: int = len(a);
+  if (not ba_level_ok(level)) {
+    return ba_fail("level must be strictly between 0.5 and 1", n);
+  }
+  let pr: map = ba_pairs(a, b);
+  if (not get(pr, "ok", false)) {
+    return pr;
+  }
+  let diffs: float[] = get(pr, "diffs", []);
+  let avg: float[] = get(pr, "avg", []);
+  let nn: int = int(get(pr, "n", 0));
+  for (let i = 0; i < nn; i = i + 1) {
+    if (abs(avg[i]) < BA_MIN_MEAN) {
+      return ba_fail("some pair has |mean| < 1e-6: percent differences are unbounded", nn);
+    }
+  }
+  let pd: float[] = [];
+  for (let i2 = 0; i2 < nn; i2 = i2 + 1) {
+    push(pd, 100.0 * diffs[i2] / avg[i2]);
+  }
+  let pb: float = stats.stat_mean(pd);
+  let ps: float = stats.stat_sd(pd);
+  let out: map = {
+    "ok": true,
+    "n": nn,
+    "pct_bias": pb,
+    "pct_sd": ps,
+    "pct_loa_low": pb - BA_Z * ps,
+    "pct_loa_high": pb + BA_Z * ps
+  };
+  // 百分比口径的偏倚也能做单样本 t（对 0），顺手给出来，省一次调用。
+  if (ps > BA_TINY) {
+    let se: float = ps / sqrt(float(nn));
+    let df: float = float(nn - 1);
+    let tt: float = pb / se;
+    put(out, "pct_t", tt);
+    put(out, "pct_p", stats.stat_t_p(tt, df));
+  }
+  return out;
+}
+
+// 一次给全：bias / LoA / 比例偏倚 / 异方差线索 / 非参数 LoA / 百分比口径。
+// 各部分独立成败——某一块不成立（比如 SD=0 或 mean 近 0）只丢那一块，
+// 其余照给，并在 `missing` 里列出没给的块名，避免调用方以为「没这个字段 = 值等于 0」。
+export func ba_report(a: float[], b: float[], level: float): map {
+  let n: int = len(a);
+  let pr: map = ba_pairs(a, b);
+  if (not get(pr, "ok", false)) {
+    return pr;
+  }
+  let out: map = {
+    "ok": true,
+    "n": get(pr, "n", 0),
+    "mean_a": get(pr, "mean_a", 0.0),
+    "mean_b": get(pr, "mean_b", 0.0),
+    "level": level,
+    "loa_mult": BA_Z
+  };
+  let missing: string[] = [];
+
+  let bs: map = ba_bias(a, b, level);
+  if (get(bs, "ok", false)) {
+    put(out, "bias", get(bs, "bias", 0.0));
+    put(out, "sd_diff", get(bs, "sd_diff", 0.0));
+    put(out, "se", get(bs, "se", 0.0));
+    put(out, "df", get(bs, "df", 0.0));
+    if (get(bs, "sd_diff", 0.0) > BA_TINY) {
+      put(out, "t", get(bs, "t", 0.0));
+      put(out, "p", get(bs, "p", 1.0));
+      put(out, "ci_low", get(bs, "ci_low", 0.0));
+      put(out, "ci_high", get(bs, "ci_high", 0.0));
+    }
+  } else {
+    return bs;
+  }
+
+  let lo: map = ba_loa(a, b, level);
+  if (get(lo, "ok", false)) {
+    put(out, "loa_low", get(lo, "loa_low", 0.0));
+    put(out, "loa_high", get(lo, "loa_high", 0.0));
+    put(out, "loa_se", get(lo, "loa_se", 0.0));
+    put(out, "loa_low_ci_low", get(lo, "loa_low_ci_low", 0.0));
+    put(out, "loa_low_ci_high", get(lo, "loa_low_ci_high", 0.0));
+    put(out, "loa_high_ci_low", get(lo, "loa_high_ci_low", 0.0));
+    put(out, "loa_high_ci_high", get(lo, "loa_high_ci_high", 0.0));
+    put(out, "n_outside", get(lo, "n_outside", 0));
+    put(out, "pct_outside", get(lo, "pct_outside", 0.0));
+  } else {
+    push(missing, "loa");
+  }
+
+  let pb: map = ba_prop_bias(a, b);
+  if (get(pb, "ok", false)) {
+    put(out, "slope", get(pb, "slope", 0.0));
+    put(out, "intercept", get(pb, "intercept", 0.0));
+    put(out, "slope_se", get(pb, "slope_se", 0.0));
+    put(out, "slope_t", get(pb, "slope_t", 0.0));
+    put(out, "slope_p", get(pb, "slope_p", 1.0));
+  } else {
+    push(missing, "prop_bias");
+  }
+
+  let he: map = ba_hetero(a, b);
+  if (get(he, "ok", false)) {
+    put(out, "hetero_rho", get(he, "rho", 0.0));
+    put(out, "hetero_p", get(he, "p", 1.0));
+  } else {
+    push(missing, "hetero");
+  }
+
+  let npr: map = ba_nonparam(a, b, 0.05);
+  if (get(npr, "ok", false)) {
+    put(out, "np_low", get(npr, "np_low", 0.0));
+    put(out, "np_high", get(npr, "np_high", 0.0));
+  } else {
+    push(missing, "nonparam");
+  }
+
+  let pc: map = ba_pct(a, b, level);
+  if (get(pc, "ok", false)) {
+    put(out, "pct_bias", get(pc, "pct_bias", 0.0));
+    put(out, "pct_sd", get(pc, "pct_sd", 0.0));
+    put(out, "pct_loa_low", get(pc, "pct_loa_low", 0.0));
+    put(out, "pct_loa_high", get(pc, "pct_loa_high", 0.0));
+  } else {
+    push(missing, "pct");
+  }
+
+  // 1=LoA 2=比例偏倚 3=异方差 4=非参数 LoA 5=百分比口径
+  put(out, "missing", missing);
+  return out;
+}

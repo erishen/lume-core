@@ -7,6 +7,22 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/bland.lume` v0.1.0：Bland–Altman 一致性分析**。
+  `engine/bland.lume`（208 行）从 CSV 口径搬到纯数接口，调用方只管把两列洗干净、对齐。
+  `ba_pairs`（均值轴/差值轴）、`ba_bias`（偏倚 + 配对 t 的 CI）、
+  `ba_loa`（1.96·SD 界限 + 界限自己的 CI + 带外比例）、`ba_prop_bias`（差值对均值的 OLS）、
+  `ba_hetero`（|差值| 与水平的 Spearman）、`ba_nonparam`（2.5/97.5 百分位）、
+  `ba_pct`（100·d/mean），外加 `ba_report` 一次给全。
+  `ba_report` 的 `missing` 是特意设计的：某块退化（SD=0、|mean|≈0）时只丢那一块并列出名字，
+  否则「读不到字段」会被下游当成「值等于 0」——这类静默在临床报告里很危险。
+  三处口径写进头注与 docs：LoA 乘数恒为 1.96（`level` 只管 CI，那里用 t 分位）；
+  两条界限的 CI 是分别给的、不是联合置信带；百分比口径按「任何一个 |mean| < 1e-6 就整块放弃」。
+  锚点：R 4.5.2、n=120、参考法 vs 便携设备，数据故意同时带系统偏倚、比例偏倚与异方差；
+  bias −1.4769（t −42.18、CI −1.5462..−1.4076）、LoA −2.2287..−0.7252（带外 5%）、
+  斜率 −0.0783（p 2.84e−5）、ρ 0.2932、非参数 LoA −2.202/−0.817、百分比 bias −22.57%。
+  斜率与 t 另用 `glm(d ~ 1 + m)` 交叉验证到 1e-10——OLS 与 IRLS 两条独立路线同一批数据。
+  门禁 `tests/bland_backends.sh` 已进 `make lib-backends`（30 个库，83 条断言）。
+  明说没做的：LoA 的联合置信带、重复测量方差分解、ICC 路线（那是 `agreement.lume`）。
 - **`lib/pcor.lume` v0.1.0：偏相关 / 半偏相关（控制协变量后的相关）**。
   引擎 `engine/partial.lume`（250 行，listwise + 自带求逆）的核心搬到纯数接口：
   `pc_corr`（零阶）、`pc_partial`（偏相关，k 个控制变量）、`pc_semipartial`（半偏）、
