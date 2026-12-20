@@ -1,0 +1,439 @@
+// ════════════════════════════════════════════════════════════════
+// iptw.lume — 倾向评分加权（IPTW）：倾向评分 / 权重 / 平衡诊断 / 加权效应
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：观察性数据里「两组本来不可比」时，用倾向评分把两组的协变量分布拉平。
+//      **不做 CSV 解析、不做分组编码、不做因子展开**：输入一律是数组
+//      （协变量矩阵 n×p 由调用方编好，分类变量先展成哑变量）。
+//
+// 五件事，分开给，不合成一个黑盒：
+//   1. `ipt_ps(X, a)`      倾向评分 = logistic 回归拟合值（直接复用 lib/glm.lume，
+//                          截距由本库加，因为「PS 模型必须有截距」不是可选项）
+//   2. `ipt_weights(ps, a, estimand, trim_pct)`  权重 + 截尾 + 有效样本量
+//   3. `ipt_balance(X, a, w, names)`             加权前后每个协变量的 SMD
+//   4. `ipt_effect(y, a, w)`                     加权组间差 + HC0 sandwich SE（连续结局）
+//   5. `ipt_effect_or(y, a, w)`                  加权 logistic 的 OR + 稳健区间（二值结局），
+//                          顺带给加权风险差与两臂风险
+//
+// 口径（写死在这里，别的地方各写一套就会对不上）：
+//   - ATE（稳定化）：处理组 p_t/ê、对照组 (1−p_t)/(1−ê)，p_t = n_t/n；
+//     不稳定的原始 1/ê 与 1/(1−ê) 在多组权重和上会放大到 n，稳定化后均值≈1，
+//     两者点估计相同、只有方差尺度不同。
+//   - ATT：处理组 1、对照组 ê/(1−ê)——「处理组的平均处理效应」，对照组权重
+//     就是 odds。
+//   - ê 一律裁到 [1e-6, 1−1e-6]：不是为了让数好看，而是 ê→0 时 1/ê 会直接
+//     溢成 inf，而 inf 在三个后端上的传播方式不一样（解释器给 inf、原生给
+//     nan 的路径都存在），必须在下游之前掐掉。
+//   - 截尾（trim_pct>0）用**权重分位截断**：把 w 裁到 [q_τ, q_{1−τ}]，
+//     不删个体（删个体等于又做了一次选择偏倚，且改变了目标人群）；
+//     n_trimmed 记被裁的人数。
+//   - SMD 的分母用**未加权**的合并标准差（连续变量 √((s²_t+s²_c)/2)，
+//     二值变量 √((p_t(1−p_t)+p_c(1−p_c))/2)），加权前后共用一个分母——
+//     这是 Rubin / Austin 的通行口径；分母跟着权重变会让「改善」变成
+//     分母缩小的假象。
+//   - 门槛：|SMD| ≥ 0.1 视为不平衡（Austin 2009 的经验阈值），
+//     本库只报数与标记，不替你判断「这样就够了」。
+//   - `ipt_effect_or` 的稳健 SE 由 lib/glm.lume 的 `se_robust` 给，bread 是
+//     **Σ w·μ(1−μ)xx'**（logistic 的信息阵），不是 LPM 的 Σ w xx'——两者在
+//     同一份数据上能差 4 倍以上（本库锚点：0.7041 vs 0.1599），别混。
+//     返回的 `log_se` 是 log-OR 的 SE（区间由 exp(β±1.96·log_se) 得到）。
+//   - 效应量的 SE 是 HC0 sandwich（inv(X'WX)·Σ w²r²xx'·inv(X'WX)），
+//     不含倾向评分被估计出来那一项；因此略偏小，与 Stata `teffects
+//     ipw` 的稳健方差不是同一档（那条要 bootstrap 或 M 估计，未入库）。
+//   - 库内不抛错：样本不足 / 退化 → 只回计数与 `singular`，系数系字段缺席。
+// ════════════════════════════════════════════════════════════════
+
+import "glm.lume" as glm;
+import "linalg.lume" as la;
+import "stats.lume" as stats;
+
+export let IPTW_VERSION = "0.1.0";
+
+let IP_EPS: float = 0.000001;
+
+func ip_push(a: float[], v: float): float[] { return push(a, v); }
+
+func ip_zeros(n: int): float[] {
+  let v: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { v = ip_push(v, 0.0); }
+  return v;
+}
+
+func ip_mean_sub(xs: float[], keep: float[], flag: float): map {
+  let s: float = 0.0;
+  let c: int = 0;
+  for (let i = 0; i < len(xs); i = i + 1) {
+    if (keep[i] != flag) { continue; }
+    s = s + xs[i];
+    c = c + 1;
+  }
+  if (c == 0) { return { n: 0, mean: 0.0 }; }
+  return { n: c, mean: s / float(c) };
+}
+
+func ip_var_sub(xs: float[], keep: float[], flag: float): float {
+  let m: map = ip_mean_sub(xs, keep, flag);
+  let c: int = int(get(m, "n", 0));
+  if (c < 2) { return 0.0; }
+  let mu: float = float(get(m, "mean", 0.0));
+  let s: float = 0.0;
+  for (let i = 0; i < len(xs); i = i + 1) {
+    if (keep[i] != flag) { continue; }
+    let d: float = xs[i] - mu;
+    s = s + d * d;
+  }
+  return s / float(c - 1);
+}
+
+func ip_wmean_sub(xs: float[], w: float[], keep: float[], flag: float): float {
+  let s: float = 0.0;
+  let sw: float = 0.0;
+  for (let i = 0; i < len(xs); i = i + 1) {
+    if (keep[i] != flag) { continue; }
+    s = s + w[i] * xs[i];
+    sw = sw + w[i];
+  }
+  if (sw <= 0.0) { return 0.0; }
+  return s / sw;
+}
+
+// Kish 有效样本量：(Σw)²/Σw²
+func ip_ess(w: float[]): float {
+  let s: float = 0.0;
+  let s2: float = 0.0;
+  for (let i = 0; i < len(w); i = i + 1) {
+    s = s + w[i];
+    s2 = s2 + w[i] * w[i];
+  }
+  if (s2 <= 0.0) { return 0.0; }
+  return s * s / s2;
+}
+
+// 加权设计矩阵上的一元回归 y ~ (1, a)：组间差 + HC0 sandwich。
+// 2×2 手算（`lib/stats.lume` 没有 WLS 的稳健方差，这里够用且不引依赖）。
+export func ipt_effect(y: float[], a: float[], w: float[]): map {
+  let n: int = len(y);
+  if (len(a) < n) { n = len(a); }
+  if (len(w) < n) { n = len(w); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  let s00: float = 0.0;
+  let s01: float = 0.0;
+  let s11: float = 0.0;
+  let t0: float = 0.0;
+  let t1: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let wi: float = w[i];
+    let ai: float = a[i];
+    s00 = s00 + wi;
+    s01 = s01 + wi * ai;
+    s11 = s11 + wi * ai * ai;
+    t0 = t0 + wi * y[i];
+    t1 = t1 + wi * y[i] * ai;
+  }
+  let det: float = s00 * s11 - s01 * s01;
+  if (s00 <= 0.0 || abs(det) <= 1e-12 * (abs(s00 * s11) + 1.0)) {
+    // 两组之一为空 / 权重全 0：设计退化，只回 n（不抛错、不给 nan）
+    put(out, "degenerate", true);
+    return out;
+  }
+  let b0: float = (s11 * t0 - s01 * t1) / det;
+  let b1: float = (s00 * t1 - s01 * t0) / det;
+  // 面包：Σ w²r²xx'
+  let m00: float = 0.0;
+  let m01: float = 0.0;
+  let m11: float = 0.0;
+  for (let j = 0; j < n; j = j + 1) {
+    let wj: float = w[j];
+    let aj: float = a[j];
+    let r: float = y[j] - (b0 + b1 * aj);
+    let w2: float = wj * wj * r * r;
+    m00 = m00 + w2;
+    m01 = m01 + w2 * aj;
+    m11 = m11 + w2 * aj * aj;
+  }
+  let i00: float = s11 / det;
+  let i01: float = (0.0 - s01) / det;
+  let i11: float = s00 / det;
+  let v: float = i01 * i01 * m00 + 2.0 * i01 * i11 * m01 + i11 * i11 * m11;
+  if (v < 0.0) { v = 0.0; }
+  let se: float = sqrt(v);
+  put(out, "diff", b1);
+  put(out, "se", se);
+  put(out, "lo", b1 - 1.959963985 * se);
+  put(out, "hi", b1 + 1.959963985 * se);
+  put(out, "p", se > 0.0 ? stats.stat_z_p(b1 / se) : 1.0);
+  put(out, "intercept", b0);
+  return out;
+}
+
+// 二值结局的加权 logistic：OR + HC0 稳健区间，顺带给加权风险差与两臂风险。
+// 与 `ipt_effect` 摆在一起，是因为临床上「风险差 + OR」总要一起报。
+export func ipt_effect_or(y: float[], a: float[], w: float[]): map {
+  let n: int = len(y);
+  if (len(a) < n) { n = len(a); }
+  if (len(w) < n) { n = len(w); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  // 结局恒定（全 0 / 全 1）时 OR 无定义：glm 会以「分离」形式收敛到 |β| 很大的
+  // 伪解，se 也是无意义的大数，所以在这里先拦掉，不给假点估计。
+  let n_ev: int = 0;
+  for (let i0 = 0; i0 < n; i0 = i0 + 1) {
+    if (y[i0] > 0.5) { n_ev = n_ev + 1; }
+  }
+  put(out, "n_events", n_ev);
+  if (n_ev == 0 || n_ev == n) {
+    put(out, "degenerate", true);
+    return out;
+  }
+  let Xd: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) { Xd = push(Xd, [1.0, a[i]]); }
+  let fit: map = glm.glm_weights("binomial", Xd, y, w);
+  if (get(fit, "singular", true)) {
+    put(out, "singular", true);
+    return out;
+  }
+  let beta: float[] = get(fit, "beta", []);
+  let se: float[] = get(fit, "se_robust", []);
+  if (len(beta) != 2 || len(se) != 2) {
+    put(out, "singular", true);
+    return out;
+  }
+  let b1: float = beta[1];
+  let s1: float = se[1];
+  put(out, "beta", b1);
+  put(out, "log_se", s1);
+  put(out, "or", exp(b1));
+  put(out, "or_lo", exp(b1 - 1.959963985 * s1));
+  put(out, "or_hi", exp(b1 + 1.959963985 * s1));
+  put(out, "or_p", s1 > 0.0 ? stats.stat_z_p(b1 / s1) : 1.0);
+  put(out, "risk_t", ip_wmean_sub(y, w, a, 1.0));
+  put(out, "risk_c", ip_wmean_sub(y, w, a, 0.0));
+  put(out, "loglik", get(fit, "loglik", 0.0));
+  put(out, "converged", get(fit, "converged", false));
+  let rd: map = ipt_effect(y, a, w);
+  if (!get(rd, "degenerate", false)) {
+    put(out, "rd", get(rd, "diff", 0.0));
+    put(out, "rd_se", get(rd, "se", 0.0));
+    put(out, "rd_lo", get(rd, "lo", 0.0));
+    put(out, "rd_hi", get(rd, "hi", 0.0));
+    put(out, "rd_p", get(rd, "p", 1.0));
+  }
+  return out;
+}
+
+// ── 1. 倾向评分（logistic 拟合值）──
+// X 是**不含截距**的协变量矩阵（n×p），截距本库加。
+// 返回 n / p / ps / beta（含截距项）/ loglik；奇异时只回 n/p/singular。
+export func ipt_ps(X: float[][], a: float[]): map {
+  let n: int = len(X);
+  if (len(a) < n) { n = len(a); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  let p: int = len(X[0]);
+  put(out, "p", p);
+  if (p == 0) { return out; }
+  let Xd: float[][] = [];
+  let y: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = [1.0];
+    for (let c = 0; c < p; c = c + 1) { row = ip_push(row, float(X[i][c])); }
+    Xd = push(Xd, row);
+    y = ip_push(y, a[i]);
+  }
+  let fit: map = glm.glm("binomial", Xd, y);
+  if (get(fit, "singular", false)) {
+    put(out, "singular", true);
+    return out;
+  }
+  let beta: float[] = get(fit, "beta", []);
+  if (len(beta) != p + 1) {
+    put(out, "singular", true);
+    return out;
+  }
+  let ps: float[] = [];
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let z: float = beta[0];
+    for (let c2 = 0; c2 < p; c2 = c2 + 1) { z = z + beta[c2 + 1] * float(X[i2][c2]); }
+    let e: float = 1.0 / (1.0 + exp(0.0 - z));
+    if (e < IP_EPS) { e = IP_EPS; }
+    if (e > 1.0 - IP_EPS) { e = 1.0 - IP_EPS; }
+    ps = ip_push(ps, e);
+  }
+  put(out, "ps", ps);
+  put(out, "beta", beta);
+  put(out, "loglik", get(fit, "loglik", 0.0));
+  return out;
+}
+
+// ── 2. 权重 ──
+// estimand："ate"（默认，稳定化）/ "att"；trim_pct ∈ [0, 0.25]，权重分位截断。
+// 返回 n / n_treat / n_control / estimand / w / sum / min / max / mean /
+//       ess / ess_treat / ess_control / trim_pct / cap_low / cap_high / n_trimmed
+export func ipt_weights(ps: float[], a: float[], estimand: string, trim_pct: float): map {
+  let n: int = len(ps);
+  if (len(a) < n) { n = len(a); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  let est: string = "ate";
+  if (estimand == "att") { est = "att"; }
+  put(out, "estimand", est);
+
+  let n_t: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    if (a[i] > 0.5) { n_t = n_t + 1; }
+  }
+  let n_c: int = n - n_t;
+  put(out, "n_treat", n_t);
+  put(out, "n_control", n_c);
+  if (n_t == 0 || n_c == 0) {
+    put(out, "degenerate", true);
+    return out;
+  }
+  let p_t: float = float(n_t) / float(n);
+
+  let w: float[] = [];
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let e: float = ps[i2];
+    if (e < IP_EPS) { e = IP_EPS; }
+    if (e > 1.0 - IP_EPS) { e = 1.0 - IP_EPS; }
+    let wi: float = 0.0;
+    if (est == "att") {
+      if (a[i2] > 0.5) { wi = 1.0; } else { wi = e / (1.0 - e); }
+    } else {
+      if (a[i2] > 0.5) { wi = p_t / e; } else { wi = (1.0 - p_t) / (1.0 - e); }
+    }
+    w = ip_push(w, wi);
+  }
+
+  let tp: float = trim_pct;
+  if (tp != tp) { tp = 0.0; }
+  if (tp < 0.0) { tp = 0.0; }
+  if (tp > 0.25) { tp = 0.25; }
+  put(out, "trim_pct", tp);
+  let n_trim: int = 0;
+  if (tp > 0.0) {
+    let cap_lo: float = stats.stat_quantile(w, tp);
+    let cap_hi: float = stats.stat_quantile(w, 1.0 - tp);
+    put(out, "cap_low", cap_lo);
+    put(out, "cap_high", cap_hi);
+    let wt: float[] = [];
+    for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+      let raw: float = w[i3];
+      let c: float = raw;
+      if (c < cap_lo) { c = cap_lo; n_trim = n_trim + 1; }
+      if (c > cap_hi) { c = cap_hi; n_trim = n_trim + 1; }
+      wt = ip_push(wt, c);
+    }
+    w = wt;
+  }
+  put(out, "n_trimmed", n_trim);
+
+  let wsum: float = 0.0;
+  let wmin: float = w[0];
+  let wmax: float = w[0];
+  let wt2: float[] = [];
+  let wc2: float[] = [];
+  for (let i4 = 0; i4 < n; i4 = i4 + 1) {
+    let wi2: float = w[i4];
+    wsum = wsum + wi2;
+    if (wi2 < wmin) { wmin = wi2; }
+    if (wi2 > wmax) { wmax = wi2; }
+    if (a[i4] > 0.5) { wt2 = ip_push(wt2, wi2); } else { wc2 = ip_push(wc2, wi2); }
+  }
+  put(out, "w", w);
+  put(out, "sum", wsum);
+  put(out, "min", wmin);
+  put(out, "max", wmax);
+  put(out, "mean", wsum / float(n));
+  put(out, "ess", ip_ess(w));
+  if (len(wt2) > 0) { put(out, "ess_treat", ip_ess(wt2)); }
+  if (len(wc2) > 0) { put(out, "ess_control", ip_ess(wc2)); }
+  return out;
+}
+
+// ── 3. 平衡诊断 ──
+// 每列：未加权/加权均值、SMD（**未加权**合并 SD 当分母）、二值识别。
+// 返回 cols / names / mean_t / mean_c / mean_t_w / mean_c_w / sd /
+//       smd_before / smd_after / max_smd_before / max_smd_after /
+//       n_bad_before / n_bad_after / balanced
+export func ipt_balance(X: float[][], a: float[], w: float[], names: string[]): map {
+  let n: int = len(X);
+  if (len(a) < n) { n = len(a); }
+  if (len(w) < n) { n = len(w); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  let p: int = len(X[0]);
+  put(out, "cols", p);
+  put(out, "p", p);
+
+  let out_names: string[] = [];
+  let m_t: float[] = [];
+  let m_c: float[] = [];
+  let m_tw: float[] = [];
+  let m_cw: float[] = [];
+  let sds: float[] = [];
+  let before: float[] = [];
+  let after: float[] = [];
+  let max_b: float = 0.0;
+  let max_a: float = 0.0;
+  let n_bad_b: int = 0;
+  let n_bad_a: int = 0;
+
+  for (let c = 0; c < p; c = c + 1) {
+    let xs: float[] = [];
+    let binary: bool = true;
+    for (let i = 0; i < n; i = i + 1) {
+      let v: float = float(X[i][c]);
+      xs = ip_push(xs, v);
+      if (v != 0.0 && v != 1.0) { binary = false; }
+    }
+    let mt: float = float(get(ip_mean_sub(xs, a, 1.0), "mean", 0.0));
+    let mc: float = float(get(ip_mean_sub(xs, a, 0.0), "mean", 0.0));
+    let mtw: float = ip_wmean_sub(xs, w, a, 1.0);
+    let mcw: float = ip_wmean_sub(xs, w, a, 0.0);
+    // 分母：未加权的合并 SD（二值用 √((p1(1-p1)+p0(1-p0))/2)）
+    let d: float = 0.0;
+    if (binary) {
+      d = sqrt((mt * (1.0 - mt) + mc * (1.0 - mc)) / 2.0);
+    } else {
+      d = sqrt((ip_var_sub(xs, a, 1.0) + ip_var_sub(xs, a, 0.0)) / 2.0);
+    }
+    let sb: float = 0.0;
+    let sa: float = 0.0;
+    if (d > 1e-12) {
+      sb = (mt - mc) / d;
+      sa = (mtw - mcw) / d;
+    }
+    let nm: string = "x" + str(c + 1);
+    if (c < len(names)) { nm = str(names[c]); }
+    out_names = push(out_names, nm);
+    m_t = ip_push(m_t, mt);
+    m_c = ip_push(m_c, mc);
+    m_tw = ip_push(m_tw, mtw);
+    m_cw = ip_push(m_cw, mcw);
+    sds = ip_push(sds, d);
+    before = ip_push(before, sb);
+    after = ip_push(after, sa);
+    let ab: float = abs(sb);
+    let aa: float = abs(sa);
+    if (ab > max_b) { max_b = ab; }
+    if (aa > max_a) { max_a = aa; }
+    if (ab >= 0.1) { n_bad_b = n_bad_b + 1; }
+    if (aa >= 0.1) { n_bad_a = n_bad_a + 1; }
+  }
+  put(out, "names", out_names);
+  put(out, "mean_t", m_t);
+  put(out, "mean_c", m_c);
+  put(out, "mean_t_w", m_tw);
+  put(out, "mean_c_w", m_cw);
+  put(out, "sd", sds);
+  put(out, "smd_before", before);
+  put(out, "smd_after", after);
+  put(out, "max_smd_before", max_b);
+  put(out, "max_smd_after", max_a);
+  put(out, "n_bad_before", n_bad_b);
+  put(out, "n_bad_after", n_bad_a);
+  put(out, "balanced", max_a < 0.1);
+  return out;
+}

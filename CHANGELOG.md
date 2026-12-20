@@ -7,7 +7,23 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- **`lib/cmprisk.lume` v0.1.0：竞争风险累积发生率（Aalen–Johansen）**。
+- **`lib/iptw.lume` v0.1.0：倾向评分加权（IPTW）**。五个入口分开给，不合成黑盒：
+  `ipt_ps(X, a)`（logistic 拟合值，截距由库补）、`ipt_weights(ps, a, estimand,
+  trim_pct)`（ATE 稳定化 / ATT 两套权重 + 分位截尾 + Kish ESS）、
+  `ipt_balance(X, a, w, names)`（加权前后每列 SMD）、`ipt_effect(y, a, w)`
+  （加权组间差 + HC0 sandwich，连续结局）、`ipt_effect_or(y, a, w)`（加权
+  logistic 的 OR + 稳健区间，二值结局）。口径：ATE 用 p_t/ê 与 (1−p_t)/(1−ê)、
+  ATT 用 1 与 ê/(1−ê)，ê 裁到 [1e-6, 1−1e-6]；截尾是**把权重夹到分位区间**、
+  不删人（`n_trimmed` 只报人数）；SMD 分母固定为**未加权**合并 SD（二值列用
+  √((p₁(1−p₁)+p₀(1−p₀))/2)），所以 before→after 只反映均值漂移；logistic 的
+  HC0 bread 是 Σ w·μ(1−μ)xx'（锚点上与 LPM 的 Σ w xx' 差 4.4 倍，别混）。
+  锚点：倾向评分与 R `glm(...family=binomial)` 的 coef/fitted 逐位对齐；
+  权重、ESS、截尾、SMD、LPM 效应按 Austin 式子逐项重算；OR 的稳健 SE 用
+  **`sandwich::vcovHC(HC0)`**（真包，本轮新装）取。另与 medical-stats
+  `engine/iptw.lume` 实跑对拍五档（ATE/ATT/trim/md/or），差 ≤1e-14；唯一的
+  口径差是 z 常数（引擎 qnorm 全精度、本库沿 survival 的 1.959963985）。
+  门禁 `tests/iptw_backends.sh` 已进 `make lib-backends`。
+  - **`lib/cmprisk.lume` v0.1.0：竞争风险累积发生率（Aalen–Johansen）**。
   `cr_cif(time, status, cause)` 给 CIF / Aalen 方差 / se / log(−log) 区间 /
   风险集 / 分原因与全因事件计数 / 全因生存 S，另有 `cr_cif_at` /
   `cr_cif_ci_at` 做阶梯取点。口径：跳变用全因风险集 n(t) 与 1−KM 权重，
@@ -179,6 +195,19 @@ All notable changes to Lume are documented here. The format follows
   但 p≤20 的常规回顾性队列纯 .lume 够用。**
 
 ### Known issues
+
+- **`float[]` 字面量里的整数元素在两个编译后端上会变成次正规数**。声明了
+  `float[]` 也不救：
+
+  ```lume
+  let v: float[] = [1, 2];
+  print(v[0]);        // 解释器 1；文本 IR 与 libLLVM 都是 4.94066e-324
+  ```
+
+  原因是列表字面量的元素类型按**每个元素的字面量种类**推（`LIT_NUM` 且
+  `is_float` 为假 ⇒ int），`let x: T = [...]` 的声明类型没有回灌到元素上。
+  静默、不报错、只有读出来是垃圾值。写法上把整数写成 `1.0`/`0.0` 即可
+  （`tests/iptw-consistency.lume` 的通篇写法即此），编译器侧尚未修。
 
 - **文本 IR 后端：把「返回 map 的函数调用」直接当实参会让编出的二进制段错误**。
   最小复现（解释器与 libLLVM 都正常，只有 `--compile-text` 的产物崩）：

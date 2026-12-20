@@ -1,0 +1,226 @@
+// iptw-consistency.lume — 倾向评分加权库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/iptw_backends.sh（或 make lib-backends）
+//
+// 覆盖：倾向评分（logistic 拟合值）/ ATE 稳定化权重 / ATT 权重 / 分位截尾 /
+//       平衡诊断（SMD 未加权分母）/ 加权组间差 + HC0 sandwich，
+//       以及空输入、单臂、共线、零方差列四条退化路径。
+//
+// 锚点来源：
+//   ① 倾向评分：R 4.5.2 `glm(a ~ x1+x2+x3, family=binomial)` 的 coef 与
+//      fitted()（与 lib/glm.lume 同一 IRLS 口径，但独立实现）。
+//   ② 权重 / ESS / 截尾 / SMD / 效应：R 里按 Austin(2011) 的式子逐项重算
+//      （quantile type=7、var() 的 n−1、lm 加权的 bread + 手写 HC0 meat）。
+//      这条腿抓实现错（分母用加权还是未加权、截尾是 cap 还是删人、
+//      sandwich 用 w 还是 w²），不抓公式错。
+//   ③ 退化路径是纯行为断言，没有 R 对照。
+//
+// 与 medical-stats `engine/iptw.lume` 的实跑对拍（同一份 40 例数据，
+// ATE / ATT / trim10% / md / or 五档全部比对过，差 ≤1e-14）：
+//   ess 31.878877122088017 / ess_t 10.936560172136229 / ess_c 22.409372311791326
+//   max_smd_after 0.09689171461739889、eff 0.7244869189267099 / se 0.39242335233750647
+//   trim cap 0.6576861087125886/1.6230371910602073、n_trim 8、trim eff 0.8867068632349372
+//   or 0.6688891042759717（引擎把它记作 odds_ratio_se 的那个 0.7041069772504379 是本库的 log_se）
+// 本库与引擎**唯一**的口径差异是 z 常数：引擎用 qnorm 全精度 1.959963984540054，
+// 本库沿用 lib/survival.lume 的 1.959963985 —— 只影响 CI 端点，差 1e-10 量级。
+//
+// 注意：本文件里所有整数取值的浮点字面量都写成 `1.0`/`0.0`。`[1, 2]` 这种
+// 整数元素在 `float[]` 字面量里会被文本 IR 与 LLVM 两个后端按 int 塞进去、
+// 读出来是 9.88e-324 这样的次正规数（解释器是对的）。这是编译器已知缺陷，
+// 与本库无关，见 CHANGELOG「Known issues」。
+
+import "../lib/iptw.lume" as ipt;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+// ── 40 例观察性数据：3 个协变量（x3 二值），处理 a 由 logistic 生成 ──
+let X1: float[] = [2.2872, -1.1968, -0.6943, -0.4123, -0.9707, -0.9473, 0.7481, -0.117, 0.1527, 2.19, 0.357, 2.7168, 2.2815, 0.324, 1.8961, 0.4677, -0.8938, -0.3073, -0.0048, 0.9882, 0.8398, 0.7053, 1.306, -1.388, 1.2729, 0.1842, 0.7523, 0.5917, -0.9831, -0.2761, -0.8709, 0.7187, 0.1107, -0.0785, -0.4205, -0.5621, 0.9975, -1.1051, -0.1423, 0.315];
+let X2: float[] = [0.8885, 0.8785, 0.2422, 0.7415, 0.3877, 0.079, 0.0948, 0.7621, 0.3479, 0.4168, 0.344, 0.0084, 0.9116, 0.1822, 0.7228, 0.572, 0.54, 0.3549, 0.8241, 0.1861, 0.3964, 0.4862, 0.4969, 0.387, 0.6432, 0.3438, 0.9561, 0.0427, 0.7654, 0.2038, 0.6848, 0.3962, 0.0585, 0.7363, 0.6249, 0.6292, 0.5659, 0.7893, 0.1841, 0.8327];
+let X3: float[] = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0];
+let A: float[] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+let Y: float[] = [3.5201, 1.1498, 0.8347, -0.063, 1.0292, -0.867, 3.415, 2.8413, 2.847, 3.5531, 1.7236, 4.2607, 4.1421, 2.7383, 2.3381, 3.2713, -0.4674, 2.2883, 2.8794, 2.3961, 0.4331, 3.4636, 3.5026, 0.7508, 3.5202, 3.0622, 2.4332, 2.3475, -0.7557, 2.2259, 0.197, 2.7155, 2.8437, 1.7134, 2.2405, 0.2494, 2.5435, 2.0424, 1.5701, 2.628];
+let Y2: float[] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+let NAMES: string[] = ["x1", "x2", "x3"];
+
+let X: float[][] = [];
+for (let i = 0; i < len(A); i = i + 1) {
+  let row: float[] = [X1[i], X2[i], X3[i]];
+  X = push(X, row);
+}
+
+// ── ① 倾向评分 ──
+let pm = ipt.ipt_ps(X, A);
+let ps: float[] = get(pm, "ps", []);
+let beta: float[] = get(pm, "beta", []);
+chk("ps.b0", beta[0], 0.0380199156416583, 1e-9);
+chk("ps.b1", beta[1], 0.7693119380911451, 1e-9);
+chk("ps.b2", beta[2], -1.3952924724908873, 1e-9);
+chk("ps.b3", beta[3], -0.0422366026617752, 1e-9);
+chk("ps.loglik", get(pm, "loglik", 0.0), -23.8848824766482, 1e-9);
+chk("ps.e1", ps[0], 0.635960208841262, 1e-9);
+chk("ps.e2", ps[1], 0.108277554107142, 1e-9);
+chk("ps.e3", ps[2], 0.302788725097563, 1e-9);
+chk("ps.e4", ps[3], 0.211855540974257, 1e-9);
+chk("ps.e5", ps[4], 0.215524174113320, 1e-9);
+
+// 裁剪：ê 必须落在 [1e-6, 1−1e-6]
+let psIn = true;
+for (let q = 0; q < len(ps); q = q + 1) {
+  if (ps[q] < 1e-6) { psIn = false; }
+  if (ps[q] > 1.0 - 1e-6) { psIn = false; }
+}
+chk_true("ps.clipped", psIn);
+
+// ── ② ATE 稳定化权重 ──
+let wa = ipt.ipt_weights(ps, A, "ate", 0.0);
+chk("ate.n_treat", float(get(wa, "n_treat", 0)), 16.0, 0.0);
+chk("ate.sum", get(wa, "sum", 0.0), 40.4362890518635, 1e-11);
+chk("ate.mean", get(wa, "mean", 0.0), 1.01090722629659, 1e-11);
+chk("ate.min", get(wa, "min", 0.0), 0.450266307290703, 1e-11);
+chk("ate.max", get(wa, "max", 0.0), 3.22751130283906, 1e-11);
+chk("ate.ess", get(wa, "ess", 0.0), 31.878877122088, 1e-11);
+chk("ate.ess_t", get(wa, "ess_treat", 0.0), 10.9365601721362, 1e-11);
+chk("ate.ess_c", get(wa, "ess_control", 0.0), 22.4093723117913, 1e-11);
+let wA: float[] = get(wa, "w", []);
+
+// ── ③ ATT 权重 ──
+let wt = ipt.ipt_weights(ps, A, "att", 0.0);
+chk("att.sum", get(wt, "sum", 0.0), 30.5030633156566, 1e-11);
+chk("att.mean", get(wt, "mean", 0.0), 0.762576582891414, 1e-11);
+chk("att.min", get(wt, "min", 0.0), 0.121425175070844, 1e-11);
+chk("att.max", get(wt, "max", 0.0), 1.74695246038078, 1e-11);
+let wT: float[] = get(wt, "w", []);
+
+// ── ④ 10% 分位截尾（cap，不删人）──
+let wc = ipt.ipt_weights(ps, A, "ate", 0.1);
+chk("trim.cap_low", get(wc, "cap_low", 0.0), 0.657686108712589, 1e-11);
+chk("trim.cap_high", get(wc, "cap_high", 0.0), 1.62303719106021, 1e-11);
+chk("trim.n_trimmed", float(get(wc, "n_trimmed", 0)), 8.0, 0.0);
+chk("trim.sum", get(wc, "sum", 0.0), 38.4062906920707, 1e-11);
+chk("trim.ess", get(wc, "ess", 0.0), 36.0633867084519, 1e-11);
+let wC: float[] = get(wc, "w", []);
+chk_true("trim.keeps_n", len(wC) == len(A));
+
+// ── ⑤ 平衡诊断（分母是未加权 SD）──
+let bal = ipt.ipt_balance(X, A, wA, NAMES);
+let sb: float[] = get(bal, "smd_before", []);
+let sa: float[] = get(bal, "smd_after", []);
+let mt: float[] = get(bal, "mean_t", []);
+let mc: float[] = get(bal, "mean_c", []);
+let mtw: float[] = get(bal, "mean_t_w", []);
+let mcw: float[] = get(bal, "mean_c_w", []);
+let sdv: float[] = get(bal, "sd", []);
+chk("bal.x1.mean_t", mt[0], 0.7082875, 1e-11);
+chk("bal.x1.mean_c", mc[0], -0.0208375, 1e-11);
+chk("bal.x1.mean_t_w", mtw[0], 0.0960028478778564, 1e-11);
+chk("bal.x1.mean_c_w", mcw[0], 0.176672948953268, 1e-11);
+chk("bal.x1.sd", sdv[0], 1.02764351326561, 1e-11);
+chk("bal.x1.before", sb[0], 0.709511606493785, 1e-11);
+chk("bal.x1.after", sa[0], -0.0785000829899282, 1e-11);
+chk("bal.x2.before", sb[1], -0.315269864570796, 1e-11);
+chk("bal.x2.after", sa[1], 0.0403181902973798, 1e-11);
+chk("bal.x3.before", sb[2], 0.125491161027632, 1e-11);
+chk("bal.x3.after", sa[2], 0.0968917146173989, 1e-11);
+chk("bal.x3.sd", sdv[2], 0.498043045328413, 1e-11);
+chk("bal.max_before", get(bal, "max_smd_before", 0.0), 0.709511606493785, 1e-11);
+chk("bal.max_after", get(bal, "max_smd_after", 0.0), 0.0968917146173989, 1e-11);
+chk("bal.n_bad_before", float(get(bal, "n_bad_before", 0)), 3.0, 0.0);
+chk("bal.n_bad_after", float(get(bal, "n_bad_after", 0)), 0.0, 0.0);
+chk_true("bal.balanced", get(bal, "balanced", false));
+
+// ── ⑥ 加权组间差 + HC0 sandwich ──
+let e1 = ipt.ipt_effect(Y, A, wA);
+chk("eff.diff", get(e1, "diff", 0.0), 0.724486918926709, 1e-11);
+chk("eff.se", get(e1, "se", 0.0), 0.392423352337506, 1e-11);
+chk("eff.lo", get(e1, "lo", 0.0), -0.0446487185277691, 1e-11);
+chk("eff.hi", get(e1, "hi", 0.0), 1.49362255638119, 1e-11);
+let ones: float[] = [];
+for (let o = 0; o < len(A); o = o + 1) { ones = push(ones, 1.0); }
+let e0 = ipt.ipt_effect(Y, A, ones);
+chk("crude.diff", get(e0, "diff", 0.0), 1.28362083333333, 1e-11);
+chk("crude.se", get(e0, "se", 0.0), 0.349316485143339, 1e-11);
+let e2 = ipt.ipt_effect(Y, A, wC);
+chk("trim.eff", get(e2, "diff", 0.0), 0.886706863234936, 1e-11);
+chk("trim.eff_se", get(e2, "se", 0.0), 0.37318356615776, 1e-11);
+let e3 = ipt.ipt_effect(Y, A, wT);
+chk("att.eff", get(e3, "diff", 0.0), 0.750752233192262, 1e-11);
+chk("att.eff_se", get(e3, "se", 0.0), 0.35524074529106, 1e-11);
+
+// 加权后效应小于粗效应（混杂被拉平的方向性检查）
+chk_true("eff.shrinks_vs_crude", abs(get(e1, "diff", 0.0)) < abs(get(e0, "diff", 0.0)));
+
+// ── ⑥b 二值结局：加权 logistic 的 OR + 稳健区间 ──
+// 锚点：R 4.5.2 `glm(y2 ~ a, family=binomial, weights=w)` 的系数，
+//      HC0 用 **sandwich::vcovHC(type="HC0")**（真包，独立实现）取 se；
+//      风险差与两臂风险按 LPM/加权均值逐项重算。
+//      bread 是 Σ w·μ(1−μ)xx'（不是 Σ w xx'）—— 这是 logistic 与 LPM
+//      唯一的、也最容易抄错的区别。
+let eo = ipt.ipt_effect_or(Y2, A, wA);
+chk("or.or", get(eo, "or", 0.0), 0.668889104275961, 1e-9);
+chk("or.log_se", get(eo, "log_se", 0.0), 0.704106977250437, 1e-9);
+chk("or.lo", get(eo, "or_lo", 0.0), 0.168274061041413, 1e-7);
+chk("or.hi", get(eo, "or_hi", 0.0), 2.6588330432519, 1e-7);
+chk("or.risk_t", get(eo, "risk_t", 0.0), 0.317895953537337, 1e-11);
+chk("or.risk_c", get(eo, "risk_c", 0.0), 0.410639809349351, 1e-11);
+chk("or.rd", get(eo, "rd", 0.0), -0.0927438558120133, 1e-11);
+chk("or.rd_se", get(eo, "rd_se", 0.0), 0.159944816115032, 1e-11);
+chk_true("or.ci_brackets_point", get(eo, "or_lo", 0.0) < get(eo, "or", 0.0)
+    and get(eo, "or", 0.0) < get(eo, "or_hi", 0.0));
+
+// ── ⑦ 退化路径 ──
+// 空输入
+let XE: float[][] = [];
+let AE: float[] = [];
+let mE = ipt.ipt_ps(XE, AE);
+chk("deg.ps.n", float(get(mE, "n", -1)), 0.0, 0.0);
+let wE = ipt.ipt_weights(AE, AE, "ate", 0.0);
+chk("deg.w.n", float(get(wE, "n", -1)), 0.0, 0.0);
+let bE = ipt.ipt_balance(XE, AE, AE, NAMES);
+chk("deg.bal.n", float(get(bE, "n", -1)), 0.0, 0.0);
+let eE = ipt.ipt_effect(AE, AE, AE);
+chk("deg.eff.n", float(get(eE, "n", -1)), 0.0, 0.0);
+
+// 单臂：对照组为空 → degenerate，不给权重
+let A1: float[] = [];
+for (let k1 = 0; k1 < 10; k1 = k1 + 1) { A1 = push(A1, 1.0); }
+let PS1: float[] = [];
+for (let k2 = 0; k2 < 10; k2 = k2 + 1) { PS1 = push(PS1, 0.5); }
+let w1 = ipt.ipt_weights(PS1, A1, "ate", 0.0);
+chk_true("deg.one_arm", get(w1, "degenerate", false));
+
+// 共线协变量：x1 复制一列 → glm 奇异，只回 singular
+let XS: float[][] = [];
+for (let k3 = 0; k3 < len(A); k3 = k3 + 1) { XS = push(XS, [X1[k3], X1[k3]]); }
+let mS = ipt.ipt_ps(XS, A);
+chk_true("deg.singular", get(mS, "singular", false));
+
+// 零方差列：SMD 分母为 0 → 记 0，不产生 nan/inf
+let XZ: float[][] = [];
+for (let k4 = 0; k4 < len(A); k4 = k4 + 1) { XZ = push(XZ, [1.0]); }
+let bZ = ipt.ipt_balance(XZ, A, wA, NAMES);
+let sbz: float[] = get(bZ, "smd_before", []);
+chk("deg.zero_var_smd", sbz[0], 0.0, 0.0);
+
+// 组内全同：a 只有一个水平 → ipt_effect 退化
+let eD = ipt.ipt_effect(Y, A1, PS1);
+chk_true("deg.eff_one_level", get(eD, "degenerate", false));
+
+// 常数结局：logistic 无解（分离的极端情形）→ 只回 singular
+let Y0: float[] = [];
+for (let k5 = 0; k5 < len(A); k5 = k5 + 1) { Y0 = push(Y0, 1.0); }
+let eO = ipt.ipt_effect_or(Y0, A, wA);
+chk_true("deg.or_constant", get(eO, "degenerate", false));
+chk("deg.or_events", float(get(eO, "n_events", 0)), 40.0, 0.0);
