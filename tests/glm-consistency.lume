@@ -1,0 +1,200 @@
+// glm-consistency.lume — 广义线性模型库三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/glm_backends.sh（或 make lib-backends）
+//
+// 覆盖：gaussian / binomial / poisson 三家族的点估计、se、偏差、零偏差、
+//       对数似然、AIC、dispersion、拟合值；HC0 稳健 se；嵌套模型 LR 检验；
+//       Wald 置信区间（线性与指数尺度）；饱和 2×2 表；带权（cbind 型比例）；
+//       带 offset（rates 模型）；共线/欠定/完全分离三条退化路径。
+//
+// 锚点全部来自 **R 4.5.2 的 glm()**，并且是 `glm.control(epsilon=1e-15,
+// maxit=200)` 收紧后的值——R 默认 epsilon=1e-8 会早停，其 summary 里的 se
+// 是「早停点」的 se：案例 C（近分离）默认口径给 1.38224303915，收紧后才是
+// 1.38226593229。拿默认值当锚点会把 R 优化器的松弛当成我们的误差。
+//
+// 说明：本套件只打印**标量**（map 字段逐个 get 出来打），因为 map 的打印
+// 顺序不属于三后端契约；标量输出逐字节比对才有意义。
+
+import "../lib/glm.lume" as g;
+
+// ── 断言：相对误差 ≤ tol（绝对项兜住 0 附近）──
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+// ── 案例 A：gaussian（闭式 OLS；σ² 用 ML，AIC 含 scale 参数）──
+// R: glm(y~x, family=gaussian) → b 0.025 / 2.00833333333333
+//    se 0.147784565424735 / 0.0292657048690354，dev 0.215833333333333
+//    null.dev 169.61875，ll 3.09925299738818，aic −0.198505994776369
+//    dispersion 0.0359722222222222
+let yA: float[] = [2.1, 3.9, 6.2, 8.1, 9.8, 12.3, 13.9, 16.2];
+let colsA: float[][] = [];
+for (let i = 0; i < 8; i = i + 1) { colsA = push(colsA, [float(i + 1)]); }
+let XA: float[][] = g.glm_design(colsA);
+let fa = g.glm("gaussian", XA, yA);
+let bA: float[] = get(fa, "beta", []);
+let seA: float[] = get(fa, "se", []);
+print("A ok=", get(fa, "ok", false), " conv=", get(fa, "converged", false), " it=", get(fa, "iterations", 0), " df=", get(fa, "df_resid", 0));
+chk("A b0", bA[0], 0.0249999999999941, 1e-10);
+chk("A b1", bA[1], 2.00833333333333, 1e-12);
+chk("A se0", seA[0], 0.147784565424735, 1e-12);
+chk("A se1", seA[1], 0.0292657048690354, 1e-12);
+chk("A dev", get(fa, "deviance", 0.0), 0.215833333333333, 1e-12);
+chk("A ndev", get(fa, "null_deviance", 0.0), 169.61875, 1e-13);
+chk("A ll", get(fa, "loglik", 0.0), 3.09925299738818, 1e-12);
+chk("A aic", get(fa, "aic", 0.0), -0.198505994776369, 1e-12);
+chk("A disp", get(fa, "dispersion", 0.0), 0.0359722222222222, 1e-12);
+chk("A r2", get(fa, "mcfadden_r2", 0.0), 1.0 - 3.09925299738818 / -23.5679551849, 1e-10);
+
+// ── 案例 B：binomial 的饱和 2×2 表（用先验权重表达 cbind(k, n−k)）──
+// 12/40 vs 25/15 → 闭式 logit 差 ln(25/15) − ln(12/28) = 1.35812348415319
+// R: se 0.345032779671177 / 0.475093975666168，null.dev 8.65892284547203
+//    ll −4.03565641866506（含 lchoose 组合常数），aic 12.0713128373301
+let fB = g.glm_weights("binomial", [[1.0, 0.0], [1.0, 1.0]], [0.3, 0.625], [40.0, 40.0]);
+let bB: float[] = get(fB, "beta", []);
+let seB: float[] = get(fB, "se", []);
+print("B ok=", get(fB, "ok", false), " df=", get(fB, "df_resid", 0), " dev=", get(fB, "deviance", 1.0));
+chk("B b0", bB[0], -0.847297860387203, 1e-12);
+chk("B b1", bB[1], 1.35812348415319, 1e-12);
+chk("B se0", seB[0], 0.345032779671177, 1e-11);
+chk("B se1", seB[1], 0.475093975666168, 1e-11);
+chk("B ndev", get(fB, "null_deviance", 0.0), 8.65892284547203, 1e-12);
+chk("B ll", get(fB, "loglik", 0.0), -4.03565641866506, 1e-12);
+chk("B aic", get(fB, "aic", 0.0), 12.0713128373301, 1e-12);
+
+// ── 案例 C：binomial 连续协变量（近分离，se 对 β 极其敏感）──
+// R（epsilon=1e-15）：b 1.45681330437306 / 3.17035765937957
+//    se 1.38226593229019 / 2.1417685905726，dev 5.02454817724739
+//    null.dev 15.2763400390755，ll −2.51227408862369，HC0 1.27046033400551
+//    / 1.01244134225834，ll0 −7.63817001953775
+let xC: float[] = [-2.2, -1.7, -1.1, -0.6, -0.2, 0.1, 0.4, 0.9, 1.3, 1.8, 2.4, 2.9];
+let yC: float[] = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+let colsC: float[][] = [];
+for (let i = 0; i < 12; i = i + 1) { colsC = push(colsC, [xC[i]]); }
+let XC: float[][] = g.glm_design(colsC);
+let fC = g.glm("binomial", XC, yC);
+let bC: float[] = get(fC, "beta", []);
+let seC: float[] = get(fC, "se", []);
+let seR: float[] = get(fC, "se_robust", []);
+print("C ok=", get(fC, "ok", false), " conv=", get(fC, "converged", false), " df=", get(fC, "df_resid", 0));
+chk("C b0", bC[0], 1.45681330437306, 1e-9);
+chk("C b1", bC[1], 3.17035765937957, 1e-9);
+chk("C se0", seC[0], 1.38226593229019, 1e-8);
+chk("C se1", seC[1], 2.1417685905726, 1e-8);
+chk("C dev", get(fC, "deviance", 0.0), 5.02454817724739, 1e-11);
+chk("C ndev", get(fC, "null_deviance", 0.0), 15.2763400390755, 1e-11);
+chk("C ll", get(fC, "loglik", 0.0), -2.51227408862369, 1e-11);
+chk("C HC0-0", seR[0], 1.27046033400551, 1e-8);
+chk("C HC0-1", seR[1], 1.01244134225834, 1e-8);
+
+// ── 案例 D：poisson + offset（rates 模型，log 人年）──
+// R: glm(cnt ~ x, poisson, offset=log(expo)) → b −1.20397280432594 /
+//    0.616186139423817（= log(12/40) 与 log((25/45)/(12/40)) 的闭式）
+//    se 0.288675134594813 / 0.351188458428425，null.dev 3.2635868956824
+//    ll −4.70004429948138，aic 13.4000885989628
+let od: float[] = [ln(40.0), ln(45.0)];
+let fD = g.glm_offset("poisson", [[1.0, 0.0], [1.0, 1.0]], [12.0, 25.0], od);
+let bD: float[] = get(fD, "beta", []);
+let seD: float[] = get(fD, "se", []);
+// 注意：`get(m, "k", [])[i]` 在原生后端会报 list_at_f 类型错（内层结果被当成
+// 句柄再按下标取），必须先绑到带类型的变量再下标——这也是本套件必须跑
+// 三后端的原因：解释器对这个写法是宽容的。
+let muD: float[] = get(fD, "mu", []);
+print("D ok=", get(fD, "ok", false), " mu0=", muD[0], " mu1=", muD[1]);
+chk("D b0", bD[0], -1.20397280432594, 1e-12);
+chk("D b1", bD[1], 0.616186139423817, 1e-12);
+chk("D se0", seD[0], 0.288675134594813, 1e-11);
+chk("D se1", seD[1], 0.351188458428425, 1e-11);
+chk("D ndev", get(fD, "null_deviance", 0.0), 3.2635868956824, 1e-11);
+chk("D ll", get(fD, "loglik", 0.0), -4.70004429948138, 1e-12);
+chk("D aic", get(fD, "aic", 0.0), 13.4000885989628, 1e-12);
+
+// ── 案例 E：poisson 连续协变量 ──
+// R: b 0.152953147079426 / 0.235576460890223，se 0.419692837662457 /
+//    0.0544524271975298，dev 0.945132532732841，null.dev 22.246270951248
+//    ll −17.0233749441963，aic 38.0467498883927
+//    HC0 0.128062283980111 / 0.0141474246894771，ll0 −27.6739441534539
+let yE: float[] = [1.0, 2.0, 2.0, 3.0, 5.0, 4.0, 7.0, 8.0, 9.0, 12.0];
+let colsE: float[][] = [];
+for (let i = 0; i < 10; i = i + 1) { colsE = push(colsE, [float(i + 1)]); }
+let XE: float[][] = g.glm_design(colsE);
+let fE = g.glm("poisson", XE, yE);
+let bE: float[] = get(fE, "beta", []);
+let seE: float[] = get(fE, "se", []);
+let seRE: float[] = get(fE, "se_robust", []);
+print("E ok=", get(fE, "ok", false), " conv=", get(fE, "converged", false), " df=", get(fE, "df_resid", 0));
+chk("E b0", bE[0], 0.152953147079426, 1e-11);
+chk("E b1", bE[1], 0.235576460890223, 1e-11);
+chk("E se0", seE[0], 0.419692837662457, 1e-9);
+chk("E se1", seE[1], 0.0544524271975298, 1e-9);
+chk("E dev", get(fE, "deviance", 0.0), 0.945132532732841, 1e-12);
+chk("E ndev", get(fE, "null_deviance", 0.0), 22.246270951248, 1e-11);
+chk("E ll", get(fE, "loglik", 0.0), -17.0233749441963, 1e-12);
+chk("E HC0-0", seRE[0], 0.128062283980111, 1e-9);
+chk("E HC0-1", seRE[1], 0.0141474246894771, 1e-8);
+
+// ── 嵌套模型 LR 检验（full vs 只有截距）──
+let onesC: float[][] = [];
+for (let i = 0; i < 12; i = i + 1) { onesC = push(onesC, [1.0]); }
+let onesE: float[][] = [];
+for (let i = 0; i < 10; i = i + 1) { onesE = push(onesE, [1.0]); }
+// 必须先把 reduced 模型绑到变量再传：`g.glm_lr(f, g.glm(...))` 这种「把返回
+// map 的函数调用直接当实参」的写法会让**文本 IR 后端编出的二进制段错误**
+// （解释器与 libLLVM 都正常）。这是原生后端的既有坑，lib 使用者也会踩，
+// 所以在此留一条最小复现注释而不是绕过去就不管。
+let redC = g.glm("binomial", onesC, yC);
+let redE = g.glm("poisson", onesE, yE);
+let lrC = g.glm_lr(fC, redC);
+let lrE = g.glm_lr(fE, redE);
+print("LR C ok=", get(lrC, "ok", false), " df=", get(lrC, "df", 0));
+chk("LR C chi2", get(lrC, "chi2", 0.0), 10.2517918618281, 1e-11);
+chk("LR C p", get(lrC, "p", 0.0), 0.00136551897937331, 1e-10);
+chk("LR E chi2", get(lrE, "chi2", 0.0), 21.3011384185152, 1e-11);
+chk("LR E p", get(lrE, "p", 0.0), 3.92498336950123e-06, 1e-10);
+
+// ── Wald 置信区间（z*=1.95996398454005）──
+// E 的斜率：线性 lo 0.128851664712275 / hi 0.34230125706817；
+// 指数尺度（IRR）lo 1.1375213770897 / hi 1.40818445914165
+// D 的 IRR 上界 3.68585628743846
+let ciE = g.glm_ci(fE, 0.95);
+let ciElo: float[] = get(ciE, "lo", []);
+let ciEhi: float[] = get(ciE, "hi", []);
+let ciExlo: float[] = get(ciE, "exp_lo", []);
+let ciExhi: float[] = get(ciE, "exp_hi", []);
+chk("ci lo1", ciElo[1], 0.128851664712275, 1e-9);
+chk("ci hi1", ciEhi[1], 0.34230125706817, 1e-9);
+chk("ci exp_lo1", ciExlo[1], 1.1375213770897, 1e-9);
+chk("ci exp_hi1", ciExhi[1], 1.40818445914165, 1e-9);
+let ciD = g.glm_ci(fD, 0.95);
+let ciDxhi: float[] = get(ciD, "exp_hi", []);
+chk("ci D irr_hi", ciDxhi[1], 3.68585628743846, 1e-9);
+
+// ── 退化 1：共线设计（第 2、3 列相同）→ 标 singular、se 组为空 ──
+let fsing = g.glm("gaussian", [[1.0, 1.0, 1.0], [1.0, 2.0, 2.0], [1.0, 3.0, 3.0], [1.0, 4.0, 4.0]], [1.0, 2.0, 3.0, 5.0]);
+print("sing ok=", get(fsing, "ok", false), " singular=", get(fsing, "singular", false), " se_len=", len(get(fsing, "se", [])));
+
+// ── 退化 2：n < p → 直接判不可拟合（不给一个编出来的 se）。
+// 注意 n = p 是**饱和**模型，合法：binomial/poisson 的 φ 固定为 1，se 照常给
+// （案例 B 的 2×2 表就是 n=p）。只有 gaussian 在 df_resid=0 时 φ 无定义。──
+let fsmall = g.glm("binomial", [[1.0, 1.0, 1.0], [1.0, 2.0, 4.0]], [0.0, 1.0]);
+print("underdetermined ok=", get(fsmall, "ok", false), " se_len=", len(get(fsmall, "se", [])));
+
+// ── 退化 3：完全分离（logistic）→ 不崩、不报错；β 涨到 30+、deviance ~1e-14。
+// 这正是「看到 |β|>20 且 deviance≈0 就该怀疑分离」的那条契约。──
+let fsep = g.glm("binomial", [[1.0, -2.0], [1.0, -1.0], [1.0, 1.0], [1.0, 2.0]], [0.0, 0.0, 1.0, 1.0]);
+let bsep: float[] = get(fsep, "beta", []);
+print("separated ok=", get(fsep, "ok", false), " b1>20=", abs(bsep[1]) > 20.0, " dev<1e-10=", get(fsep, "deviance", 1.0) < 1e-10);
+
+// ── 输入长度不齐时 w/off 按 1/0 补齐（不报错）──
+let fpad = g.glm_fit("poisson", XE, yE, [2.0], [0.5]);
+let bpad: float[] = get(fpad, "beta", []);
+print("pad ok=", get(fpad, "ok", false), " b1=", bpad[1]);
+
+print("version=", g.GLM_VERSION);

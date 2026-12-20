@@ -1,0 +1,667 @@
+// ════════════════════════════════════════════════════════════════
+// glm.lume — 广义线性模型：IRLS + 方差-协方差 + 偏差/似然
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：补「回归推断」这一层。SPEC §6.7 的统计内建只到检验层面
+//      （z/t/χ²/F 尾概率、bootstrap 区间、描述统计），`lib/ml.lume`
+//      是有监督**学习**的拟合器（判分/损失口径），都不是推断口径：
+//      没有 se、没有偏差分析、没有 AIC，也没法做「调整混杂后」的效应量。
+//      本库把这三样接起来，家族刻意只做三对，不做「任意 link」的抽象。
+//
+// 契约（写死在这里，避免下游各写一套）：
+//   - **设计矩阵自带截距**：`X[i][0]` 必须是 1.0。用 `glm_design(cols)`
+//     生成（只在每行头部 push 一个 1.0，不动其它列）。本库不替你加，
+//     因为无截距模型是合法需求，偷偷加一列比不加更糟。
+//   - 家族与连接写死成三对：
+//       "gaussian" → identity，V(mu)=1
+//       "binomial" → logit，   V(mu)=mu(1−mu)   （y 是 0/1 **或比例**）
+//       "poisson"  → log，     V(mu)=mu
+//     比例的场合（k/n）把 `y` 传**比例**、`w` 传 n——与 R 的
+//     `glm(cbind(k, n−k) ~ x)` 等价：偏差与似然都按 w 加权，拟合值与
+//     se 也一致。不要自己先把比例拆成 0/1 行。
+//   - `w` 是**先验权重**（frequency/prior weights），不是精度权重；
+//     `off` 是**线性预测子的加性偏移**（rates 模型传 log 随访人年），
+//     与 R 的 `offset=` 同义。等权无偏移用 `glm(family, X, y)`。
+//     两个数组长度不是 n 时，`w` 按 1、`off` 按 0 补齐（不报错）。
+//   - 推断口径：se = sqrt(diag(inv(信息阵)) × dispersion)。信息阵用
+//     **观测信息阵** `X'WX`（三个家族都是 canonical link，故等于期望
+//     信息阵，与 R 相同）。dispersion：gaussian 用 dev/df_resid
+//     （= Pearson χ²/df_resid，两者在 gaussian 下相同），binomial 与
+//     poisson 固定 1（不过度离散——要 quasi 口径请自己乘 φ）。
+//   - `z / pval` 一律按**正态**给。gaussian 想按 t 推断（R 的 summary
+//     对 gaussian 用 t）请拿返回的 `df_resid` 配 `stats.stat_t_p`；
+//     本库不替你切换分布，因为「哪一个才是对的」取决于使用者是否
+//     承认方差已知，库不该替人做这个判断。
+//   - `vcov_robust` / `se_robust` 是 **HC0 sandwich**：
+//     inv(H)·(Σ w²r²xx')·inv(H)，r = y − mu（未加权的原始残差）。
+//     不做 HC1/HC3 的小样本修正，也没有聚类稳健方差。
+//   - `loglik` 按 ML 口径：gaussian 用 σ²=deviance/n（与 R 一致）；
+//     带权 gaussian 的 logLik/AIC 与 R 的加权口径**不同**（R 会把
+//     w 放进正态密度），只有等权时才严格可比——所以带权 gaussian
+//     请只看 coef/se/deviance，别拿 AIC 比。
+//   - 奇异（共线、某列恒 0、权重全 0、n ≤ p）→ `singular=true`，
+//     se/z/pval/vcov 系数组为空，不抛错、不给 nan。理由同
+//     lib/survival.lume：零主元在解释器抛 VM error、在原生后端只给
+//     inf/nan，靠「兜住异常」一定会让三后端分叉，必须预先判掉。
+//   - **完全分离**不报错、也不会被硬判：logistic 分离时 β 一路涨、
+//     deviance 掉到 ~1e-10。看到 |β| > 20 且 deviance ≈ 0 就该怀疑
+//     分离（此时 se 是无意义的大数，Wald p 也不可信），而不是相信它。
+//   - 收敛判据：max|Δβ| ≤ 1e-10·(1+max|β|) 或 |Δdev| ≤ 1e-12·(|dev|+0.1)，
+//     步长减半保证 deviance 不上升，上限 100 轮。
+// ════════════════════════════════════════════════════════════════
+
+import "linalg.lume" as la;
+import "stats.lume" as stats;
+
+export let GLM_VERSION = "0.1.0";
+
+// ── 小工具 ──────────────────────────────────────────────────────
+
+func gm_ones(n: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(out, 1.0); }
+  return out;
+}
+
+func gm_zeros(n: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(out, 0.0); }
+  return out;
+}
+
+func gm_zeros_mat(r: int, c: int): float[][] {
+  let out: float[][] = [];
+  for (let i = 0; i < r; i = i + 1) { out = push(out, gm_zeros(c)); }
+  return out;
+}
+
+// AIC 的参数个数：gaussian 多一个 scale（与 R 的 AIC.glm 口径一致，
+// 不然 gaussian 的 AIC 会系统性偏小 2）。
+func gm_k(code: int, p: int): int {
+  if (code == 0) { return p + 1; }
+  return p;
+}
+
+// 家族 → 码：0 gaussian / 1 binomial / 2 poisson，其它 → −1。
+func gm_code(family: string): int {
+  if (family == "gaussian") { return 0; }
+  if (family == "binomial") { return 1; }
+  if (family == "poisson") { return 2; }
+  return -1;
+}
+
+// 连接函数的反函数 eta → mu。logistic 分两支写，避免 exp 溢出。
+func gm_mu(code: int, eta: float): float {
+  if (code == 1) {
+    if (eta >= 0.0) { return 1.0 / (1.0 + exp(0.0 - eta)); }
+    let e: float = exp(eta);
+    return e / (1.0 + e);
+  }
+  if (code == 2) {
+    if (eta > 700.0) { return exp(700.0); }
+    if (eta < -745.0) { return 0.0; }
+    return exp(eta);
+  }
+  return eta;
+}
+
+// dmu/deta。
+func gm_dmu(code: int, mu: float): float {
+  if (code == 1) { return mu * (1.0 - mu); }
+  if (code == 2) { return mu; }
+  return 1.0;
+}
+
+// 方差函数 V(mu)。下界 1e-300 只为躲开除零，不影响有效精度。
+func gm_var(code: int, mu: float): float {
+  if (code == 1) {
+    let v: float = mu * (1.0 - mu);
+    if (v < 1e-300) { return 1e-300; }
+    return v;
+  }
+  if (code == 2) {
+    if (mu < 1e-300) { return 1e-300; }
+    return mu;
+  }
+  return 1.0;
+}
+
+// x·ln(x/m)，x=0 时按 0 处理（0·ln0 = 0，这是偏差公式里的标准约定）。
+func gm_xlogxy(x: float, m: float): float {
+  if (x <= 0.0) { return 0.0; }
+  let mm: float = m;
+  if (mm < 1e-300) { mm = 1e-300; }
+  return x * ln(x / mm);
+}
+
+// 单观测的偏差贡献（已乘先验权重 w）。
+func gm_obs_dev(code: int, y: float, mu: float, w: float): float {
+  if (code == 1) {
+    let lim: float = 1.0 - 1e-15;
+    let m: float = mu;
+    if (m > lim) { m = lim; }
+    if (m < 1e-15) { m = 1e-15; }
+    return 2.0 * w * (gm_xlogxy(y, m) + gm_xlogxy(1.0 - y, 1.0 - m));
+  }
+  if (code == 2) {
+    return 2.0 * w * (gm_xlogxy(y, mu) - (y - mu));
+  }
+  let d: float = y - mu;
+  return w * d * d;
+}
+
+// 单观测的对数似然贡献（已乘先验权重 w；gaussian 的 σ² 在调用方补）。
+func gm_obs_ll(code: int, y: float, mu: float, w: float): float {
+  if (code == 1) {
+    let lim: float = 1.0 - 1e-15;
+    let m: float = mu;
+    if (m > lim) { m = lim; }
+    if (m < 1e-15) { m = 1e-15; }
+    let s: float = 0.0;
+    if (y > 0.0) { s = s + y * ln(m); }
+    if (y < 1.0) { s = s + (1.0 - y) * ln(1.0 - m); }
+    // 组合常数 lchoose(n_i, k_i)：R 的 dbinom 含它，故 logLik/AIC 也含它。
+    // 不补这一项，AIC 会与 R 差一个与 mu 无关的常数（LR 不受影响，
+    // 但 AIC 跨模型比较就废了）。w=1 且 y∈{0,1} 时它恰好是 0。
+    let cn: float = 0.0;
+    if (w > 0.0) {
+      let ni: float = w;
+      let ki: float = w * y;
+      cn = lgamma(ni + 1.0) - lgamma(ki + 1.0) - lgamma(ni - ki + 1.0);
+    }
+    return w * s + cn;
+  }
+  if (code == 2) {
+    let mm: float = mu;
+    if (mm < 1e-300) { mm = 1e-300; }
+    return w * (y * ln(mm) - mu - lgamma(y + 1.0));
+  }
+  // gaussian 的 −0.5Σw(y−mu)² 之外还要 σ² 项，统一在 glm_fit 里补
+  let d: float = y - mu;
+  return -0.5 * w * d * d;
+}
+
+// 方阵数值可逆性检测：部分主元消元，主元相对量级 ≤ 1e-12·max|a| 即判奇异。
+// 自己判而不是靠除零——解释器在零主元上抛 VM error，原生后端只会给
+// inf/nan，两条路行为不一致（lib/survival.lume 里有同款说明）。
+func gm_invertible(M: float[][], p: int): bool {
+  let A: float[][] = [];
+  let scale: float = 0.0;
+  for (let i = 0; i < p; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      let v: float = M[i][j];
+      if (v != v) { return false; }
+      if (abs(v) > scale) { scale = abs(v); }
+      row = push(row, v);
+    }
+    A = push(A, row);
+  }
+  if (scale <= 0.0) { return false; }
+  let tol: float = 1e-12 * scale;
+  for (let c = 0; c < p; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(A[c][c]);
+    for (let r = c + 1; r < p; r = r + 1) {
+      let av: float = abs(A[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best <= tol) { return false; }
+    if (piv != c) {
+      let tmp: float[] = A[c];
+      A = gm_put_row(A, c, A[piv]);
+      A = gm_put_row(A, piv, tmp);
+    }
+    let d: float = A[c][c];
+    for (let r2 = c + 1; r2 < p; r2 = r2 + 1) {
+      let f: float = A[r2][c] / d;
+      let row2: float[] = [];
+      for (let k = 0; k < p; k = k + 1) { row2 = push(row2, A[r2][k] - f * A[c][k]); }
+      A = gm_put_row(A, r2, row2);
+    }
+  }
+  return true;
+}
+
+func gm_put_row(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < len(M); r = r + 1) {
+    if (r == i) { out = push(out, row); } else { out = push(out, M[r]); }
+  }
+  return out;
+}
+
+func gm_map_to_vec(m: map, p: int): float[] {
+  let v: float[] = [];
+  for (let c = 0; c < p; c = c + 1) { push(v, get(m, str(c), 0.0)); }
+  return v;
+}
+
+func gm_map_to_mat(m: map, p: int): float[][] {
+  let M: float[][] = [];
+  for (let r = 0; r < p; r = r + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < p; c = c + 1) {
+      let key: string = str(r) + "," + str(c);
+      push(row, get(m, key, 0.0));
+    }
+    M = push(M, row);
+  }
+  return M;
+}
+
+// 长度对齐：w 缺省 1.0、off 缺省 0.0。
+func gm_norm_w(w: float[], n: int): float[] {
+  if (len(w) == n) { return w; }
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    if (i < len(w)) { push(out, float(w[i])); } else { push(out, 1.0); }
+  }
+  return out;
+}
+
+func gm_norm_off(off: float[], n: int): float[] {
+  if (len(off) == n) { return off; }
+  let out: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    if (i < len(off)) { push(out, float(off[i])); } else { push(out, 0.0); }
+  }
+  return out;
+}
+
+// ── 一次完整的 IRLS 评估 ─────────────────────────────────────────
+// 返回 { ok, ll, dev, grad, info, mu, eta, work_w, resid_raw, resid_dev,
+//        resid_pear }。ok=false 只在出现 nan/inf 时（目前只防 beta 爆炸后
+//        的 exp 溢出，正常路径不会走到）。
+//
+// info 与 grad 用 map 累加（键 "a,b"）：列表不能下标赋值，用 float[] 每次
+// 重建 p×p 会把每个个体的 p² 累加放大成 O(p³) 拷贝（Cox 那边实测差 1.7×）。
+func gm_eval(X: float[][], y: float[], wt: float[], off: float[], beta: float[], code: int, p: int): map {
+  let n: int = len(y);
+  let grad_m: map = {};
+  let info_m: map = {};
+  let mu_a: float[] = [];
+  let eta_a: float[] = [];
+  let ww_a: float[] = [];
+  let rr_a: float[] = [];
+  let rd_a: float[] = [];
+  let rp_a: float[] = [];
+  let dev: float = 0.0;
+  let ll: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = X[i];
+    let eta: float = off[i];
+    for (let j = 0; j < p; j = j + 1) { eta = eta + beta[j] * row[j]; }
+    let mu: float = gm_mu(code, eta);
+    let dmu: float = gm_dmu(code, mu);
+    let vv: float = gm_var(code, mu);
+    let wi: float = wt[i];
+    push(mu_a, mu);
+    push(eta_a, eta);
+    let wgt: float = wi * dmu * dmu / vv;
+    push(ww_a, wgt);
+    // 工作响应 w·(y−mu)/mu'(η)。mu'→0 时（logistic 的 mu 已经贴到 1）这一项
+    // 的极限是 0（w 里含 mu'²），但直接算就是 0/0 → 解释器报 division by zero、
+    // 原生后端给 nan，三后端立刻分叉。先判掉，别指望 IEEE 语义。
+    let arbe: float = 0.0;
+    if (dmu != 0.0) { arbe = wgt * (y[i] - mu) / dmu; }
+    push(rr_a, arbe);
+    push(rd_a, y[i] - mu);
+    if (wi > 0.0) { push(rp_a, (y[i] - mu) / sqrt(vv / wi)); } else { push(rp_a, 0.0); }
+    dev = dev + gm_obs_dev(code, y[i], mu, wi);
+    ll = ll + gm_obs_ll(code, y[i], mu, wi);
+    if (arbe != 0.0) {
+      for (let a = 0; a < p; a = a + 1) {
+        let xa: float = row[a];
+        let ka: string = str(a);
+        grad_m = put(grad_m, ka, get(grad_m, ka, 0.0) + arbe * xa);
+        for (let b = 0; b < p; b = b + 1) {
+          let key: string = str(a) + "," + str(b);
+          info_m = put(info_m, key, get(info_m, key, 0.0) + wgt * xa * row[b]);
+        }
+      }
+    }
+  }
+  return {
+    ok: true, ll: ll, dev: dev,
+    grad: gm_map_to_vec(grad_m, p),
+    info: gm_map_to_mat(info_m, p),
+    mu: mu_a, eta: eta_a, work_w: ww_a, resid_raw: rr_a,
+    resid_dev: rd_a, resid_pear: rp_a
+  };
+}
+
+// ── 零模型（截距 + offset）的偏差与似然 ──────────────────────────
+// gaussian 有闭式（β0 = 加权均值 of y−off）；binomial / poisson 对单参数
+// 做牛顿迭代（Σw(y−mu)=0，mu = g⁻¹(β0+off)）。带 offset 时零模型也必须
+// 带 offset，否则空模型偏差算错——R 的 null.deviance 就是这个口径。
+func gm_null(code: int, y: float[], wt: float[], off: float[], n: int): map {
+  let sw: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) { sw = sw + wt[i]; }
+  if (sw <= 0.0) { return { ok: false, beta0: 0.0, dev: 0.0, ll: 0.0 }; }
+  let b: float = 0.0;
+  if (code == 0) {
+    let acc: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) { acc = acc + wt[i] * (y[i] - off[i]); }
+    b = acc / sw;
+  } else {
+    let cur: float = gm_null_dev(code, y, wt, off, n, b);
+    for (let it = 0; it < 100; it = it + 1) {
+      let g: float = 0.0;
+      let h: float = 0.0;
+      for (let i = 0; i < n; i = i + 1) {
+        let eta: float = b + off[i];
+        let mu: float = gm_mu(code, eta);
+        g = g + wt[i] * (y[i] - mu);
+        h = h + wt[i] * gm_dmu(code, mu);
+      }
+      if (h <= 0.0) { break; }
+      let step: float = g / h;
+      let half: float = 1.0;
+      let nb: float = b + step;
+      let nd: float = gm_null_dev(code, y, wt, off, n, nb);
+      for (let hs = 0; hs < 30; hs = hs + 1) {
+        if (nd <= cur + 1e-12 * (abs(cur) + 1.0)) { break; }
+        half = half / 2.0;
+        nb = b + half * step;
+        nd = gm_null_dev(code, y, wt, off, n, nb);
+      }
+      let moved: float = abs(nb - b);
+      let dchg: float = abs(nd - cur);
+      b = nb;
+      cur = nd;
+      if (moved <= 1e-12 * (1.0 + abs(b)) || dchg <= 1e-14 * (abs(cur) + 1.0)) { break; }
+    }
+  }
+  let dev: float = gm_null_dev(code, y, wt, off, n, b);
+  let ll: float = 0.0;
+  // 同一个块里再来一个 `for (let i ...)` 会被 lib-compat 判成重复 let
+  // （0.12.2 直接拒绝 import），所以这里用 i2。
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let mu: float = gm_mu(code, b + off[i2]);
+    ll = ll + gm_obs_ll(code, y[i2], mu, wt[i2]);
+  }
+  return { ok: true, beta0: b, dev: dev, ll: ll };
+}
+
+func gm_null_dev(code: int, y: float[], wt: float[], off: float[], n: int, b: float): float {
+  let dev: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let mu: float = gm_mu(code, b + off[i]);
+    dev = dev + gm_obs_dev(code, y[i], mu, wt[i]);
+  }
+  return dev;
+}
+
+// ── HC0 sandwich 的「肉」：Σ w²r²xx' ──────────────────────────────
+func gm_meat(X: float[][], y: float[], wt: float[], mu: float[], p: int): float[][] {
+  let n: int = len(y);
+  let m: map = {};
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = X[i];
+    let r: float = y[i] - mu[i];
+    let s: float = wt[i] * r * wt[i] * r;
+    for (let a = 0; a < p; a = a + 1) {
+      let xa: float = row[a];
+      for (let b = 0; b < p; b = b + 1) {
+        let key: string = str(a) + "," + str(b);
+        m = put(m, key, get(m, key, 0.0) + s * xa * row[b]);
+      }
+    }
+  }
+  return gm_map_to_mat(m, p);
+}
+
+// ── 失败返回：键集必须与成功分支完全一致 ─────────────────────────
+func gm_fail(family: string, n: int, p: int, reason: string): map {
+  return {
+    ok: false, reason: reason, family: family, n: n, n_used: 0, p: p,
+    beta: [], se: [], z: [], pval: [], vcov: [], se_robust: [], vcov_robust: [],
+    deviance: 0.0, null_deviance: 0.0, df_resid: 0, df_null: 0,
+    dispersion: 1.0, loglik: 0.0, null_loglik: 0.0, aic: 0.0, mcfadden_r2: 0.0,
+    iterations: 0, converged: false, singular: true,
+    mu: [], eta: [], resid_dev: [], resid_pearson: []
+  };
+}
+
+// ════════════════════════════════════════════════════════════════
+// glm_design(cols) — 给不含截距的设计列补上首列 1.0
+// ════════════════════════════════════════════════════════════════
+export func glm_design(cols: float[][]): float[][] {
+  let out: float[][] = [];
+  for (let i = 0; i < len(cols); i = i + 1) {
+    let row: float[] = [1.0];
+    let src: float[] = cols[i];
+    for (let j = 0; j < len(src); j = j + 1) { row = push(row, src[j]); }
+    out = push(out, row);
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// glm_fit(family, X, y, w, off) — 核心拟合
+//   X: 含截距的设计矩阵（glm_design 生成）
+//   y: 结局（binomial 是 0/1 或比例；poisson 是计数）
+//   w: 先验权重；off: 线性预测子偏移（log 人年 / log 暴露）
+// 返回见头注释；键集固定，奇异时 se 系数组为空。
+// ════════════════════════════════════════════════════════════════
+export func glm_fit(family: string, X: float[][], y: float[], w: float[], off: float[]): map {
+  let code: int = gm_code(family);
+  let n: int = len(y);
+  if (code < 0) { return gm_fail(family, n, 0, "unknown family"); }
+  if (n == 0 || len(X) == 0) { return gm_fail(family, n, 0, "empty input"); }
+  let p: int = len(X[0]);
+  if (p == 0 || len(X) != n) { return gm_fail(family, n, p, "X/y length mismatch"); }
+  let wt: float[] = gm_norm_w(w, n);
+  let of: float[] = gm_norm_off(off, n);
+  let n_used: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    if (wt[i] > 0.0) { n_used = n_used + 1; }
+  }
+  let df_resid: int = n_used - p;
+  if (n_used < p) { return gm_fail(family, n, p, "n < p"); }
+  // gaussian 的 scale 靠残差自由度估：df_resid = 0 时 φ 无定义（0/0），
+  // 与其报一个编出来的 se，不如直接说拟合不可用。binomial/poisson 的
+  // dispersion 固定 1，饱和拟合照常给 se（饱和的 2×2 表就是这种情形）。
+  if (code == 0 && df_resid <= 0) { return gm_fail(family, n, p, "gaussian: df_resid <= 0"); }
+
+  let beta: float[] = gm_zeros(p);
+  let cur: map = gm_eval(X, y, wt, of, beta, code, p);
+  let cur_dev: float = float(get(cur, "dev", 0.0));
+  let iters: int = 0;
+  let conv: bool = false;
+  let singular: bool = false;
+  let stalled: bool = false;
+
+  for (let it = 0; it < 100; it = it + 1) {
+    let info: float[][] = get(cur, "info", []);
+    if (!gm_invertible(info, p)) { singular = true; break; }
+    let grad: float[] = get(cur, "grad", []);
+    let delta: float[] = la.mat_solve(info, grad);
+    let half: float = 1.0;
+    let moved_ok: bool = false;
+    let nb: float[] = beta;
+    let nst: map = cur;
+    let ndev: float = cur_dev;
+    for (let hs = 0; hs < 30; hs = hs + 1) {
+      let cand: float[] = [];
+      for (let j = 0; j < p; j = j + 1) { push(cand, beta[j] + half * delta[j]); }
+      let cst: map = gm_eval(X, y, wt, of, cand, code, p);
+      let cdev: float = float(get(cst, "dev", 0.0));
+      if (cdev != cdev) { half = half / 2.0; continue; }
+      nb = cand;
+      nst = cst;
+      ndev = cdev;
+      if (ndev <= cur_dev + 1e-10 * (abs(cur_dev) + 1.0)) { moved_ok = true; break; }
+      half = half / 2.0;
+    }
+    if (!moved_ok) { stalled = true; break; }
+    iters = it + 1;
+    let dmax: float = 0.0;
+    let bmax: float = 0.0;
+    for (let j2 = 0; j2 < p; j2 = j2 + 1) {
+      let d: float = abs(nb[j2] - beta[j2]);
+      if (d > dmax) { dmax = d; }
+      if (abs(nb[j2]) > bmax) { bmax = abs(nb[j2]); }
+    }
+    let dchg: float = abs(ndev - cur_dev);
+    beta = nb;
+    cur = nst;
+    cur_dev = ndev;
+    if (dmax <= 1e-10 * (1.0 + bmax) || dchg <= 1e-12 * (abs(cur_dev) + 0.1)) {
+      conv = true;
+      break;
+    }
+  }
+  // 步长减半已经把「偏差降不下来」当成到点：IRLS 在最优解附近 δ→0，
+  // 此时再减半也不会小于 cur_dev + 1e-10，属于正常收尾而非失败。
+  if (stalled) { conv = true; }
+  if (!conv && !singular) { singular = false; }
+
+  let info: float[][] = get(cur, "info", []);
+  if (singular || !gm_invertible(info, p)) {
+    let f: map = gm_fail(family, n, p, "singular information matrix");
+    return put(put(f, "iterations", iters), "n_used", n_used);
+  }
+  let invh: float[][] = la.mat_inv(info);
+  let dev: float = float(get(cur, "dev", 0.0));
+  if (dev < 0.0) { dev = 0.0; }
+  let mu: float[] = get(cur, "mu", []);
+  let disp: float = 1.0;
+  if (code == 0 && df_resid > 0) { disp = dev / float(df_resid); }
+
+  let vcov: float[][] = gm_zeros_mat(p, p);
+  let se: float[] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < p; b = b + 1) {
+      let v: float = disp * invh[a][b];
+      row = push(row, v);
+      if (a == b) {
+        let d: float = v;
+        if (d < 0.0) { d = 0.0; }
+        push(se, sqrt(d));
+      }
+    }
+    vcov = gm_put_row(vcov, a, row);
+  }
+
+  // HC0：inv(H)·meat·inv(H)
+  let meat: float[][] = gm_meat(X, y, wt, mu, p);
+  let vr: float[][] = la.mat_mul(la.mat_mul(invh, meat), invh);
+  let se_r: float[] = [];
+  let vcov_r: float[][] = [];
+  for (let a2 = 0; a2 < p; a2 = a2 + 1) {
+    let row2: float[] = [];
+    for (let b2 = 0; b2 < p; b2 = b2 + 1) {
+      push(row2, vr[a2][b2]);
+      if (a2 == b2) {
+        let d2: float = disp * vr[a2][a2];
+        if (d2 < 0.0) { d2 = 0.0; }
+        push(se_r, sqrt(d2));
+      }
+    }
+    vcov_r = push(vcov_r, row2);
+  }
+
+  let z: float[] = [];
+  let pv: float[] = [];
+  for (let a3 = 0; a3 < p; a3 = a3 + 1) {
+    let s3: float = se[a3];
+    if (s3 <= 0.0) { push(z, 0.0); push(pv, 1.0); }
+    else {
+      let zz: float = beta[a3] / s3;
+      push(z, zz);
+      push(pv, stats.stat_z_p(zz));
+    }
+  }
+
+  // 似然：gaussian 的 σ² 项在这里补（lm 的 −0.5Σw r² 已在 gm_obs_ll 累加）
+  let ll: float = float(get(cur, "ll", 0.0));
+  if (code == 0) {
+    // gm_obs_ll 给的是 −0.5Σw r²（未除 σ²）；gaussian 的 ll 要按 ML 的
+    // σ² = dev/n 归一，才等于 R 的 −0.5n(ln 2πσ² + 1)。
+    let s2: float = dev / float(n_used);
+    if (s2 <= 0.0) { s2 = 1e-300; }
+    ll = ll / s2 - 0.5 * float(n_used) * (ln(2.0 * 3.141592653589793 * s2));
+  }
+  let nul: map = gm_null(code, y, wt, of, n);
+  let ndev: float = float(get(nul, "dev", 0.0));
+  if (ndev < 0.0) { ndev = 0.0; }
+  let nll: float = float(get(nul, "ll", 0.0));
+  if (code == 0) {
+    let s20: float = ndev / float(n_used);
+    if (s20 <= 0.0) { s20 = 1e-300; }
+    nll = nll / s20 - 0.5 * float(n_used) * (ln(2.0 * 3.141592653589793 * s20));
+  }
+  let r2: float = 0.0;
+  if (nll != 0.0) { r2 = 1.0 - ll / nll; }
+
+  return {
+    ok: true, reason: "", family: family, n: n, n_used: n_used, p: p,
+    beta: beta, se: se, z: z, pval: pv, vcov: vcov, se_robust: se_r, vcov_robust: vcov_r,
+    deviance: dev, null_deviance: ndev, df_resid: df_resid, df_null: n_used - 1,
+    dispersion: disp, loglik: ll, null_loglik: nll,
+    aic: -2.0 * ll + 2.0 * gm_k(code, p),
+    mcfadden_r2: r2, iterations: iters, converged: conv, singular: false,
+    mu: mu, eta: get(cur, "eta", []), resid_dev: get(cur, "resid_dev", []),
+    resid_pearson: get(cur, "resid_pear", [])
+  };
+}
+
+// 等权、无偏移的便捷入口。
+export func glm(family: string, X: float[][], y: float[]): map {
+  let n: int = len(y);
+  return glm_fit(family, X, y, gm_ones(n), gm_zeros(n));
+}
+
+// 只带先验权重（如 cbind(k, n−k) 的比例场合）：offset 补 0。
+// 单独给入口是为了不让调用方写 `let z: float[] = []` 这种占位——空字面量
+// 在 .lume 里必须带类型标注，交给使用者写既啰嗦又容易漏。
+export func glm_weights(family: string, X: float[][], y: float[], w: float[]): map {
+  let n: int = len(y);
+  return glm_fit(family, X, y, w, gm_zeros(n));
+}
+
+// 只带偏移（rates 模型传 log 人年）：权重补 1。
+export func glm_offset(family: string, X: float[][], y: float[], off: float[]): map {
+  let n: int = len(y);
+  return glm_fit(family, X, y, gm_ones(n), off);
+}
+
+// 线性尺度置信区间：beta ± z*·se；指数尺度（OR / IRR）另给 exp 版。
+export func glm_ci(fit: map, level: float): map {
+  let beta: float[] = get(fit, "beta", []);
+  let se: float[] = get(fit, "se", []);
+  let k: int = len(beta);
+  if (k == 0 || len(se) != k) { return { ok: false, lo: [], hi: [], exp_lo: [], exp_hi: [] }; }
+  let a: float = (1.0 - level) / 2.0;
+  let zs: float = 0.0 - norminv(a);
+  let lo: float[] = [];
+  let hi: float[] = [];
+  let elo: float[] = [];
+  let ehi: float[] = [];
+  for (let i = 0; i < k; i = i + 1) {
+    let l: float = beta[i] - zs * se[i];
+    let h: float = beta[i] + zs * se[i];
+    push(lo, l); push(hi, h);
+    push(elo, exp(l)); push(ehi, exp(h));
+  }
+  return { ok: true, lo: lo, hi: hi, exp_lo: elo, exp_hi: ehi };
+}
+
+// 嵌套模型似然比检验：full 与 reduced 必须是同一批数据、同一家族，
+// reduced 的列是 full 的子集。2(ll_f − ll_r) ~ χ²(p_f − p_r)。
+export func glm_lr(full: map, reduced: map): map {
+  let lf: float = float(get(full, "loglik", 0.0));
+  let lr: float = float(get(reduced, "loglik", 0.0));
+  let pf: int = get(full, "p", 0);
+  let pr: int = get(reduced, "p", 0);
+  if (!get(full, "ok", false) || !get(reduced, "ok", false) || pf <= pr) {
+    return { ok: false, chi2: 0.0, df: 0, p: 1.0 };
+  }
+  let chi2: float = 2.0 * (lf - lr);
+  if (chi2 < 0.0) { chi2 = 0.0; }
+  let df: int = pf - pr;
+  return { ok: true, chi2: chi2, df: df, p: stats.stat_chisq_p(chi2, float(df)) };
+}
