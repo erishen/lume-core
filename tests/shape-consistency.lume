@@ -1,0 +1,220 @@
+// shape-consistency.lume — 分布形状（偏度 / 峰度 / Jarque–Bera / 直方图）三后端套件。
+// 运行：tests/shape_backends.sh（或 make lib-backends）
+//
+// 覆盖：① 偏度 G1（无偏）/ g1（偏倚）/ SE / z / p ② 峰度 G2 / g2 / SE / z / p
+//      ③ Jarque–Bera ④ 等宽直方图（边界、末箱含 max、计数守恒）
+//      ⑤ shp_report 汇总与 dropped ⑥ 恒等式：无偏化公式、JB 定义、
+//         平移不变性（+1e6 后偏度/峰度不漂）、倍数不变性、对称数据偏度≈0
+//      ⑦ 退化路径。
+//
+// 锚点（R 4.5.2 + psych）：A 组 n = 120，y = exp(N(1.2, 0.30)) 并人为改一个值到 0.72
+// （温和右偏，不用极端尾巴，否则 p 值会下溢成 0，锚点就失去信息）；
+// B 组 n = 60，标准正态抽样（用来确认「不显著」这条路径也能对上）。
+// G1/G2 取 psych::skew / psych::kurtosi 的 type = 2（无偏版，与 SPSS 同口径）。
+// 坑：psych 的**默认** type = 3 用的是 n−1 版方差，偏度系统性偏小（这里 1.3347 → 0.8146），
+// 拿默认值对表会以为算错了；R 侧已同时用 g1·√(n(n−1))/(n−2) 的手算式复核 type = 2 的输出。
+// SE 用 SPSS 的两条公式；JB 在 R 侧按 n/6·(G1² + G2²/4) 手算。
+//
+// 容差分档：G1/G2/JB 用 1e-9（两遍求矩的顺序与 R 的 sum() 不同，别死抠末位），
+// z 用 1e-9，p 值用 1e-9 相对；直方图计数是整数，直接精确比。
+
+import "../lib/shape.lume" as sh;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let m: float = abs(want);
+  if (m < 1.0) { m = 1.0; }
+  if (d <= tol * m) { print("ok   ", name, "=", got); }
+  else { print("FAIL ", name, " got=", got, " want=", want); }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+
+let SH_Y: float[] = [2.904995001412392, 3.9573874292400801, 4.6086094611129038, 4.1260203376457465, 2.7131740075453248, 2.138911015377277, 4.3606886366663185, 2.6429619699440683, 5.3473687926643123, 2.0596836440774755, 3.7037858891821518, 3.9191619212763498, 3.6485914852613726, 3.3006620170969994, 4.8681074861521996, 2.8788191447242109, 3.6976514083820722, 1.9706270261087786, 4.8317053046163139, 2.4830935474847364, 3.0088986868132879, 6.0104414956258827, 3.7976553790047092, 3.9315354919433303, 4.2076298648954831, 3.4375061391562012, 3.1829984887859726, 2.810723999063379, 3.4087438213535841, 4.751922858212124, 2.7323372500583174, 4.210017279581022, 2.7416201554554034, 3.0576930502385014, 4.9347029955040131, 1.9250667627714926, 3.4531199782321682, 2.6280598320893391, 2.7796819573635605, 3.1533699858940345, 3.328982213168461, 3.0227682312919293, 5.8001252372852576, 2.6580930889181174, 3.5813039611395427, 2.7306882685610976, 4.9830439864720981, 6.884275336053264, 2.3546449464670731, 3.6004228085699697, 2.5013727741806417, 3.3361234318925996, 3.2213209667117, 2.846082216090569, 2.6924359755230292, 3.0669727380999259, 2.3191984921472746, 3.5451140668143126, 5.5691900872603943, 3.8729650543828193, 2.8468966371600524, 3.687668714194074, 3.0582497550094359, 3.4918224121595598, 3.6235419018184167, 2.264430054683273, 2.4532823184523083, 3.1145525314449092, 1.8288066672555847, 3.2906458260293001, 0.71999999999999997, 3.5457546201622572, 3.9487920162049428, 3.9015890349067051, 3.9416879178840873, 3.4859836151774166, 2.4719346169401901, 1.5047458465125569, 2.6224447229396772, 3.6441040735539052, 4.4712426531096146, 2.8303008015895195, 3.2528571788410385, 3.079305080633286, 2.444981189393034, 2.5130524986421805, 8.7509965918966319, 4.4760753871375831, 5.1662124192259853, 3.6375395252733123, 3.1149160354983896, 2.3558457191697162, 3.2720855564497739, 1.9159105773393204, 4.0113738330114384, 2.5206188104643381, 4.8479143027932823, 3.503595650703053, 3.3514890505494712, 2.227479348199807, 3.9395988993084017, 3.5993888771850067, 2.3003947565083616, 2.8683330886431579, 4.2685452847565548, 3.6078181429790761, 3.046556028666124, 3.8434683446366957, 3.1993604327005181, 2.7779341633867785, 3.2708787619518183, 5.6948613489648245, 2.5498368443708253, 1.9138856465256036, 5.7359946282712482, 3.9331313741387688, 3.3739170421005085, 2.5989839022206027, 3.1758202737820396, 3.9341666025073185];
+let SH_N: float[] = [0.77899998331401543, 0.10082202884049633, -1.1730207650829414, -0.7942538718394212, 0.3932528230023824, -1.1360517132706769, 1.686686722630383, 0.85264014741376493, -0.54970707932699436, 2.9549885532119382, -1.7290262244228649, 0.2220521106075343, -1.1454807592249772, -0.0046442391578107893, 1.0005547702322013, -0.1643754774810911, -1.0935029439762203, -1.4999308568066823, 0.1900870090315947, 0.19871945934627425, 1.4344583078859756, -0.38853878742117853, -0.69166548169133235, -0.7808015382992517, -1.5953628470081558, -0.65513369638020069, 2.4203623778170238, 0.12014069564383618, -0.26224921744286633, -0.75610934675508434, 1.3300669108741427, 1.4349170068019632, -0.88098435862071822, 0.37138061446428189, 0.31455952510620327, 1.9738531745203354, -1.6099078523988082, 0.57582335517621952, 0.0016436371517396999, 0.40486531463726372, 1.5781914710564244, 0.31696447118054233, 0.33794998695040723, -0.94759097145697113, -0.08491471264863272, 1.3392523140710464, -0.76917975234023994, 0.65685132953518321, 1.0997723904033687, -0.29559545509059804, 0.019147200164307654, -1.1620435766070303, -0.54532283087730482, 0.81909628107496801, -1.3802347832941495, -1.0344806969377989, 0.93152511227836576, -0.95474880536199014, -0.71357344442905624, -0.31271675351902795];
+
+let ny: int = len(SH_Y);
+let nn: int = len(SH_N);
+
+// ── ① 偏度（A 组：右偏）─────────────────────────────────────────
+let sy: map = sh.shp_skew(SH_Y);
+chk_true("skew.ok", get(sy, "ok", false));
+chk_true("skew.n", get(sy, "n", 0) == 120);
+chk("skew.G1", get(sy, "G1", 0.0), 1.3347489677852906, 1e-9);
+chk("skew.se", get(sy, "se", 0.0), 0.2208785203748162, 1e-9);
+chk("skew.z", get(sy, "z", 0.0), 6.0429097656046871, 1e-9);
+chk("skew.p", get(sy, "p", 0.0), 1.5135931458602877e-09, 1e-9);
+
+// ② 峰度（A 组：尖峰 + 右偏）
+let ky: map = sh.shp_kurt(SH_Y);
+chk_true("kurt.ok", get(ky, "ok", false));
+chk("kurt.G2", get(ky, "G2", 0.0), 4.0819480777519903, 1e-9);
+chk("kurt.se", get(ky, "se", 0.0), 0.43833051781596771, 1e-9);
+chk("kurt.z", get(ky, "z", 0.0), 9.3124888910102968, 1e-9);
+chk("kurt.p", get(ky, "p", 0.0), 1.2487128731122331e-20, 1e-9);
+
+// ③ Jarque–Bera（A 组）
+let jy: map = sh.shp_jarque_bera(SH_Y);
+chk_true("jb.ok", get(jy, "ok", false));
+chk("jb.jb", get(jy, "jb", 0.0), 118.9425966873938, 1e-9);
+chk("jb.p", get(jy, "p", 0.0), 1.4857416484498609e-26, 1e-9);
+chk_true("jb.df", get(jy, "df", 0.0) == 2.0);
+
+// ── ④ B 组（近似正态）：应当「不显著」──────────────────────────
+let sn: map = sh.shp_skew(SH_N);
+chk("nrm.skew.G1", get(sn, "G1", 0.0), 0.54596080847711204, 1e-9);
+chk("nrm.skew.se", get(sn, "se", 0.0), 0.30869391391488188, 1e-9);
+chk("nrm.skew.z", get(sn, "z", 0.0), 1.7686153949496175, 1e-9);
+chk("nrm.skew.p", get(sn, "p", 0.0), 0.076958079855704742, 1e-9);
+let kn: map = sh.shp_kurt(SH_N);
+chk("nrm.kurt.G2", get(kn, "G2", 0.0), -0.075117459922202645, 1e-9);
+chk("nrm.kurt.se", get(kn, "se", 0.0), 0.60849201008918852, 1e-9);
+chk("nrm.kurt.z", get(kn, "z", 0.0), -0.12344855590000672, 1e-9);
+chk("nrm.kurt.p", get(kn, "p", 0.0), 0.90175190903922298, 1e-9);
+let jn: map = sh.shp_jarque_bera(SH_N);
+chk("nrm.jb.jb", get(jn, "jb", 0.0), 2.9948386258927275, 1e-9);
+chk("nrm.jb.p", get(jn, "p", 0.0), 0.22370673292095017, 1e-9);
+chk_true("nrm.jb.not_sig", get(jn, "p", 0.0) > 0.05);
+
+// ── ⑤ 恒等式：无偏化公式 / JB 定义 ───────────────────────────────
+let g1: float = get(sy, "g1", 0.0);
+let g2: float = get(ky, "g2", 0.0);
+let nf: float = 120.0;
+chk("id.G1_from_g1", get(sy, "G1", 0.0), g1 * sqrt(nf * (nf - 1.0)) / (nf - 2.0), 1e-12);
+chk("id.G2_from_g2", get(ky, "G2", 0.0), ((nf + 1.0) * g2 + 6.0) * (nf - 1.0) / ((nf - 2.0) * (nf - 3.0)), 1e-12);
+chk("id.jb_def", get(jy, "jb", 0.0),
+    nf / 6.0 * (get(sy, "G1", 0.0) * get(sy, "G1", 0.0) + get(ky, "G2", 0.0) * get(ky, "G2", 0.0) / 4.0), 1e-12);
+
+// 平移不变性：整列 +1e6 后偏度/峰度必须不动。
+// 这一条专门盯「两遍求矩」——用 E[x²]−E[x]² 的单遍写法在这里会碎。
+let shifted: float[] = [];
+for (x in SH_Y) { push(shifted, float(x) + 1000000.0); }
+let ss: map = sh.shp_skew(shifted);
+let ks: map = sh.shp_kurt(shifted);
+chk("id.shift.skew", get(ss, "G1", 0.0), get(sy, "G1", 1.0), 1e-6);
+chk("id.shift.kurt", get(ks, "G2", 0.0), get(ky, "G2", 1.0), 1e-6);
+
+// 倍数不变性：×3 后偏度与峰度都不变（它们是无量纲量）
+let scaled: float[] = [];
+for (x in SH_Y) { push(scaled, float(x) * 3.0); }
+let sc: map = sh.shp_skew(scaled);
+let kc: map = sh.shp_kurt(scaled);
+chk("id.scale.skew", get(sc, "G1", 0.0), get(sy, "G1", 1.0), 1e-12);
+chk("id.scale.kurt", get(kc, "G2", 0.0), get(ky, "G2", 1.0), 1e-12);
+
+// 对称数据：G1 必须≈0（[1,2,3,4,5] 的分布对称）
+let sym: float[] = [1.0, 2.0, 3.0, 4.0, 5.0];
+let sm: map = sh.shp_skew(sym);
+chk("id.sym.skew", get(sm, "G1", 1.0), 0.0, 1e-12);
+
+// 顺序无关：打乱输入（这里用倒序）后结果不变
+let rev: float[] = [];
+for (let i = 0; i < ny; i = i + 1) { push(rev, SH_Y[ny - 1 - i]); }
+let sv: map = sh.shp_skew(rev);
+chk("id.order.skew", get(sv, "G1", 0.0), get(sy, "G1", 1.0), 1e-12);
+
+// ── ⑥ 直方图 ─────────────────────────────────────────────────────
+let h5: map = sh.shp_hist(SH_Y, 5);
+chk_true("hist.ok", get(h5, "ok", false));
+chk_true("hist.bins", get(h5, "bins", 0) == 5);
+chk("hist.width", get(h5, "width", 0.0), 1.6061993183793262, 1e-12);
+chk("hist.lo", get(h5, "lo", 0.0), 0.71999999999999997, 1e-15);
+chk("hist.hi", get(h5, "hi", 0.0), 8.7509965918966319, 1e-15);
+let cnt: int[] = get(h5, "counts", []);
+chk_true("hist.counts_len", len(cnt) == 5);
+chk("hist.c1", float(cnt[0]), 13.0, 0.0);
+chk("hist.c2", float(cnt[1]), 77.0, 0.0);
+chk("hist.c3", float(cnt[2]), 23.0, 0.0);
+chk("hist.c4", float(cnt[3]), 6.0, 0.0);
+chk("hist.c5", float(cnt[4]), 1.0, 0.0);
+let eds: float[] = get(h5, "edges", []);
+chk_true("hist.edges_len", len(eds) == 6);
+chk("hist.e0", eds[0], get(h5, "lo", 0.0), 1e-15);
+chk("hist.e5", eds[5], get(h5, "hi", 0.0), 1e-15);
+// 计数守恒 + 边界吻合 width×bins
+let csum: float = 0.0;
+for (c in cnt) { csum = csum + float(c); }
+chk("hist.sum_eq_n", csum, 120.0, 0.0);
+chk("hist.width_def", get(h5, "width", 0.0) * 5.0, get(h5, "hi", 0.0) - get(h5, "lo", 0.0), 1e-12);
+chk("hist.e3_def", eds[3], get(h5, "lo", 0.0) + 3.0 * get(h5, "width", 0.0), 1e-12);
+
+// 4 箱：锚点同样来自 R
+let h4: map = sh.shp_hist(SH_Y, 4);
+let cnt4: int[] = get(h4, "counts", []);
+chk("hist4.c1", float(cnt4[0]), 30.0, 0.0);
+chk("hist4.c2", float(cnt4[1]), 75.0, 0.0);
+chk("hist4.c3", float(cnt4[2]), 13.0, 0.0);
+chk("hist4.c4", float(cnt4[3]), 2.0, 0.0);
+chk("hist4.width", get(h4, "width", 0.0), 2.0077491479741578, 1e-12);
+
+// B 组 5 箱
+let hn: map = sh.shp_hist(SH_N, 5);
+let cntn: int[] = get(hn, "counts", []);
+chk("histn.width", get(hn, "width", 0.0), 0.93680295552696058, 1e-12);
+chk("histn.c1", float(cntn[0]), 15.0, 0.0);
+chk("histn.c2", float(cntn[1]), 19.0, 0.0);
+chk("histn.c3", float(cntn[2]), 16.0, 0.0);
+chk("histn.c4", float(cntn[3]), 8.0, 0.0);
+chk("histn.c5", float(cntn[4]), 2.0, 0.0);
+
+// 末箱必须含 max：单箱时全部落进去
+let h1: map = sh.shp_hist(SH_Y, 1);
+let c1: int[] = get(h1, "counts", []);
+chk_true("hist.one_bin_len", len(c1) == 1);
+chk("hist.one_bin_count", float(c1[0]), 120.0, 0.0);
+
+// 边界归属：内部边界上的值归上箱（左闭右开）；构造 [0,1,2,4] 4 箱，宽 1
+let edge_case: float[] = [0.0, 1.0, 2.0, 4.0];
+let he: map = sh.shp_hist(edge_case, 4);
+let ce: int[] = get(he, "counts", []);
+chk("hist.edge.c1", float(ce[0]), 1.0, 0.0);
+chk("hist.edge.c2", float(ce[1]), 1.0, 0.0);
+chk("hist.edge.c3", float(ce[2]), 1.0, 0.0);
+chk("hist.edge.c4", float(ce[3]), 1.0, 0.0);
+
+// ── ⑦ shp_report 汇总 ───────────────────────────────────────────
+let rep: map = sh.shp_report(SH_Y);
+chk_true("report.ok", get(rep, "ok", false));
+chk("report.mean", get(rep, "mean", 0.0), 3.4422037901254718, 1e-12);
+chk("report.sd", get(rep, "sd", 0.0), 1.1172534818089128, 1e-12);
+chk("report.median", get(rep, "median", 0.0), 3.29565392156315, 1e-12);
+chk("report.skew", get(rep, "skew", 0.0), get(sy, "G1", 0.0), 1e-12);
+chk("report.kurt", get(rep, "kurt", 0.0), get(ky, "G2", 0.0), 1e-12);
+chk("report.jb", get(rep, "jb", 0.0), get(jy, "jb", 0.0), 1e-12);
+let drop: string[] = get(rep, "dropped", []);
+chk_true("report.no_dropped", len(drop) == 0);
+
+// 常数列：三块全丢，dropped 三个名字都在，但报告本身仍 ok
+let flat: float[] = [3.0, 3.0, 3.0, 3.0, 3.0];
+let repf: map = sh.shp_report(flat);
+chk_true("report.flat.ok", get(repf, "ok", false));
+let dropf: string[] = get(repf, "dropped", []);
+chk_true("report.flat.dropped_len", len(dropf) == 3);
+chk("report.flat.sd", get(repf, "sd", 1.0), 0.0, 0.0);
+
+// ── ⑧ 退化路径 ──────────────────────────────────────────────────
+let two: float[] = [1.0, 2.0];
+let s2: map = sh.shp_skew(two);
+chk_true("deg.skew.n3.fail", not get(s2, "ok", true));
+chk_true("deg.skew.reason", get(s2, "reason", "") != "");
+let k3: map = sh.shp_kurt([1.0, 2.0, 3.0]);
+chk_true("deg.kurt.n4.fail", not get(k3, "ok", true));
+let j3: map = sh.shp_jarque_bera([1.0, 2.0, 3.0]);
+chk_true("deg.jb.n4.fail", not get(j3, "ok", true));
+let sconst: map = sh.shp_skew([5.0, 5.0, 5.0, 5.0]);
+chk_true("deg.skew.const.fail", not get(sconst, "ok", true));
+let h0: map = sh.shp_hist(SH_Y, 0);
+chk_true("deg.hist.zero_bins.fail", not get(h0, "ok", true));
+let hbig: map = sh.shp_hist(SH_Y, 1001);
+chk_true("deg.hist.too_many_bins.fail", not get(hbig, "ok", true));
+let hc: map = sh.shp_hist(flat, 5);
+chk_true("deg.hist.const.fail", not get(hc, "ok", true));
+let h1v: map = sh.shp_hist([1.0], 5);
+chk_true("deg.hist.one_value.fail", not get(h1v, "ok", true));
+
+// ── 汇总 ───────────────────────────────────────────────────────
+print("");
+print("shape: anchors, identities and degenerate paths done");

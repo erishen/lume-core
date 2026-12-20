@@ -7,6 +7,19 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/shape.lume` v0.1.0：分布形状（偏度 / 峰度 / Jarque–Bera / 直方图）**。
+  mean 和 sd 不描述对称性，而 t 检验、正态 CI、Pearson 相关都默认对称。
+  本库补上偏度 G1（无偏 + 偏倚两版）、峰度 G2、JB 联合检验与等宽直方图。
+  两处口径值得记：① 中心矩走**两遍算法**，不用 E[x²]−E[x]²，血糖那种大均值小方差的数据
+  单遍写法会把高阶矩算飞（测试用 +1e6 平移专门盯这条）；② 偏度/峰度取 SPSS 口径，
+  与 `psych::skew(type=2)` 一致，而 **psych 默认的 type=3 用 n−1 版方差**，
+  同一列数据 1.335 会算成 0.815——这个坑写进了库头注，免得后人拿默认值对表以为算错。
+  锚点（R 4.5.2 + psych type=2）：n=120 右偏组 G1 1.3347489677852906（z 6.0429，p 1.51e−09）、
+  G2 4.0819480777519903（z 9.3125）、JB 118.9425966873938；n=60 正态组 JB 2.9948（p 0.2237），
+  用来验证「不显著」这条路径。
+  恒等式：无偏化公式、JB 定义、平移/倍数不变性、对称数据 G1≈0、倒序不变、分箱守恒与边界。
+  明说没做的：Shapiro–Wilk、D'Agostino K²、偏度 bootstrap CI、多峰检验。
+  门禁 `tests/shape_backends.sh` 已进 `make lib-backends`（35 个库，89 条断言）。
 - **`lib/epi.lume` v0.1.0：率的流行病学口径（趋势 / 精确 CI / 标准化）**。
   引擎里既没有趋势检验也没有率的标准化的纯数实现。本库补上：
   `epi_trend_ar`（Cochran–Armitage）、`epi_rate_ci`（Poisson 精确 CI）、

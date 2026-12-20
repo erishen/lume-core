@@ -1,0 +1,241 @@
+// shape.lume — 分布形状（偏度 / 峰度 / Jarque–Bera / 等宽直方图）。
+//
+// mean 和 sd 只描述位置与宽度。t 检验、正态近似 CI、Pearson 相关都默认「大致对称」，
+// 而这恰恰是最容易被数据打破的一条。本库给三个形状量与一个分箱：
+//   - `shp_skew`   偏度 G1（Fisher–Pearson 无偏版）与它的 SE / z / p
+//   - `shp_kurt`   峰度 G2（超额，无偏版）与它的 SE / z / p
+//   - `shp_jarque_bera`  偏度 + 峰度的联合正态性检验（χ²(2)）
+//   - `shp_hist`   等宽分箱（画直方图 / 喂给前端用）
+//   - `shp_report` 一次给全，附 mean / sd / median
+//
+// 口径：
+//   - 中心矩用**两遍算法**：先 mean，再 Σ(x−mean)^k / n。不走 E[x²]−E[x]²，
+//     那个式子在大均值 + 小方差（比如血糖都是 6.x）时会把高阶矩算飞。
+//   - **偏度/峰度给无偏版**：G1 = g1·√(n(n−1))/(n−2)，G2 = ((n+1)g2 + 6)(n−1)/((n−2)(n−3))，
+//     其中 g1 = m3/m2^1.5、g2 = m4/m2² − 3 是总体偏倚版（也一并返回，方便对老表）。
+//     和 SPSS / `psych::skew(type = 2)` / `psych::kurtosi(type = 2)` 一致；
+//     和 `tseries::jarque.bera.test` 不一致（那边用 g1/g2）。**注意 psych 的默认 type = 3
+//     不是这个口径**：它把方差换成 n−1 版本，偏度会系统性偏小（本测试数据上 1.335 变 0.815），
+//     拿默认值对表会以为算错了。
+//   - SE 用 SPSS 的那两条：SE(G1) = √(6n(n−1)/((n−2)(n+1)(n+3)))，
+//     SE(G2) = √(24n(n−1)²/((n−3)(n−2)(n+3)(n+5)))。
+//     它们假设数据来自正态总体——所以「z = G1/SE」检验的零假设是「总体偏度为 0」，
+//     不是「偏度在临床上可忽略」。n 很大时 0.2 的偏度也会显著，别把 p 当效应量。
+//   - Jarque–Bera 用**无偏** G1/G2：JB = n/6·(G1² + G2²/4) ~ χ²(2)。
+//     n < 50 时它偏保守（检验力低），小样本别指望它能抓出中等偏离。
+//   - 直方图是**等宽箱**，第 i 箱含左端点、不含右端点，**最后一箱把 max 收进来**；
+//     正好落在内部边界上的值归上箱（左闭右开）。箱数由调用方给，本库不替你选
+//     （Sturges / Freedman–Diaconis 各有用处，选箱数是展示决策不是数学结论）。
+//
+// 输入是**已经洗干净的一列数值**：缺失行剔除、单位换算、log 变换都是调用方的事
+// （缺失哨兵可用 `qc.qc_valid` 先滤掉）。本库不猜你想对哪一列做什么。
+
+import "stats.lume" as stats;
+
+export let SHAPE_VERSION = "0.1.0";
+
+// 偏度的 SE 分母有 (n−2)，峰度的 SE 分母有 (n−3)；再往上 JB 要两个都有。
+let SH_MIN_SKEW: int = 3;
+let SH_MIN_KURT: int = 4;
+
+func shp_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+func shp_ok(m: map): bool {
+  return get(m, "ok", false);
+}
+
+// 第 k 阶中心矩（除以 n，不是 n−1）：m_k = Σ(x−x̄)^k / n。两遍算，见头注。
+func shp_moment(xs: float[], k: int): float {
+  let n: int = len(xs);
+  let m1: float = stats.stat_mean(xs);
+  let s: float = 0.0;
+  for (x in xs) {
+    let d: float = float(x) - m1;
+    let p: float = 1.0;
+    if (k == 2) { p = d * d; }
+    if (k == 3) { p = d * d * d; }
+    if (k == 4) { p = d * d * d * d; }
+    s = s + p;
+  }
+  if (n == 0) { return 0.0; }
+  return s / float(n);
+}
+
+// 偏度：G1（无偏，SPSS / psych type 3 口径）+ 偏倚版 g1 + 正态零假设下的 SE/z/p。
+export func shp_skew(xs: float[]): map {
+  let n: int = len(xs);
+  if (n < SH_MIN_SKEW) {
+    return shp_fail("need at least 3 values for skewness", n);
+  }
+  let m2: float = shp_moment(xs, 2);
+  let m3: float = shp_moment(xs, 3);
+  if (m2 <= 0.0) {
+    return shp_fail("all values are identical (second central moment is zero)", n);
+  }
+  let g1: float = m3 / pow(m2, 1.5);
+  let nf: float = float(n);
+  let g1u: float = g1 * sqrt(nf * (nf - 1.0)) / (nf - 2.0);
+  let se: float = sqrt(6.0 * nf * (nf - 1.0) / ((nf - 2.0) * (nf + 1.0) * (nf + 3.0)));
+  let z: float = g1u / se;
+  return {
+    "ok": true,
+    "n": n,
+    "g1": g1,
+    "G1": g1u,
+    "se": se,
+    "z": z,
+    "p": stats.stat_z_p(z),
+  };
+}
+
+// 峰度：G2（超额、无偏）+ 偏倚版 g2 + SE/z/p。正态的理论值是 0（不是 3）。
+export func shp_kurt(xs: float[]): map {
+  let n: int = len(xs);
+  if (n < SH_MIN_KURT) {
+    return shp_fail("need at least 4 values for kurtosis", n);
+  }
+  let m2: float = shp_moment(xs, 2);
+  let m4: float = shp_moment(xs, 4);
+  if (m2 <= 0.0) {
+    return shp_fail("all values are identical (second central moment is zero)", n);
+  }
+  let g2: float = m4 / (m2 * m2) - 3.0;
+  let nf: float = float(n);
+  let g2u: float = ((nf + 1.0) * g2 + 6.0) * (nf - 1.0) / ((nf - 2.0) * (nf - 3.0));
+  let se: float = sqrt(24.0 * nf * (nf - 1.0) * (nf - 1.0)
+                       / ((nf - 3.0) * (nf - 2.0) * (nf + 3.0) * (nf + 5.0)));
+  let z: float = g2u / se;
+  return {
+    "ok": true,
+    "n": n,
+    "g2": g2,
+    "G2": g2u,
+    "se": se,
+    "z": z,
+    "p": stats.stat_z_p(z),
+  };
+}
+
+// Jarque–Bera 联合检验：偏度和峰度一起偏，JB 就大。df 固定 2。
+export func shp_jarque_bera(xs: float[]): map {
+  let n: int = len(xs);
+  if (n < SH_MIN_KURT) {
+    return shp_fail("need at least 4 values for Jarque-Bera", n);
+  }
+  let s: map = shp_skew(xs);
+  if (not shp_ok(s)) { return s; }
+  let k: map = shp_kurt(xs);
+  if (not shp_ok(k)) { return k; }
+  let g1: float = get(s, "G1", 0.0);
+  let g2: float = get(k, "G2", 0.0);
+  let nf: float = float(n);
+  let jb: float = nf / 6.0 * (g1 * g1 + g2 * g2 / 4.0);
+  return {
+    "ok": true,
+    "n": n,
+    "G1": g1,
+    "G2": g2,
+    "jb": jb,
+    "df": 2.0,
+    "p": stats.stat_chisq_p(jb, 2.0),
+  };
+}
+
+// 等宽直方图：把 [min, max] 切成 nbins 份，返回边界与每箱计数。
+//
+// 末箱含 max（否则最大值会被丢出去）；内部边界左闭右开。
+// 所有值都相同（max == min）时分箱无意义，直接失败。
+export func shp_hist(xs: float[], nbins: int): map {
+  let n: int = len(xs);
+  if (n < 2) {
+    return shp_fail("need at least 2 values for a histogram", n);
+  }
+  if (nbins < 1) {
+    return shp_fail("nbins must be at least 1", n);
+  }
+  if (nbins > 1000) {
+    return shp_fail("nbins must not exceed 1000", n);
+  }
+  let lo: float = float(xs[0]);
+  let hi: float = float(xs[0]);
+  for (x in xs) {
+    let v: float = float(x);
+    if (v < lo) { lo = v; }
+    if (v > hi) { hi = v; }
+  }
+  if (hi <= lo) {
+    return shp_fail("all values are identical (cannot build bins)", n);
+  }
+  let k: int = nbins;
+  let w: float = (hi - lo) / float(k);
+  // 数组不能下标赋值（见编译口径），所以按箱扫一遍原序列计数：O(n·k)。
+  // (v − lo)/w ≥ 0，int() 的截断在这里就等于 floor。
+  let counts: int[] = [];
+  for (let b = 0; b < k; b = b + 1) {
+    let c: int = 0;
+    for (y in xs) {
+      let v2: float = float(y);
+      let idx: int = int((v2 - lo) / w);
+      if (idx >= k) { idx = k - 1; }
+      if (idx < 0) { idx = 0; }
+      if (idx == b) { c = c + 1; }
+    }
+    push(counts, c);
+  }
+  let edges: float[] = [];
+  for (let e = 0; e <= k; e = e + 1) { push(edges, lo + w * float(e)); }
+  return {
+    "ok": true,
+    "n": n,
+    "bins": k,
+    "width": w,
+    "lo": lo,
+    "hi": hi,
+    "edges": edges,
+    "counts": counts,
+  };
+}
+
+// 一列形状的全量画像。三块各自可能失败（n 太少 / 常数列），
+// 失败就只丢那一块并记进 `dropped`——与 bland / diag 的 missing 约定一致。
+export func shp_report(xs: float[]): map {
+  let n: int = len(xs);
+  if (n < 2) {
+    return shp_fail("need at least 2 values", n);
+  }
+  let out: map = {
+    "ok": true,
+    "n": n,
+    "mean": stats.stat_mean(xs),
+    "sd": stats.stat_sd(xs),
+    "median": stats.stat_median(xs),
+  };
+  let dropped: string[] = [];
+  let s: map = shp_skew(xs);
+  if (shp_ok(s)) {
+    put(out, "skew", get(s, "G1", 0.0));
+    put(out, "skew_se", get(s, "se", 0.0));
+    put(out, "skew_p", get(s, "p", 1.0));
+  } else {
+    push(dropped, "skew");
+  }
+  let k: map = shp_kurt(xs);
+  if (shp_ok(k)) {
+    put(out, "kurt", get(k, "G2", 0.0));
+    put(out, "kurt_se", get(k, "se", 0.0));
+    put(out, "kurt_p", get(k, "p", 1.0));
+  } else {
+    push(dropped, "kurt");
+  }
+  let j: map = shp_jarque_bera(xs);
+  if (shp_ok(j)) {
+    put(out, "jb", get(j, "jb", 0.0));
+    put(out, "jb_p", get(j, "p", 1.0));
+  } else {
+    push(dropped, "jb");
+  }
+  put(out, "dropped", dropped);
+  return out;
+}
