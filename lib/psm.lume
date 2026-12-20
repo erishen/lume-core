@@ -1,0 +1,464 @@
+// psm.lume — 倾向评分匹配（propensity score matching, PSM）
+// ════════════════════════════════════════════════════════════════
+//
+// 定位：观察性数据里「溶栓组 vs 未溶栓组」的结局差异，直接比会被适应证混杂带偏
+//（溶栓组更年轻？NIHSS 更高？到院更早？）。倾向评分 e(x) = P(A=1|x) 把多维协变量
+// 压成一个数，再按 e(x) 把两组配平，是真实世界研究最常用的去混杂手段之一。
+//
+// 与 `iptw.lume` 的分工：那个库用**权重**（IPTW，全部观测都留着，但极值权重会
+// 把 ESS 掐到很小）；本库用**匹配**（只留配得上的子集，样本量变小但协变量分布
+// 逐对比平）。两者估的都是 ATT，方法不同、假设不同，别混着报。
+//
+// 四步分开给（本库不读 CSV、不做列名匹配，输入一律是数组）：
+//   ① ps_scores(X, a)  倾向评分：logistic 回归（**X 不含截距**，截距本库加，
+//                      与 `glm.lume` / `iptw.lume` 同一约定）的拟合概率 + logit(PS)。
+//                      距离一律在 **logit(PS)** 尺度上——PS 本身挤在 (0,1) 里，
+//                      用 PS 距离会让高/低风险端的邻居被系统性压近。
+//   ② ps_match(logit, a, ratio, caliper)  1:ratio 最近邻、**无放回**、贪心匹配。
+//   ③ ps_balance(X, a, t_idx, c_idx, names)  逐协变量 SMD 与方差比（匹配前/后）。
+//   ④ ps_att(y, a, t_idx, c_idx)  匹配样本里的 ATT（配对差均数 + t 区间），
+//                      同时给**粗差**（未匹配，全部处理 vs 全部对照）作对照——
+//                      两个数一起报才有"去混杂到底改了多少"的信息。
+//
+// 匹配规格（写死在这里，因为换个顺序结果就变，而结果一变读者就不知道该信谁；
+// 与 R MatchIt 的 `method="nearest"` 默认口径同向）：
+//   1. 卡钳 cap = caliper × SD(logit PS **在处理组内**)，caliper ≤ 0 表示不设卡钳。
+//      0.2 是文献惯用值（Austin 2011）；卡钳按处理组的 SD 缩放，是因为要配的是
+//      "处理者找邻居"这件事。
+//   2. 处理组按 logit PS **从大到小**依次匹配（极端处理者最难找到邻居，先配能提高
+//      匹配率）；并列时下标小的先配。
+//   3. 每个处理者最多配 ratio 个**未使用**的对照，每次取 |Δlogit PS| 最小者；
+//      并列时下标小的先取；距离 > cap 的直接不算候选。
+//   4. 一个处理者连 1 个都配不上就整条丢掉（不回填、不换人）；ratio>1 时不足
+//      ratio 个就按实际配到的算。
+//   5. 输出是按"匹配顺序"展开的一对一表：`t_idx` 与 `c_idx` 等长，ratio>1 时同一个
+//      处理者会出现多次（每次带一个不同的对照）。
+//
+// SMD 口径：连续变量 (m_t−m_c)/√((s_t²+s_c²)/2)；0/1 变量用比例式（等价于把
+// 方差换成 p(1−p)）。**匹配后**的 SMD 用**匹配样本自己的** SD 当分母（cobalt 对
+// 匹配样本的口径）；**匹配前**用全样本 SD。|SMD| < 0.1 惯例上算均衡。
+//   注意这跟 `iptw.ipt_balance` 不同：那边是**加权**均值的 SMD，分母一律用未加权
+//   SD（加权样本的 SD 没有"样本 SD"这个解释）。两套口径都对，但别拿一个数去对另一个。
+//
+// ATT 的 SE：ratio = 1 时按**配对差**算（d_i = y_t − y_c，se = sd(d)/√k，df = k−1，
+// 这正是配对设计里"同一个匹配对"的信息）；ratio > 1 时没有一一对应，退化成
+// 两组独立样本的 se（合并方差、df = n_t + n_c − 2）并在 `se_kind` 里标 `"two_sample"`，
+// 报的时候要说明这不是配对推断。两种都不校正匹配本身带来的不确定性
+//（Abadie–Imbens 的修正不在本库范围）。
+//
+// 别越界的结论：① 匹配样本的推断是**条件于匹配样本**的，不外推到总体（ATT ≠ ATE）；
+// ② 没测到的混杂它一概不管，"匹配后 SMD 都 < 0.1" 不等于"没有混杂"；
+// ③ PS 模型错了（漏掉交互、漏掉重要协变量）匹配就跟着错——PS 只是降维工具，
+//    不是因果识别的魔法。
+//
+// 退化路径：n = 0、全是一组、PS 常数（SD = 0）、没有可配的对照、X 列数不一致
+// → `ok:false` + `reason`；配不上的处理者只计入 `n_unmatched`，不报错。
+
+import "iptw.lume" as ipt;
+import "stats.lume" as stats;
+
+export let PSM_VERSION = "0.1.0";
+
+func psm_fail(reason: string, n: int): map {
+  return { ok: false, reason: reason, n: n };
+}
+
+// 下标列表里是否已包含 v（数组不能下标赋值，所以"已用"靠线性查找维护）
+func psm_has(idx: float[], v: float): bool {
+  for (let i = 0; i < len(idx); i = i + 1) {
+    if (idx[i] == v) { return true; }
+  }
+  return false;
+}
+
+// 处理组下标按 logit PS 降序（并列时下标小的在前）
+func psm_order_desc(lp: float[], a: float[]): float[] {
+  let n: int = len(lp);
+  let done: float[] = [];
+  let out: float[] = [];
+  for (let k = 0; k < n; k = k + 1) {
+    if (a[k] <= 0.5) { push(done, float(k)); }
+  }
+  let m: int = 0;
+  for (let j = 0; j < n; j = j + 1) {
+    if (a[j] > 0.5) { m = m + 1; }
+  }
+  let picked: float[] = [];
+  for (let r = 0; r < m; r = r + 1) {
+    let best: int = -1;
+    for (let i = 0; i < n; i = i + 1) {
+      if (a[i] <= 0.5) { continue; }
+      if (psm_has(picked, float(i))) { continue; }
+      if (best < 0) { best = i; continue; }
+      let di: float = lp[i];
+      let db: float = lp[best];
+      if (di > db + 1e-12) { best = i; } else if (abs(di - db) <= 1e-12 && i < best) { best = i; }
+    }
+    if (best < 0) { break; }
+    push(picked, float(best));
+    push(out, float(best));
+  }
+  return out;
+}
+
+// [0, 1, ..., k-1] 的下标序列（给"整条数组"当 psm_msd 的 idx 用）
+func psm_seq(k: int): float[] {
+  let out: float[] = [];
+  for (let i = 0; i < k; i = i + 1) { push(out, float(i)); }
+  return out;
+}
+
+// 一组下标的均数 / 样本 SD（n−1）；n < 2 时 SD = 0
+func psm_msd(x: float[], idx: float[]): map {
+  let k: int = len(idx);
+  if (k == 0) { return { n: 0, mean: 0.0, sd: 0.0 }; }
+  let s: float = 0.0;
+  for (let i = 0; i < k; i = i + 1) { s = s + x[int(idx[i])]; }
+  let m: float = s / float(k);
+  let q: float = 0.0;
+  for (let i2 = 0; i2 < k; i2 = i2 + 1) {
+    let d: float = x[int(idx[i2])] - m;
+    q = q + d * d;
+  }
+  let sd: float = 0.0;
+  if (k > 1) { sd = sqrt(q / float(k - 1)); }
+  return { n: k, mean: m, sd: sd };
+}
+
+// ────────────────────────────────────────────────────────────────
+// ① 倾向评分
+// ────────────────────────────────────────────────────────────────
+// X 为 n×p，**不含截距**；a 为 0/1。
+// { ok, n, p, ps, logit, beta（含截距，长度 p+1）, loglik,
+//   n_treat, n_control, sd_logit_treat }
+export func ps_scores(X: float[][], a: float[]): map {
+  let n: int = len(X);
+  if (len(a) < n) { n = len(a); }
+  if (n == 0) { return psm_fail("empty input", 0); }
+  let p: int = len(X[0]);
+  if (p == 0) { return psm_fail("X has no columns", n); }
+  // 先数两组：只有一组时 logistic 拟合本身没意义（完美分离/退化解），
+  // 而且后面的匹配也无从谈起——这一步必须在拟合之前拦。
+  let nt0: int = 0;
+  for (let i0 = 0; i0 < n; i0 = i0 + 1) {
+    if (a[i0] > 0.5) { nt0 = nt0 + 1; }
+  }
+  if (nt0 < 2 || n - nt0 < 2) { return psm_fail("need at least 2 subjects per arm", n); }
+  let fit: map = ipt.ipt_ps(X, a);
+  if (get(fit, "singular", false)) { return psm_fail("propensity model singular", n); }
+  let ps: float[] = get(fit, "ps", []);
+  if (len(ps) != n) { return psm_fail("propensity fit failed", n); }
+  let lp: float[] = [];
+  let nt: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let e: float = ps[i];
+    push(lp, ln(e / (1.0 - e)));
+    if (a[i] > 0.5) { nt = nt + 1; }
+  }
+  let tidx: float[] = [];
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    if (a[i2] > 0.5) { push(tidx, float(i2)); }
+  }
+  let out: map = { ok: true, n: n, p: p, ps: ps, logit: lp };
+  put(out, "beta", get(fit, "beta", []));
+  put(out, "loglik", get(fit, "loglik", 0.0));
+  put(out, "n_treat", nt);
+  put(out, "n_control", n - nt);
+  if (nt < 2) { return psm_fail("need at least 2 treated subjects", n); }
+  let g: map = psm_msd(lp, tidx);
+  put(out, "sd_logit_treat", get(g, "sd", 0.0));
+  return out;
+}
+
+// ────────────────────────────────────────────────────────────────
+// ② 最近邻贪心匹配（规格见文件头注 1–5）
+// ────────────────────────────────────────────────────────────────
+// { ok, n, n_treat, n_control, ratio, caliper, cap, n_pairs, n_t_matched,
+//   n_unmatched, t_idx, c_idx, dist, dist_mean, dist_max }
+export func ps_match(logit: float[], a: float[], ratio: int, caliper: float): map {
+  let n: int = len(logit);
+  if (len(a) < n) { n = len(a); }
+  if (n == 0) { return psm_fail("empty input", 0); }
+  let rt: int = ratio;
+  if (rt < 1) { rt = 1; }
+  let nt: int = 0;
+  let nc: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    if (a[i] > 0.5) { nt = nt + 1; } else { nc = nc + 1; }
+  }
+  let out: map = { ok: true, n: n, n_treat: nt, n_control: nc, ratio: rt, caliper: caliper };
+  if (nt < 1 || nc < 1) {
+    put(out, "ok", false);
+    put(out, "reason", "need both treated and control subjects");
+    return out;
+  }
+  let tidx: float[] = [];
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    if (a[i2] > 0.5) { push(tidx, float(i2)); }
+  }
+  let g: map = psm_msd(logit, tidx);
+  let sdt: float = get(g, "sd", 0.0);
+  if (sdt <= 1e-12) {
+    put(out, "ok", false);
+    put(out, "reason", "logit propensity is constant: cannot define a caliper");
+    return out;
+  }
+  let cap: float = 0.0;
+  if (caliper > 0.0) { cap = caliper * sdt; }
+  put(out, "cap", cap);
+  let ord: float[] = psm_order_desc(logit, a);
+  let used: float[] = [];
+  let t_out: float[] = [];
+  let c_out: float[] = [];
+  let d_out: float[] = [];
+  let n_tm: int = 0;
+  for (let s = 0; s < len(ord); s = s + 1) {
+    let t: int = int(ord[s]);
+    let got: int = 0;
+    for (let r = 0; r < rt; r = r + 1) {
+      let best: int = -1;
+      let bestd: float = 0.0;
+      for (let c = 0; c < n; c = c + 1) {
+        if (a[c] > 0.5) { continue; }
+        if (psm_has(used, float(c))) { continue; }
+        let d: float = abs(logit[t] - logit[c]);
+        if (caliper > 0.0 && d > cap) { continue; }
+        if (best < 0) { best = c; bestd = d; continue; }
+        if (d < bestd - 1e-12) { best = c; bestd = d; }
+        else if (abs(d - bestd) <= 1e-12 && c < best) { best = c; bestd = d; }
+      }
+      if (best < 0) { break; }
+      push(used, float(best));
+      push(t_out, float(t));
+      push(c_out, float(best));
+      push(d_out, bestd);
+      got = got + 1;
+    }
+    if (got > 0) { n_tm = n_tm + 1; }
+  }
+  let k: int = len(t_out);
+  put(out, "t_idx", t_out);
+  put(out, "c_idx", c_out);
+  put(out, "dist", d_out);
+  put(out, "n_pairs", k);
+  put(out, "n_t_matched", n_tm);
+  put(out, "n_unmatched", nt - n_tm);
+  if (k == 0) {
+    put(out, "ok", false);
+    put(out, "reason", "no control found within the caliper");
+    return out;
+  }
+  let sm: float = 0.0;
+  let mx: float = 0.0;
+  for (let q = 0; q < k; q = q + 1) {
+    sm = sm + d_out[q];
+    if (d_out[q] > mx) { mx = d_out[q]; }
+  }
+  put(out, "dist_mean", sm / float(k));
+  put(out, "dist_max", mx);
+  return out;
+}
+
+// ────────────────────────────────────────────────────────────────
+// ③ 平衡诊断（匹配前 = 全部处理 vs 全部对照；匹配后 = 匹配样本）
+// ────────────────────────────────────────────────────────────────
+// { ok, cols, names, mean_t, mean_c, smd_before, mean_t_m, mean_c_m,
+//   sd_t_m, sd_c_m, smd_after, vratio_after,
+//   max_smd_before, max_smd_after, n_bad_after, balanced }
+export func ps_balance(X: float[][], a: float[], t_idx: float[], c_idx: float[], names: string[]): map {
+  let n: int = len(X);
+  if (len(a) < n) { n = len(a); }
+  if (n == 0) { return psm_fail("empty input", 0); }
+  let p: int = len(X[0]);
+  let out: map = { ok: true, cols: p };
+  let all_t: float[] = [];
+  let all_c: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    if (a[i] > 0.5) { push(all_t, float(i)); } else { push(all_c, float(i)); }
+  }
+  if (len(all_t) < 2 || len(all_c) < 2) {
+    return psm_fail("need at least 2 subjects per arm", n);
+  }
+  if (len(t_idx) < 2 || len(c_idx) < 2) {
+    return psm_fail("matched sample too small", n);
+  }
+  let nm: string[] = [];
+  for (let c = 0; c < p; c = c + 1) {
+    if (c < len(names)) { push(nm, names[c]); } else { push(nm, "x" + str(c)); }
+  }
+  put(out, "names", nm);
+  let m_t: float[] = [];
+  let m_c: float[] = [];
+  let sb: float[] = [];
+  let sa: float[] = [];
+  let vr: float[] = [];
+  let mtm: float[] = [];
+  let mcm: float[] = [];
+  let stm: float[] = [];
+  let scm: float[] = [];
+  let max_b: float = 0.0;
+  let max_a: float = 0.0;
+  let nbad: int = 0;
+  for (let c2 = 0; c2 < p; c2 = c2 + 1) {
+    let col: float[] = [];
+    let isbin: bool = true;
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      let v: float = float(X[i2][c2]);
+      push(col, v);
+      if (v != 0.0 && v != 1.0) { isbin = false; }
+    }
+    let bt: map = psm_msd(col, all_t);
+    let bc: map = psm_msd(col, all_c);
+    let at: map = psm_msd(col, t_idx);
+    let ac: map = psm_msd(col, c_idx);
+    let mt: float = get(bt, "mean", 0.0);
+    let mc: float = get(bc, "mean", 0.0);
+    let mt2: float = get(at, "mean", 0.0);
+    let mc2: float = get(ac, "mean", 0.0);
+    let st: float = get(bt, "sd", 0.0);
+    let sc: float = get(bc, "sd", 0.0);
+    let st2: float = get(at, "sd", 0.0);
+    let sc2: float = get(ac, "sd", 0.0);
+    let den_b: float = 0.0;
+    let den_a: float = 0.0;
+    if (isbin) {
+      den_b = sqrt((mt * (1.0 - mt) + mc * (1.0 - mc)) / 2.0);
+      den_a = sqrt((mt2 * (1.0 - mt2) + mc2 * (1.0 - mc2)) / 2.0);
+    } else {
+      den_b = sqrt((st * st + sc * sc) / 2.0);
+      den_a = sqrt((st2 * st2 + sc2 * sc2) / 2.0);
+    }
+    let b: float = 0.0;
+    let s2: float = 0.0;
+    if (den_b > 0.0) { b = (mt - mc) / den_b; }
+    if (den_a > 0.0) { s2 = (mt2 - mc2) / den_a; }
+    let ratio_v: float = 0.0;
+    if (sc2 > 0.0) { ratio_v = st2 * st2 / (sc2 * sc2); }
+    push(m_t, mt);
+    push(m_c, mc);
+    push(sb, b);
+    push(sa, s2);
+    push(vr, ratio_v);
+    push(mtm, mt2);
+    push(mcm, mc2);
+    push(stm, st2);
+    push(scm, sc2);
+    if (abs(b) > max_b) { max_b = abs(b); }
+    if (abs(s2) > max_a) { max_a = abs(s2); }
+    if (abs(s2) >= 0.1) { nbad = nbad + 1; }
+  }
+  put(out, "mean_t", m_t);
+  put(out, "mean_c", m_c);
+  put(out, "smd_before", sb);
+  put(out, "mean_t_m", mtm);
+  put(out, "mean_c_m", mcm);
+  put(out, "sd_t_m", stm);
+  put(out, "sd_c_m", scm);
+  put(out, "smd_after", sa);
+  put(out, "vratio_after", vr);
+  put(out, "max_smd_before", max_b);
+  put(out, "max_smd_after", max_a);
+  put(out, "n_bad_after", nbad);
+  put(out, "balanced", nbad == 0);
+  return out;
+}
+
+// ────────────────────────────────────────────────────────────────
+// ④ 匹配样本的 ATT
+// ────────────────────────────────────────────────────────────────
+// ratio = 1（每个处理者恰好配到一个对照）时按配对差推断；
+// ratio > 1 时退化成两组独立样本（`se_kind` = "two_sample"）。
+// { ok, n_pairs, n_t, n_c, mean_t, mean_c, att, se, se_kind, t, p, df,
+//   ci_lo, ci_hi, crude, crude_se, att_minus_crude }
+export func ps_att(y: float[], a: float[], t_idx: float[], c_idx: float[], level: float): map {
+  let k: int = len(t_idx);
+  if (len(c_idx) < k) { k = len(c_idx); }
+  if (k < 2) { return psm_fail("need at least 2 matched pairs", k); }
+  let yt: float[] = [];
+  let yc: float[] = [];
+  let dd: float[] = [];
+  let distinct_t: float[] = [];
+  for (let i = 0; i < k; i = i + 1) {
+    let ti: int = int(t_idx[i]);
+    let ci: int = int(c_idx[i]);
+    push(yt, y[ti]);
+    push(yc, y[ci]);
+    push(dd, y[ti] - y[ci]);
+    if (!psm_has(distinct_t, float(ti))) { push(distinct_t, float(ti)); }
+  }
+  let n_t: int = len(distinct_t);
+  let n_c: int = k;
+  let gt: map = psm_msd(yt, psm_seq(k));
+  let gc: map = psm_msd(yc, psm_seq(k));
+  let gd: map = psm_msd(dd, psm_seq(k));
+  let mt: float = get(gt, "mean", 0.0);
+  let mc: float = get(gc, "mean", 0.0);
+  let att: float = get(gd, "mean", 0.0);
+  let out: map = { ok: true, n_pairs: k, n_t: n_t, n_c: n_c };
+  put(out, "mean_t", mt);
+  put(out, "mean_c", mc);
+  put(out, "att", att);
+  put(out, "sd_t", get(gt, "sd", 0.0));
+  put(out, "sd_c", get(gc, "sd", 0.0));
+  put(out, "sd_diff", get(gd, "sd", 0.0));
+
+  let lev: float = level;
+  if (lev <= 0.0 || lev >= 1.0) { lev = 0.95; }
+  let se: float = 0.0;
+  let df: float = 0.0;
+  let kind: string = "paired";
+  if (n_t == k) {
+    // 一对一：配对差推断（同一个匹配对内部的信息）
+    se = get(gd, "sd", 0.0) / sqrt(float(k));
+    df = float(k - 1);
+  } else {
+    // 一对多：没有一一对应，退化成合并方差的两样本 se
+    kind = "two_sample";
+    let st: float = get(gt, "sd", 0.0);
+    let sc: float = get(gc, "sd", 0.0);
+    let ft: float = float(n_t);
+    let fc: float = float(n_c);
+    let sp2: float = ((ft - 1.0) * st * st + (fc - 1.0) * sc * sc) / (ft + fc - 2.0);
+    se = sqrt(sp2 * (1.0 / ft + 1.0 / fc));
+    df = ft + fc - 2.0;
+  }
+  put(out, "se_kind", kind);
+  put(out, "level", lev);
+  put(out, "se", se);
+  if (se <= 1e-12) {
+    put(out, "ok", false);
+    put(out, "reason", "zero standard error: matched outcomes are constant");
+    return out;
+  }
+  let t: float = att / se;
+  let tc: float = stats.stat_t_ppf(1.0 - lev, df);
+  put(out, "df", df);
+  put(out, "t", t);
+  put(out, "p", stats.stat_t_p(t, df));
+  put(out, "ci_lo", att - tc * se);
+  put(out, "ci_hi", att + tc * se);
+
+  // 粗差：未匹配的全部处理 vs 全部对照（去混杂到底改了多少）
+  let all_t: float[] = [];
+  let all_c: float[] = [];
+  let n_all: int = len(y);
+  if (len(a) < n_all) { n_all = len(a); }
+  for (let j = 0; j < n_all; j = j + 1) {
+    if (a[j] > 0.5) { push(all_t, float(j)); } else { push(all_c, float(j)); }
+  }
+  if (len(all_t) >= 2 && len(all_c) >= 2) {
+    let ct: map = psm_msd(y, all_t);
+    let cc: map = psm_msd(y, all_c);
+    let m1: float = get(ct, "mean", 0.0);
+    let m0: float = get(cc, "mean", 0.0);
+    let s1: float = get(ct, "sd", 0.0);
+    let s0: float = get(cc, "sd", 0.0);
+    let f1: float = float(len(all_t));
+    let f0: float = float(len(all_c));
+    let cse: float = sqrt(s1 * s1 / f1 + s0 * s0 / f0);
+    put(out, "crude", m1 - m0);
+    put(out, "crude_se", cse);
+    put(out, "att_minus_crude", att - (m1 - m0));
+  }
+  return out;
+}
