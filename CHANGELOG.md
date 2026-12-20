@@ -7,6 +7,31 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/psm.lume` v0.1.0：倾向评分匹配 —— PS / 1:k 贪心匹配 / SMD 平衡 / ATT**。
+  观察性数据里「溶栓组 vs 未溶栓组」直接比会被适应证混杂带偏。与 `iptw.lume` 的分工
+  写进头注：那边用**权重**（留全部观测，极值权重会把 ESS 掐小），本库用**匹配**
+  （只留配得上的子集，协变量逐对比平）。四步分开给：
+  `ps_scores(X, a)`（logistic 拟合值 + **logit(PS)**，距离一律在 logit 尺度上算）、
+  `ps_match(logit, a, ratio, caliper)`（1:ratio 最近邻、无放回、贪心）、
+  `ps_balance(X, a, t_idx, c_idx, names)`（SMD + 方差比，匹配前/后）、
+  `ps_att(y, a, t_idx, c_idx, level)`（匹配样本 ATT + 粗差 + `att_minus_crude`）。
+  匹配规格写死并逐条说明：卡钳 = caliper × SD(logit PS|处理组)（0.2 是 Austin 的惯用值）、
+  处理组按 logit PS 降序先配最难的、并列取小下标、每个对照只用一次、配不上就整条丢掉。
+  **两处口径差异写进头注**：① SMD 分两套——连续变量用样本 SD（n−1）、0/1 变量用比例式
+  √((p_t(1−p_t)+p_c(1−p_c))/2)，与 `iptw.ipt_balance` 的「加权均值 + 未加权 SD」不同，
+  差 O(1/n)，别拿一个数去对另一个；② ATT 的 SE，ratio=1 用配对差（df=k−1），ratio>1
+  没有一一对应，退化成合并方差两样本 SE 并在 `se_kind` 标 `"two_sample"`。
+  边界：条件于匹配样本、ATT≠ATE、未测混杂不管、不校正匹配本身的不确定性。
+  锚点：PS/β 对 R `glm(binomial)`；匹配集合、卡钳、距离、SMD、方差比、ATT/SE 对
+  **R 里按同一份规格独立重写的贪心匹配**（本机无 MatchIt / Matching / optmatch，
+  所以明确不是 MatchIt 的输出，只是同向规格的第二实现）；数据 n=200 卒中队列，
+  1:1 得 67 对（11 个处理者配不上）、1:2 得 100 条对（57 个处理者）；索引 0 基与 R 的
+  1 基已换算。
+  调试中修掉一处真缺陷：`ps_scores` 原本在 logistic **拟合之后**才检查组数，全是一组时
+  完美分离会先算出一堆无意义的 PS；改成**拟合前**先数两组（nt<2 或 nc<2 直接 ok:false）。
+  另发现"卡钳收到 1e-6 仍能配上 7 对"不是 bug——整数协变量存在 PS 逐位相同的重复行，
+  测试改成钉「只剩距离为 0 的对」，顺带证明卡钳真的在筛。
+  门禁 `tests/psm_backends.sh` 已进 `make lib-backends`（27 个库，85 条断言）。
 - **`lib/paired.lume` v0.1.0：配对设计 —— 配对 t / Wilcoxon 符号秩 / 符号检验 / McNemar**。
   同一批对象的「治疗前 vs 治疗后」两列（NIHSS 入院 vs 出院、MMSE vs MoCA、同一样本
   两台仪器）按独立样本处理会丢掉「同一个体」这条信息：df 从 n−1 涨到 2n−2、se 被抬大，
