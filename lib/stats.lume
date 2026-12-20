@@ -538,7 +538,9 @@ export func stat_chisq_table(table: float[][]): map {
   for (let i3 = 0; i3 < r; i3 = i3 + 1) {
     for (let j3 = 0; j3 < c; j3 = j3 + 1) {
       let e: float = row_sum[i3] * col_sum[j3] / total;
-      if (e > 0.0 && e < min_e) { min_e = e; }
+      // 期望 0 的格子必须计入 min_e，否则「某行或某列整列为 0」的退化表会报
+      // min_expected = 某个正常值、reliable = true——最坏的情形反而被标成可靠。
+      if (e < min_e) { min_e = e; }
       if (e > 0.0) {
         let o: float = float(table[i3][j3]);
         chi2 = chi2 + (o - e) * (o - e) / e;

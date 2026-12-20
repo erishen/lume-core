@@ -6,6 +6,18 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`stats.stat_chisq_table` 在退化表上报 `reliable = true`**：`min_expected` 的扫描写成
+  `if (e > 0.0 && e < min_e)`，把期望频数为 0 的格子排除在最小值之外。于是
+  「某个结局组 0 例」这种 2×2（例如 `[[10,0],[0,0]]`）会报 `min_expected = 10`、
+  `reliable = true`——最坏的情形反而被标成最可靠，而 `freq` 的 `fisher_advised`
+  正好靠这个值判断，于是一张整列为 0 的表既不劝退也不建议精确法。
+  现在 e = 0 也计入最小值（`min_expected = 0`），`reliable` 随之变 false；
+  χ² 的累加仍然跳过 e = 0，避免除零。
+  回归：`tests/freq-consistency.lume` 的零列用例新增 `min_expected = 0` 与
+  `fisher_advised = true` 两条断言（88 → 90 条），三后端一致，`make lib-backends` 37 库全绿。
+
 ## [0.17.3] - 2026-12-20
 
 ### Added

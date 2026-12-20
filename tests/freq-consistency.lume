@@ -193,6 +193,10 @@ for (let i = 0; i < 77; i = i + 1) { push(zeros, 0); }
 let zc: map = fq.fq_crosstab(BA, zeros, 2, 2);
 chk_true("zero.verdict_invalid", get(zc, "verdict", "") == "invalid");
 chk_true("zero.cells_lt1_pos", get(zc, "cells_lt1", 0) > 0);
+// 整列 0 → 期望频数也是 0，min_expected 必须报 0（曾经报 10 / reliable=true，
+// 因为 stats.stat_chisq_table 的 min 扫描跳过了 e = 0 的格子）
+chk("zero.min_expected", get(zc, "min_expected", -1.0), 0.0, 0.0);
+chk_true("zero.fisher_advised", get(zc, "fisher_advised", false));
 
 // ── ⑤ 退化路径 ─────────────────────────────────────────────────
 let e1: map = fq.fq_counts([0, 1], 0);
