@@ -6,6 +6,8 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.4] - 2026-12-20
+
 ### Fixed
 
 - **`stats.stat_chisq_table` 在退化表上报 `reliable = true`**：`min_expected` 的扫描写成
