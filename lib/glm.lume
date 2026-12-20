@@ -425,13 +425,18 @@ func gm_fail(family: string, n: int, p: int, reason: string): map {
 }
 
 // ════════════════════════════════════════════════════════════════
-// glm_design(cols) — 给不含截距的设计列补上首列 1.0
+// glm_design(rows) — 给不含截距的设计「行」补上首列 1.0
+//
+// ⚠ 入参是「行」不是「列」：每个元素视作一行（长度 = 变量个数），前插 1.0 后
+// 成为 X 的一行，出参是 n×p。传「列」（[[x0,x1,…],[c0,c1,…]]）会得到 p×n 的
+// 怪矩阵，glm 随后报 `X/y length mismatch` 并把上游判成 singular（合法返回、
+// 不抛错，症状只是「模型忽然全挂」）。要传列请先自己转置。
 // ════════════════════════════════════════════════════════════════
-export func glm_design(cols: float[][]): float[][] {
+export func glm_design(rows: float[][]): float[][] {
   let out: float[][] = [];
-  for (let i = 0; i < len(cols); i = i + 1) {
+  for (let i = 0; i < len(rows); i = i + 1) {
     let row: float[] = [1.0];
-    let src: float[] = cols[i];
+    let src: float[] = rows[i];
     for (let j = 0; j < len(src); j = j + 1) { row = push(row, src[j]); }
     out = push(out, row);
   }

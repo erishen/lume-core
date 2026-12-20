@@ -1,0 +1,368 @@
+// ════════════════════════════════════════════════════════════════
+// rcs.lume — 限制性立方样条（restricted cubic spline, RCS）剂量-反应分析
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：补「连续暴露 vs 结局不是一条直线」这一层。年龄、LDL、血糖、BMI
+//      与结局常是 U 形 / J 形；硬套线性项会把「两头高、中间低」压成一条
+//      斜率≈0 的直线——既漏掉真实关系，又容易在分段里造假阳性。
+//      本库只做**样条基 + 嵌套检验 + 相对参考值的曲线**，不做 CSV 解析、
+//      不做分组编码（输入一律是数组，协变量先自己展成列）。
+//
+// 给什么（六个入口，全部是纯函数）：
+//   1. `rcs_knots(x, nk)`       Harrell 推荐的百分位结点（nk = 3/4/5）
+//   2. `rcs_basis(x, knots)`    k 个结点 → k−1 列基（第 1 列原样 x）
+//   3. `rcs_point(x, knots)`    单点的基行（画曲线 / 取对比用）
+//   4. `rcs_grid(x, n)`         2.5%~97.5% 分位的等距网格（避开杠杆极值）
+//   5. `rcs_lm(y, x, knots, covs)`    连续结局：嵌套 OLS 的 F 检验
+//   6. `rcs_logit(y01, x, knots, covs)` 二值结局：嵌套 logistic 的 LR 检验
+//   另有 `rcs_curve(fit, knots, ref, xs)` 按 delta 法给相对参考值的曲线与 95%CI。
+//
+// 口径（与 Harrell《Regression Modeling Strategies》及 R 的
+// `Hmisc::rcspline.eval(norm=2)` / `rms::rcs` 一致，写方法学段落可直接引用）：
+//   - 基函数：第 1 列 x，其后 (k−2) 列是**带线性约束**的三次项
+//       ((x−t_j)³₊ − (x−t_{k−1})³₊·(t_k−t_j)/(t_k−t_{k−1})
+//        + (x−t_k)³₊·(t_{k−1}−t_j)/(t_k−t_{k−1})) / (t_k−t_1)²
+//     即结点外取线性、二阶导连续，所以 k 个结点只有 k−1 个自由度、
+//     k−2 个非线性自由度（k=3 时只剩 1 个「拐弯」自由度）。
+//   - 结点取**样本百分位**，不是等距：k=3 → 10/50/90，k=4 → 5/35/65/95，
+//     k=5 → 5/27.5/50/72.5/95。等距结点在重尾暴露上会把两端结点扔到没有
+//     观测的区域，是 RCS 最常见的实现错误。
+//   - 两个 P 值必须分开报，它们回答的不是同一个问题：
+//       `p_overall`  = 样条 vs **不含暴露**（这个变量有没有关联）
+//       `p_nonlin`   = 样条 vs **线性项**（这条线拐不拐弯，论文里的
+//                      "P for non-linearity"）
+//     前者显著而后者不显著，结论就是「有关联但近似线性」——这时该报线性项。
+//   - 曲线是**相对参考值**的：连续结局给均数差（参考值处 =0）、二值结局给
+//     OR（参考值处 =1）。CI 用 delta 法 x'Vx，**必须用完整 vcov**——只有
+//     各系数的对角 SE 是拼不出对比方差的（样条各列高度相关）。
+//   - 网格默认取暴露的 2.5%~97.5% 分位：样条在两端的方差极大，把 CI 画到
+//     极值会让图上出现喇叭口，读者会误以为「末端效应被证明了」。
+//   - 库内不抛错：结点去重后不足 3 个 / 样本不足 / 设计矩阵奇异 → 回
+//     `degenerate` / `singular`，字段缺席，不给 nan。
+// ════════════════════════════════════════════════════════════════
+
+import "glm.lume" as glm;
+import "stats.lume" as stats;
+
+export let RCS_VERSION = "0.1.0";
+
+let RCS_Z: float = 1.959963985;
+
+func rc_push(a: float[], v: float): float[] { return push(a, v); }
+
+// Harrell 推荐结点百分位
+func rc_pcts(nk: int): float[] {
+  if (nk <= 3) { return [0.10, 0.50, 0.90]; }
+  if (nk == 4) { return [0.05, 0.35, 0.65, 0.95]; }
+  return [0.05, 0.275, 0.50, 0.725, 0.95];
+}
+
+// ── 1. 结点 ──
+// 返回 k / pct / knots / n；结点去重后不足 k 个时标 degenerate（暴露取值太少）。
+export func rcs_knots(x: float[], nk: int): map {
+  let k: int = nk;
+  if (k < 3) { k = 3; }
+  if (k > 5) { k = 5; }
+  let n: int = len(x);
+  let out: map = { k: k, n: n };
+  if (n == 0) { return out; }
+  let pcts: float[] = rc_pcts(k);
+  let knots: float[] = [];
+  for (let i = 0; i < len(pcts); i = i + 1) {
+    knots = rc_push(knots, stats.stat_quantile(x, pcts[i]));
+  }
+  put(out, "pct", pcts);
+  put(out, "knots", knots);
+  let n_uniq: int = 1;
+  for (let j = 1; j < k; j = j + 1) {
+    if (knots[j] != knots[j - 1]) { n_uniq = n_uniq + 1; }
+  }
+  if (n_uniq < k) {
+    put(out, "degenerate", true);
+    put(out, "n_distinct", n_uniq);
+  }
+  return out;
+}
+
+// ── 2. 基 ──
+// k 个结点 → k−1 列；k<3（或 knots 不足 3 个）时只回原样 x 一列。
+export func rcs_basis(x: float[], knots: float[]): float[][] {
+  let n: int = len(x);
+  let k: int = len(knots);
+  let cols: float[][] = [];
+  if (n == 0) { return cols; }
+  cols = push(cols, x);
+  if (k < 3) { return cols; }
+  let t1: float = knots[0];
+  let tkm1: float = knots[k - 2];
+  let tk: float = knots[k - 1];
+  let denom: float = tk - tkm1;
+  let span: float = (tk - t1) * (tk - t1);
+  if (abs(denom) < 1e-12 || span < 1e-12) { return cols; }
+  for (let j = 0; j < k - 2; j = j + 1) {
+    let tj: float = knots[j];
+    let col: float[] = [];
+    for (let i = 0; i < n; i = i + 1) {
+      let a: float = x[i] - tj;
+      if (a < 0.0) { a = 0.0; }
+      let b: float = x[i] - tkm1;
+      if (b < 0.0) { b = 0.0; }
+      let c: float = x[i] - tk;
+      if (c < 0.0) { c = 0.0; }
+      let v: float = a * a * a - b * b * b * ((tk - tj) / denom) + c * c * c * ((tkm1 - tj) / denom);
+      col = rc_push(col, v / span);
+    }
+    cols = push(cols, col);
+  }
+  return cols;
+}
+
+// ── 3. 单点基行 ──
+export func rcs_point(x: float, knots: float[]): float[] {
+  let one: float[] = [x];
+  let cols: float[][] = rcs_basis(one, knots);
+  let row: float[] = [];
+  for (let j = 0; j < len(cols); j = j + 1) {
+    let col: float[] = cols[j];
+    row = rc_push(row, col[0]);
+  }
+  return row;
+}
+
+// ── 4. 网格 ──
+// 暴露的 2.5%~97.5% 分位之间等距取 n 点（n<2 时按 2 处理）。
+export func rcs_grid(x: float[], n: int): float[] {
+  let out: float[] = [];
+  if (len(x) == 0) { return out; }
+  let m: int = n;
+  if (m < 2) { m = 2; }
+  let lo: float = stats.stat_quantile(x, 0.025);
+  let hi: float = stats.stat_quantile(x, 0.975);
+  for (let i = 0; i < m; i = i + 1) {
+    let f: float = float(i) / float(m - 1);
+    out = rc_push(out, lo + (hi - lo) * f);
+  }
+  return out;
+}
+
+// 列 → 含截距的设计矩阵（glm_design 的入参其实是「行」，这里自己转置，
+// 免得每次调用都把 n×p 摆成 p×n）。
+func rc_matrix(cols: float[][], n: int): float[][] {
+  let out: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = [1.0];
+    for (let j = 0; j < len(cols); j = j + 1) {
+      let col: float[] = cols[j];
+      let v: float = 0.0;
+      if (i < len(col)) { v = col[i]; }
+      row = rc_push(row, v);
+    }
+    out = push(out, row);
+  }
+  return out;
+}
+
+// 把协变量列拼到样条列后面。
+func rc_design(spline: float[][], covs: float[][]): float[][] {
+  let cols: float[][] = [];
+  for (let i = 0; i < len(spline); i = i + 1) { cols = push(cols, spline[i]); }
+  for (let j = 0; j < len(covs); j = j + 1) { cols = push(cols, covs[j]); }
+  return cols;
+}
+
+// ── 5. 连续结局：嵌套 OLS 的 F 检验 ──
+// covs 是「列」的列表（n×p 的转置视角，与 glm_design 一致），没有协变量传 []。
+export func rcs_lm(y: float[], x: float[], knots: float[], covs: float[][]): map {
+  let n: int = len(y);
+  if (len(x) < n) { n = len(x); }
+  let out: map = { family: "gaussian", n: n, k: len(knots) };
+  if (n == 0) { return out; }
+  let xs: float[] = [];
+  let ys: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    xs = rc_push(xs, x[i]);
+    ys = rc_push(ys, y[i]);
+  }
+  let basis: float[][] = rcs_basis(xs, knots);
+  let df_all: int = len(basis);
+  let df_nl: int = df_all - 1;
+  put(out, "df", df_all);
+  put(out, "df_nonlin", df_nl);
+  if (df_nl < 1) { put(out, "degenerate", true); return out; }
+
+  let f_null: map = glm.glm("gaussian", rc_matrix(covs, n), ys);
+  let lin_cols: float[][] = [];
+  lin_cols = push(lin_cols, xs);
+  for (let c1 = 0; c1 < len(covs); c1 = c1 + 1) { lin_cols = push(lin_cols, covs[c1]); }
+  let f_lin: map = glm.glm("gaussian", rc_matrix(lin_cols, n), ys);
+  let f_spl: map = glm.glm("gaussian", rc_matrix(rc_design(basis, covs), n), ys);
+
+  if (get(f_spl, "singular", true) || get(f_lin, "singular", true)) {
+    put(out, "singular", true);
+    return out;
+  }
+  let dev_null: float = float(get(f_null, "deviance", 0.0));
+  let dev_lin: float = float(get(f_lin, "deviance", 0.0));
+  let dev_spl: float = float(get(f_spl, "deviance", 0.0));
+  let df2: int = int(get(f_spl, "df_resid", 0));
+  put(out, "df2", df2);
+  put(out, "deviance", dev_spl);
+  put(out, "beta", get(f_spl, "beta", []));
+  put(out, "se", get(f_spl, "se", []));
+  put(out, "vcov", get(f_spl, "vcov", []));
+  put(out, "sigma", get(f_spl, "dispersion", 0.0));
+  put(out, "loglik", get(f_spl, "loglik", 0.0));
+  put(out, "n_spline", df_all);
+  put(out, "n_cov", len(covs));
+
+  if (df2 > 0 && dev_spl > 0.0) {
+    let f_nl: float = ((dev_lin - dev_spl) / float(df_nl)) / (dev_spl / float(df2));
+    if (f_nl < 0.0) { f_nl = 0.0; }
+    put(out, "f_nonlin", f_nl);
+    put(out, "p_nonlin", stats.stat_f_p(f_nl, float(df_nl), float(df2)));
+    let f_all: float = ((dev_null - dev_spl) / float(df_all)) / (dev_spl / float(df2));
+    if (f_all < 0.0) { f_all = 0.0; }
+    put(out, "f_overall", f_all);
+    put(out, "p_overall", stats.stat_f_p(f_all, float(df_all), float(df2)));
+  }
+  put(out, "ok", true);
+  return out;
+}
+
+// ── 6. 二值结局：嵌套 logistic 的似然比检验 ──
+export func rcs_logit(y01: float[], x: float[], knots: float[], covs: float[][]): map {
+  let n: int = len(y01);
+  if (len(x) < n) { n = len(x); }
+  let out: map = { family: "binomial", n: n, k: len(knots) };
+  if (n == 0) { return out; }
+  let xs: float[] = [];
+  let ys: float[] = [];
+  let n_ev: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    xs = rc_push(xs, x[i]);
+    ys = rc_push(ys, y01[i]);
+    if (y01[i] > 0.5) { n_ev = n_ev + 1; }
+  }
+  put(out, "n_events", n_ev);
+  if (n_ev == 0 || n_ev == n) { put(out, "degenerate", true); return out; }
+  let basis: float[][] = rcs_basis(xs, knots);
+  let df_all: int = len(basis);
+  let df_nl: int = df_all - 1;
+  put(out, "df", df_all);
+  put(out, "df_nonlin", df_nl);
+  if (df_nl < 1) { put(out, "degenerate", true); return out; }
+
+  let f_null: map = glm.glm("binomial", rc_matrix(covs, n), ys);
+  let lin_cols: float[][] = [];
+  lin_cols = push(lin_cols, xs);
+  for (let c1 = 0; c1 < len(covs); c1 = c1 + 1) { lin_cols = push(lin_cols, covs[c1]); }
+  let f_lin: map = glm.glm("binomial", rc_matrix(lin_cols, n), ys);
+  let f_spl: map = glm.glm("binomial", rc_matrix(rc_design(basis, covs), n), ys);
+
+  if (get(f_spl, "singular", true) || get(f_lin, "singular", true)) {
+    put(out, "singular", true);
+    return out;
+  }
+  let ll_null: float = float(get(f_null, "loglik", 0.0));
+  let ll_lin: float = float(get(f_lin, "loglik", 0.0));
+  let ll_spl: float = float(get(f_spl, "loglik", 0.0));
+  put(out, "beta", get(f_spl, "beta", []));
+  put(out, "se", get(f_spl, "se", []));
+  put(out, "vcov", get(f_spl, "vcov", []));
+  put(out, "loglik", ll_spl);
+  put(out, "deviance", get(f_spl, "deviance", 0.0));
+  put(out, "n_spline", df_all);
+  put(out, "n_cov", len(covs));
+
+  let chi_nl: float = 2.0 * (ll_spl - ll_lin);
+  if (chi_nl < 0.0) { chi_nl = 0.0; }
+  put(out, "chi_nonlin", chi_nl);
+  put(out, "p_nonlin", stats.stat_chisq_p(chi_nl, float(df_nl)));
+  let chi_all: float = 2.0 * (ll_spl - ll_null);
+  if (chi_all < 0.0) { chi_all = 0.0; }
+  put(out, "chi_overall", chi_all);
+  put(out, "p_overall", stats.stat_chisq_p(chi_all, float(df_all)));
+  put(out, "ok", true);
+  return out;
+}
+
+// ── 7. 曲线：相对参考值的效应 + delta 法 95%CI ──
+// fit 必须是 rcs_lm / rcs_logit 的返回（要 beta/vcov/n_spline/n_cov）。
+// 返回平行数组 xs/est/lo/hi/se；连续结局是均数差（参考值处 0），
+// 二值结局是 OR（参考值处 1）。
+export func rcs_curve(fit: map, knots: float[], ref: float, xs: float[]): map {
+  let out: map = { nx: len(xs) };
+  if (get(fit, "singular", false) || !get(fit, "ok", false)) {
+    put(out, "degenerate", true);
+    return out;
+  }
+  // 空列表默认值须先带类型绑：文本 IR/LLVM 后端对裸 [] 会推成 i64
+  let no_vec: float[] = [];
+  let no_mat: float[][] = [];
+  let beta: float[] = get(fit, "beta", no_vec);
+  let vcov: float[][] = get(fit, "vcov", no_mat);
+  let ns: int = int(get(fit, "n_spline", 0));
+  let family: string = str(get(fit, "family", "gaussian"));
+  if (ns < 2 || len(beta) < ns || len(vcov) < ns) {
+    put(out, "degenerate", true);
+    return out;
+  }
+  let ref_pt: float[] = rcs_point(ref, knots);
+  let gx: float[] = [];
+  let est: float[] = [];
+  let lo: float[] = [];
+  let hi: float[] = [];
+  let se_a: float[] = [];
+  let p: int = len(beta);
+  for (let i = 0; i < len(xs); i = i + 1) {
+    let pt: float[] = rcs_point(xs[i], knots);
+    if (len(pt) != len(ref_pt)) {
+      put(out, "degenerate", true);
+      return out;
+    }
+    // 对比向量：截距位置 0、样条位置 (pt − ref_pt)、协变量位置 0
+    let d: float[] = [0.0];
+    for (let j = 0; j < len(pt); j = j + 1) { d = rc_push(d, pt[j] - ref_pt[j]); }
+    while (len(d) < p) { d = rc_push(d, 0.0); }
+    let lp: float = 0.0;
+    for (let j2 = 0; j2 < len(d); j2 = j2 + 1) {
+      let bj: float = 0.0;
+      if (j2 < len(beta)) { bj = beta[j2]; }
+      lp = lp + bj * d[j2];
+    }
+    // x'Vx
+    let v: float = 0.0;
+    for (let r = 0; r < len(d); r = r + 1) {
+      // 注意：text-IR/LLVM 后端对 get(矩阵, i, 默认) 会推成 i64（编译器缺陷），
+      // 这里改用下标取行 + 越界兜底
+      let row: float[] = no_vec;
+      if (r < len(vcov)) { row = vcov[r]; }
+      for (let c = 0; c < len(d); c = c + 1) {
+        let vc: float = 0.0;
+        if (c < len(row)) { vc = row[c]; }
+        v = v + d[r] * vc * d[c];
+      }
+    }
+    if (v < 0.0) { v = 0.0; }
+    let s: float = sqrt(v);
+    gx = rc_push(gx, xs[i]);
+    se_a = rc_push(se_a, s);
+    if (family == "binomial") {
+      est = rc_push(est, exp(lp));
+      lo = rc_push(lo, exp(lp - RCS_Z * s));
+      hi = rc_push(hi, exp(lp + RCS_Z * s));
+    } else {
+      est = rc_push(est, lp);
+      lo = rc_push(lo, lp - RCS_Z * s);
+      hi = rc_push(hi, lp + RCS_Z * s);
+    }
+  }
+  put(out, "x", gx);
+  put(out, "est", est);
+  put(out, "lo", lo);
+  put(out, "hi", hi);
+  put(out, "se", se_a);
+  put(out, "ref", ref);
+  put(out, "family", family);
+  return out;
+}

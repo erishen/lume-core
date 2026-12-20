@@ -7,6 +7,23 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/rcs.lume` v0.1.0：限制性立方样条（Restricted Cubic Spline）**。
+  补的是「暴露–结局不是直线」这一层：`rcs_knots(x, nk)` 给 Harrell 百分位结点
+  （k=3 → 10/50/90、k=4 → 5/35/65/95、k=5 → 5/27.5/50/72.5/95），
+  `rcs_basis` / `rcs_point` 给与 Hmisc `rcspline.eval(norm=2)` 同口径的基函数
+  （首列原样 x，其后 k−2 列是带线性约束的三次项、按 (t_k−t_1)² 归一化），
+  `rcs_grid` 取 2.5%~97.5% 分位网格避开杠杆极值。拟合两个入口
+  `rcs_lm` / `rcs_logit` **把两个 P 分开报**：`p_overall` 比「样条 vs 无暴露」、
+  `p_nonlin` 比「样条 vs 线性」（连续结局走嵌套 OLS 的 F、二值结局走 LR χ²），
+  都复用 `lib/glm.lume`，不另写 OLS/IRLS。`rcs_curve(fit, knots, ref, xs)` 相对
+  参考值给曲线：连续结局是均数差（参考点 0）、二值结局是 OR（参考点 1），
+  CI 走 delta 法的 x'Vx，**必须用完整 vcov**（协变量在对比向量里置 0）——
+  只用样条那一块会把协变量的协方差漏掉。
+  锚点：基函数对 **Hmisc `rcspline.eval`**（真包，本轮新装 Hmisc 及其依赖）；
+  lm/logit 的 coef/se/F/p/LR 与曲线对 R `lm`/`glm`。R 侧必须
+  `glm.control(epsilon=1e-14)` 紧收敛——默认 1e-8 的停止点偏早，同一副数据上
+  se 会差 7e-5（1.74871 vs 1.74884），先按 1e-7 容差比会被误判成实现错。
+  门禁 `tests/rcs_backends.sh` 已进 `make lib-backends`。
 - **`lib/iptw.lume` v0.1.0：倾向评分加权（IPTW）**。五个入口分开给，不合成黑盒：
   `ipt_ps(X, a)`（logistic 拟合值，截距由库补）、`ipt_weights(ps, a, estimand,
   trim_pct)`（ATE 稳定化 / ATT 两套权重 + 分位截尾 + Kish ESS）、
@@ -239,6 +256,27 @@ All notable changes to Lume are documented here. The format follows
   回归：`tests/dist-consistency.lume` 新增 7 输出、`tests/dist_backends.sh`
   三腿（解释器 / 文本 IR / libLLVM）逐字节一致。补齐「方差比检验 / ANOVA
   与回归整体检验」在分布层的缺口——此前只能各项目自己拼 `ibeta`。
+
+- **文本 IR / libLLVM 后端：`get(矩阵, i, 默认)` 把取出来的行当成 i64**。声明类型
+  也不救：
+
+  ```lume
+  let m: float[][] = [[1.0, 2.0], [3.0, 4.0]];
+  let none: float[] = [];
+  let row: float[] = get(m, 1, none);   // 解释器 ok；两个编译后端
+                                        // store i8* %t, i8** %row ← i64/ptr 类型错
+  ```
+
+  `m[1]`（下标取行）在三个后端都正常，`get(map, "k", 默认)` 取矩阵也正常——只有
+  「列表套列表 + get」这条路踩雷。`lib/rcs.lume` 因此改成下标取行加越界兜底，
+  编译器侧未修。
+
+- **`glm.glm_design(cols)` 的入参是「行」不是「列」，名字与语义不符**。它对列表
+  每个元素前插 1.0 再 push，所以传「列」（`[[x0,x1,…],[c0,c1,…]]`）会得到 p×n
+  的怪矩阵，`glm` 报 `X/y length mismatch` 并把上游整个判成 `singular`——而
+  `singular` 是合法返回、不抛错，所以症状只是「模型忽然全挂」。要给设计矩阵请
+  自建转置（`lib/rcs.lume` 的 `rc_matrix` 即此），或直接把「行」传进去。
+  函数头注释待补。
 
 - **原生后端里 `get(m, key, null)` 的 null 默认值不可靠**：键缺失时两个原生后端
   返回的不是 null，于是 `get(m,"k",null) != null` 这类「字段存在性」判断在
