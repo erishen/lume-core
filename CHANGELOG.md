@@ -7,6 +7,24 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/diag.lume` v0.1.0：OLS 回归诊断（杠杆 / Cook / DW / BP / VIF）**。
+  `glm.lume` 给 β 与 SE，但不回答「这个模型能不能信」。本库补齐诊断面：
+  `dg_ols`、`dg_leverage`、`dg_std_resid`、`dg_cooks`、`dg_durbin_watson`、
+  `dg_breusch_pagan`、`dg_vif`，外加 `dg_report` 一次给全（沿用 `bland` 的 `missing` 约定）。
+  头注钉了五处口径：X 自带截距（只有 VIF 收不带截距的矩阵）；正规方程在病态设计下比 QR 丢精度
+  （所以锚点容差按量级放到 1e-9，而不是 1e-12）；Cook 的 p 含截距、D 是样本内量不可跨 n 比；
+  BP 用经典形式（aux 用原始 resid²）；**精确拟合时 MSE 只是浮点噪声**，`dg_cooks` 不会报错，
+  但比值已无意义，判据要看 MSE。
+  自带的 Gauss–Jordan 求逆在奇异时软失败——`linalg.mat_inv` 在奇异矩阵上是除零致命，
+  诊断路径不能这么死。写库时又撞到「数组不能下标赋值」（换行要重建整表）与
+  「`get(map,k,默认)[1]` 内联索引报错」（先绑变量）。
+  锚点：R 4.5.2、n=160（y=出院 mRS，age/NIHSS/血糖），R 侧 `lm`+`hatvalues`+`rstandard`+
+  `cooks.distance`，VIF/BP 手算；β=[−2.9049, 0.03634, 0.13468, 0.18701]、R²=0.37942、
+  h_max=0.10343（Σh=4 精确）、Cook max 0.06294（第 138 行）、DW=2.05992、
+  BP LM=0.18585（p=0.97984）、VIF≈1.02/1.01/1.03。
+  交叉验证：β 对 `glm` 的 IRLS（1e-8）、残差对 X 正交（1e-8）、Σh=p 精确、残差均值 0。
+  门禁 `tests/diag_backends.sh` 已进 `make lib-backends`（32 个库，71 条断言）。
+  明说没做的：WLS / 稳健 SE（`robust.lume`）、DW 精确 p 表、影响点的处置建议。
 - **`lib/kmeans.lume` v0.1.0：K-means 聚类（Lloyd，确定性播种）**。
   引擎 `engine/cluster.lume`（640 行，含 CSV 与 CLI 外壳）的数值核心搬到纯数接口：
   `km_standardize`、`km_fit`、`km_silhouette`、`km_ari`、`km_inertia`、`km_total_ss`。
