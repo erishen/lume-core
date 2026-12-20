@@ -1493,7 +1493,8 @@ delegate_status(task_id)                 -> 同上（只读本地，不查 execu
 
 ### 7.1 导入按「引用文件所在目录」解析
 
-`import "x.lume" as ns;` 的路径相对于**引用它的那个文件**的目录，不是进程 CWD：
+`import "x.lume" as ns;` 的路径相对于**引用它的那个文件**的目录，不是进程 CWD
+（唯一的例外是 `std:` 前缀，见 §7.4——那是名字查找，不是路径）：
 
 ```lume
 // examples/modules/app.lume
@@ -1510,6 +1511,40 @@ import "tax.lume" as tax;             // 指 examples/modules/tax.lume
 ### 7.3 只有 `export` 的顶层声明可见
 
 `export let` / `export func` / `export type` 才被外部模块看到；未导出的顶层声明是该模块私有的。
+
+### 7.4 `std:` 是库的名字，不是路径
+
+`import "std:<name>" as ns;` 在**搜索路径**里查名字，不按引用文件的目录拼接：
+
+```lume
+import "std:stats" as s;        // lib/stats.lume，扩展名可省
+import "std:dist.lume" as d;    // 写全也可以
+```
+
+搜索顺序（第一个命中即止）：
+
+1. `$LUME_LIB`——PATH 风格的列表（POSIX `:`，Windows `;`），空条目按 PATH 惯例
+   跳过。它排在**内置目录之前**，所以可以故意遮住内置库：钉一个 fork、或者不改
+   调用方就换掉实现。
+2. `<可执行文件所在目录>/../lib`——源码树与 `make pack` 的产物（`bin/lume-core`
+   与 `lib/` 同级）。
+3. `<可执行文件所在目录>/../share/lume-core/lib`——`install.sh` 的布局
+   （`PREFIX/bin/lume-core`、`PREFIX/share/lume-core/lib`）。
+
+第 2、3 条只认**存在的目录**，所以源码树里报错不会把安装器的路径也列出来。同一个
+目录里先试精确名字、再试加 `.lume` 的名字，因此 `std:stats` 与 `std:stats.lume`
+都行，而 A 目录的 `stats.lume` 会挡住 B 目录的裸 `stats`——后缀规则不会跨目录漏。
+
+`std:` 后面**只能是名字**：出现 `..` 或绝对路径一律报错
+（`bad std import 'std:../lib/stats.lume': the standard library is addressed by
+name only ...`）。它是名字查找，不是一条能爬出搜索路径的相对路径。目录不算模块
+（`std:thing` 若只匹配到一个目录，接着往下找）。找不到时报错会列出搜过的目录，
+并提示用 `LUME_LIB` 追加，而不是只说一句 not found。
+
+这一步只影响**加载**（三后端共用 `src/loader.c` 的那段），所以 `--compile-text`
+与 `--compile-llvm` 与解释器解析出同一条绝对路径，三后端一致性不变
+（`make std-import-gate`）。Windows 上目录取自 `GetModuleFileNameA`（实现在
+`os_win32.c`，因为 `loader.c` 不能 include `<windows.h>`）。
 
 ---
 

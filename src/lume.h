@@ -234,6 +234,9 @@ typedef struct VM VM;
 #include <stddef.h>
 size_t lume_win32_rss_bytes(void);
 long long lume_win32_pid(void);
+/* Directory of the running binary (no trailing separator) for the `std:`
+ * import search path in loader.c, which cannot include <windows.h>. */
+int lume_win32_exe_dir(char *buf, size_t n);
 #endif
 
 /* Simple open-addressed-ish parallel-array key/value store shared by
