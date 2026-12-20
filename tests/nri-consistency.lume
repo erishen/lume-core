@@ -1,0 +1,320 @@
+// nri-consistency.lume — 模型增量价值（NRI / IDI / AUC / 校准）三后端一致性套件
+// （解释器 / 文本 IR / LLVM）输出逐字节一致。
+// 运行：tests/nri_backends.sh（或 make lib-backends）
+//
+// 覆盖：配对 DeLong 的 AUC 与 AUC 差、连续（category-free）NRI、分类 NRI 与
+//       3×3 重分类矩阵、IDI（判别斜率之差）、秩等例数分箱的校准表 + Wilson 区间
+//       + Hosmer–Lemeshow、两模型的 LR 检验，以及六条退化路径。
+//
+// 锚点来源（R 4.5.2）：
+//   ① NRI 两个口径对 **nricens::nribin**（真包）：`updown="diff", cut=0` 给
+//      category-free，`updown="category", cut=c(0.1,0.3)` 给分类口径；
+//      连 Pr(Up|Case) / Pr(Down|Ctrl) 这些分量都逐位对齐；
+//   ② AUC 与 95%CI 对 **pROC::roc(ci=TRUE)**（DeLong），AUC 差对
+//      **pROC::roc.test(method="delong")**（配对：var(Δ)=var_a+var_b−2cov，
+//      直接看两个 CI 有没有重叠是错的）；
+//   ③ IDI 与判别斜率按定义在 R 里重算（mean(d|事件) − mean(d|非事件)，
+//      SE = √(var_事件/n事件 + var_非事件/n非事件)）——这一条抓实现错、不抓
+//      公式错，测试头注如实标注；
+//   ④ 校准表逐项对 R 的同一分箱口径（rank(ties="average") → 等例数箱）、
+//      Wilson 区间对 **Hmisc::binconf(method="wilson")**、HL χ² 用
+//      Σ(O−E)²/(n·p̄(1−p̄)) 且 df = 非空箱数 − 2；
+//   ⑤ 系数与 LR 对 R glm(binomial)（logLik 之差）。
+//
+// 注意：整数取值一律写成 `1.0`/`0.0`——`float[]` 字面量里的整数元素在两个
+// 编译后端会被当 int 存、读出来是次正规数（见 CHANGELOG Known issues）。
+
+import "../lib/nri.lume" as nri;
+
+func chk(name, got: float, want: float, tol: float) {
+  let d: float = abs(got - want);
+  let denom: float = abs(want);
+  if (denom < 1.0) { denom = 1.0; }
+  if (d <= tol * denom) {
+    print("ok   ", name, "=", got);
+  } else {
+    print("FAIL ", name, " got=", got, " want=", want);
+  }
+}
+
+func chk_true(name, cond: bool) {
+  if (cond) { print("ok   ", name); } else { print("FAIL ", name); }
+}
+
+// ── 200 例：x1 连续、x2 二值、x3 连续（新增变量），y 由 lpB 生成的二值结局 ──
+let X1: float[] = [
+  0.5206, -1.0797, 0.1392, -0.0847, -0.6666, -2.5161, -0.7351, -1.0201, 0.1136, -0.4738, -0.4082, -0.7304, -0.2214, -0.2258, -2.5469, 1.347,
+  0.6164, 0.2176, -0.8047, 0.6897, -0.3287, -0.1647, -1.392, 1.4658, 0.0482, 1.9081, 1.7309, 0.0581, 0.6453, 1.7256, -0.529, 0.1664,
+  -0.2547, 0.3328, 0.1824, 1.1646, 0.5935, -0.8918, 0.5773, -0.8249, -1.1573, 0.778, -1.2042, 0.3067, -0.8337, 1.4181, 0.7118, -0.4025,
+  0.7994, 0.4265, -1.1699, -0.2062, -0.9306, 0.4494, -0.6448, -0.2314, -1.2364, -0.961, 0.134, -0.9991, -0.1415, 0.1673, -0.1988, -0.2912,
+  -1.7344, -0.2727, -1.7999, 1.1527, -1.0033, 0.1482, 0.5195, 0.0054, 1.347, -0.847, 0.4434, -0.9771, 2.1245, 0.6877, -0.3434, 0.7852,
+  -1.1556, 1.5089, -1.1555, -1.5568, -0.0552, 0.8492, -0.0111, -0.7603, 1.1758, 2.4144, -1.9585, 1.4736, -0.4749, 0.9812, -1.8244, -0.2606,
+  -0.9588, -0.4903, -1.0773, 0.3694, 1.2163, -0.4938, -0.2278, -1.1116, 0.9958, 0.5618, -1.5643, 1.4811, -1.1692, -1.052, -1.4718, -1.1934,
+  -0.348, 0.5328, -0.711, -0.199, -0.2814, 1.1709, 2.2887, -1.0689, 1.9062, 2.1318, 0.2315, 0.8969, -1.7388, 0.4688, -0.5441, -0.1654,
+  0.5522, 1.0333, -0.0462, 2.6387, 0.589, -0.2024, 0.4416, -0.1003, -1.0934, 0.5032, 0.9492, 0.3828, 0.3716, 0.1572, 0.8479, -1.2834,
+  1.1583, -0.9091, 0.335, 0.7759, 0.2371, -1.5599, 0.0243, 0.3346, 0.9894, 0.5004, 0.5769, 1.1427, -0.7074, -0.6186, -0.0083, 0.3389,
+  1.4054, -0.8653, -0.874, 0.7743, -0.4019, -0.2151, 0.6053, -0.6146, -0.7244, -0.2569, -0.3921, -0.6867, 0.8758, -0.4811, 0.0684, 0.137,
+  -1.8588, 0.3463, 1.5016, -0.0137, -0.7752, 1.3112, 0.2605, 1.014, 0.2156, 0.6134, 1.446, 0.6581, 0.3752, -0.6747, 0.5805, -0.4142,
+  2.1805, 0.3429, -0.798, 1.641, -0.46, -1.5865, -1.0449, 0.0417,
+];
+let X2: float[] = [
+  0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+  0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0,
+  1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+  0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0,
+  1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0,
+  1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+  1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0,
+  0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+  0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+  1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+  1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+  0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+];
+let X3: float[] = [
+  -0.1486, -0.183, -0.8581, 0.9582, -0.8391, -0.7597, -0.8665, 1.659, 0.5569, 0.6014, -1.9698, -0.3801, 1.1578, 1.3896, -2.0115, -2.3363,
+  -1.3685, -1.3731, 0.7374, 0.4547, 1.7767, 0.195, -0.3446, 1.6127, 0.7757, 0.7043, 1.0722, -0.2141, 0.3636, 1.0836, -1.9523, 0.0155,
+  -0.871, -0.9009, -0.7761, 0.3614, -0.0173, -1.1182, 0.5867, 0.4862, 0.4739, 0.3614, 1.2177, -0.6731, -0.5988, 0.7359, 0.6017, 1.1089,
+  -0.0114, 0.605, 1.1235, -0.7054, 1.7625, -0.73, -1.6342, -0.124, 0.2041, -0.6832, -1.0164, -0.6714, 1.1219, -2.1007, -2.0909, -1.2911,
+  1.072, 0.8949, -0.8426, 0.0463, 0.6234, 0.4851, 0.5319, 0.1974, 0.3266, -1.4402, 2.1147, -0.1847, 0.4921, -1.3613, -0.3652, 0.7561,
+  0.1465, 0.2619, -1.3062, 0.4922, -0.5111, -1.6606, 0.6224, 0.0157, -0.7339, 0.2752, -1.8587, 2.0789, -2.3609, 0.3271, -0.2275, -1.1806,
+  0.3304, -0.4069, 1.5252, -1.1032, 1.3369, 0.5527, -1.0565, -0.1902, -0.9092, -2.0009, 1.909, 1.569, 0.1403, -1.4206, 0.5131, -0.9875,
+  0.5972, 0.8679, 0.1893, -0.0693, 1.0763, 1.0709, 0.4216, -0.1245, 0.9372, 0.2006, 1.4482, -1.2822, -0.0846, 1.1016, -0.6907, -1.7254,
+  0.5659, -0.5962, -0.4893, 0.7689, 2.1146, 0.0448, 0.9472, -2.1245, 0.0904, -1.7391, -1.7023, 1.4083, 0.6982, 0.5761, -0.5343, -1.282,
+  0.4296, -1.1294, 2.4198, 0.0783, 0.3162, -1.5794, 0.5189, 1.1354, 0.3124, 0.0555, 1.5655, 0.7188, 0.6343, 1.0659, 0.3419, 3.1434,
+  0.35, 1.0733, 0.9164, 0.7177, 1.0555, 0.3506, -1.936, -0.8007, 2.3429, 1.9209, -0.1095, -2.5128, -0.7596, -1.5055, -1.6782, 0.9501,
+  0.125, 1.4384, -1.3254, -1.0039, 0.6422, 1.1566, -0.1736, -0.9646, 1.8538, 1.6844, 1.0573, 0.8146, -1.1946, -2.0289, 2.1241, 0.2992,
+  -0.8246, 1.5243, -0.6148, -0.4598, 0.4436, -1.396, -0.5025, -1.0606,
+];
+let Y: float[] = [
+  1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+  0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+  0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0,
+  1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+  0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+  1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+  0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+  0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+];
+
+let OLD: float[][] = [X1, X2];
+let NEW: float[][] = [X1, X2, X3];
+let CUTS: float[] = [0.1, 0.3];
+let NOV: float[] = [];
+let NOM: float[][] = [];
+let NOI: int[] = [];
+
+let m = nri.nri_models(Y, OLD, NEW, CUTS, 10);
+
+// ── ① 样本与两个模型的系数（R glm binomial）──
+chk("n", float(get(m, "n", 0)), 200.0, 0.0);
+chk("n_event", float(get(m, "n_event", 0)), 58.0, 0.0);
+chk("n_nonevent", float(get(m, "n_nonevent", 0)), 142.0, 0.0);
+let fo: map = get(m, "old_model", {});
+let fnw: map = get(m, "new_model", {});
+let bo: float[] = get(fo, "beta", NOV);
+let bn: float[] = get(fnw, "beta", NOV);
+chk("coef.old0", bo[0], -1.3395918119649397, 1e-7);
+chk("coef.old1", bo[1], 0.63471879514652729, 1e-7);
+chk("coef.old2", bo[2], 0.87774777856175668, 1e-7);
+chk("coef.new0", bn[0], -1.5820536953537374, 1e-7);
+chk("coef.new1", bn[1], 0.54681083171954104, 1e-7);
+chk("coef.new2", bn[2], 0.81127324274308932, 1e-7);
+chk("coef.new3", bn[3], 0.99939722176108803, 1e-7);
+
+// ── ② AUC（DeLong）与配对 AUC 差 ──
+let ao: map = get(m, "auc_old", {});
+let an: map = get(m, "auc_new", {});
+chk("auc.old", get(ao, "auc", 0.0), 0.69317629917435619, 1e-10);
+chk("auc.old.lo", get(ao, "lo", 0.0), 0.61182843013286203, 1e-8);
+chk("auc.old.hi", get(ao, "hi", 0.0), 0.77452416821585102, 1e-8);
+chk("auc.new", get(an, "auc", 0.0), 0.81920835356969468, 1e-10);
+chk("auc.new.lo", get(an, "lo", 0.0), 0.75674830941627902, 1e-8);
+chk("auc.new.hi", get(an, "hi", 0.0), 0.88166839772310901, 1e-8);
+let ad: map = get(m, "auc_diff", {});
+chk("aucdiff.delta", get(ad, "delta", 0.0), 0.12603205439533849, 1e-9);
+chk("aucdiff.se", get(ad, "se", 0.0), 0.034899743177697409, 1e-8);
+chk("aucdiff.z", get(ad, "z", 0.0), 3.6112602248568679, 1e-8);
+chk("aucdiff.p", get(ad, "p", 0.0), 0.00030471272488755531, 1e-6);
+
+// ── ③ 连续（category-free）NRI：nricens::nribin(diff, cut=0) ──
+let nc: map = get(m, "nri_cont", {});
+chk("nric.nri", get(nc, "nri", 0.0), 0.88343856240893626, 1e-12);
+chk("nric.event", get(nc, "nri_event", 0.0), 0.51724137931034475, 1e-12);
+chk("nric.nonevent", get(nc, "nri_nonevent", 0.0), 0.36619718309859151, 1e-12);
+chk("nric.up_event", float(get(nc, "up_event", 0)), 44.0, 0.0);
+chk("nric.down_event", float(get(nc, "down_event", 0)), 14.0, 0.0);
+chk("nric.up_nonevent", float(get(nc, "up_nonevent", 0)), 45.0, 0.0);
+chk("nric.down_nonevent", float(get(nc, "down_nonevent", 0)), 97.0, 0.0);
+chk("nric.p_up_case", get(nc, "up_event", 0) / 58.0, 0.75862068965517238, 1e-12);
+chk("nric.p_dn_ctrl", get(nc, "down_nonevent", 0) / 142.0, 0.68309859154929575, 1e-12);
+
+// ── ④ 分类 NRI（切点 0.1 / 0.3）与 3×3 重分类矩阵 ──
+let nk: map = get(m, "nri_cat", {});
+chk("nrik.nri", get(nk, "nri", 0.0), 0.58960660514813013, 1e-12);
+chk("nrik.event", get(nk, "nri_event", 0.0), 0.25862068965517238, 1e-12);
+chk("nrik.nonevent", get(nk, "nri_nonevent", 0.0), 0.33098591549295775, 1e-12);
+chk("nrik.ncat", float(get(nk, "ncat", 0)), 3.0, 0.0);
+chk("nrik.up_event", float(get(nk, "up_event", 0)), 19.0, 0.0);
+chk("nrik.down_event", float(get(nk, "down_event", 0)), 4.0, 0.0);
+chk("nrik.up_nonevent", float(get(nk, "up_nonevent", 0)), 20.0, 0.0);
+chk("nrik.down_nonevent", float(get(nk, "down_nonevent", 0)), 67.0, 0.0);
+let mev: int[] = get(nk, "matrix_event", []);
+let mne: int[] = get(nk, "matrix_nonevent", []);
+chk("nrik.matE.00", float(mev[0]), 1.0, 0.0);
+chk("nrik.matE.01", float(mev[1]), 1.0, 0.0);
+chk("nrik.matE.11", float(mev[4]), 8.0, 0.0);
+chk("nrik.matE.12", float(mev[5]), 18.0, 0.0);
+chk("nrik.matE.21", float(mev[7]), 4.0, 0.0);
+chk("nrik.matE.22", float(mev[8]), 26.0, 0.0);
+chk("nrik.matN.00", float(mne[0]), 5.0, 0.0);
+chk("nrik.matN.01", float(mne[1]), 1.0, 0.0);
+chk("nrik.matN.10", float(mne[3]), 39.0, 0.0);
+chk("nrik.matN.20", float(mne[6]), 6.0, 0.0);
+chk("nrik.matN.22", float(mne[8]), 20.0, 0.0);
+
+// ── ⑤ IDI（判别斜率之差）──
+let idm: map = get(m, "idi", {});
+chk("idi.idi", get(idm, "idi", 0.0), 0.14692254532624949, 1e-10);
+chk("idi.se", get(idm, "se", 0.0), 0.024916158597393056, 1e-10);
+chk("idi.disc_old", get(idm, "disc_old", 0.0), 0.10915716887631721, 1e-10);
+chk("idi.disc_new", get(idm, "disc_new", 0.0), 0.2560797142025667, 1e-10);
+chk("idi.slope_gain", get(idm, "slope_gain", 0.0), 0.14692254532624949, 1e-10);
+
+// ── ⑥ 校准（秩等例数 10 箱 + Wilson + HL）──
+let ca: map = get(m, "calib_old", {});
+let cb: map = get(m, "calib_new", {});
+chk("cal.old.hl", get(ca, "hl_chi2", 0.0), 13.017770426812225, 1e-9);
+chk("cal.old.df", float(get(ca, "hl_df", 0)), 8.0, 0.0);
+chk("cal.old.p", get(ca, "hl_p", 0.0), 0.11123964840232473, 1e-9);
+chk("cal.old.mean_pred", get(ca, "mean_pred", 0.0), 0.2900000000000022, 1e-9);
+chk("cal.new.hl", get(cb, "hl_chi2", 0.0), 7.2908994472881767, 1e-9);
+chk("cal.new.df", float(get(cb, "hl_df", 0)), 8.0, 0.0);
+chk("cal.new.p", get(cb, "hl_p", 0.0), 0.505596683669289, 1e-9);
+let a_mp: float[] = get(ca, "bin_mean_pred", NOV);
+let a_ob: float[] = get(ca, "bin_obs", NOV);
+let a_lo: float[] = get(ca, "bin_lo", NOV);
+let a_hi: float[] = get(ca, "bin_hi", NOV);
+let a_n: int[] = get(ca, "bin_n", NOI);
+let b_mp: float[] = get(cb, "bin_mean_pred", NOV);
+let b_ob: float[] = get(cb, "bin_obs", NOV);
+let b_lo: float[] = get(cb, "bin_lo", NOV);
+let b_hi: float[] = get(cb, "bin_hi", NOV);
+chk("cal.old.nbins", float(len(a_mp)), 10.0, 0.0);
+chk("cal.old.b0.n", float(a_n[0]), 20.0, 0.0);
+chk("cal.old.b0.mp", a_mp[0], 0.097501008818675683, 1e-12);
+chk("cal.old.b0.ob", a_ob[0], 0.14999999999999999, 1e-12);
+chk("cal.old.b0.lo", a_lo[0], 0.052368745896216609, 1e-9);
+chk("cal.old.b0.hi", a_hi[0], 0.36041886474075696, 1e-9);
+chk("cal.old.b9.mp", a_mp[9], 0.59870382354870033, 1e-12);
+chk("cal.old.b9.ob", a_ob[9], 0.65000000000000002, 1e-12);
+chk("cal.old.b9.hi", a_hi[9], 0.81880817589891786, 1e-9);
+chk("cal.new.b1.ob", b_ob[1], 0.0, 0.0);
+chk("cal.new.b1.lo", b_lo[1], 0.0, 0.0);
+chk("cal.new.b1.hi", b_hi[1], 0.16112515805281935, 1e-9);
+chk("cal.new.b9.mp", b_mp[9], 0.76132104140224865, 1e-12);
+chk("cal.new.b9.obs", b_ob[9], 0.69999999999999996, 1e-12);
+chk("cal.new.b9.lo", b_lo[9], 0.48102718164647651, 1e-9);
+
+// ── ⑦ LR 检验（新模型多一个参数）──
+let lr: map = get(m, "lr", {});
+chk("lr.chi2", get(lr, "chi2", 0.0), 32.981399833779761, 1e-9);
+chk("lr.df", float(get(lr, "df", 0)), 1.0, 0.0);
+chk("lr.p", get(lr, "p", 0.0), 9.3044789606551465e-09, 1e-6);
+
+// ── ⑧ 退化路径 ──
+let YE: float[] = [];
+let PE: float[] = [];
+chk_true("deg.cont_empty", get(nri.nri_cont(PE, PE, YE), "degenerate", false));
+chk_true("deg.auc_empty", get(nri.nri_auc(YE, PE), "degenerate", false));
+chk_true("deg.calib_empty", get(nri.nri_calib(YE, PE, 10), "degenerate", false));
+chk_true("deg.idi_empty", get(nri.nri_idi(PE, PE, YE), "degenerate", false));
+let Y1: float[] = [];
+let P1: float[] = [];
+for (let i = 0; i < 200; i = i + 1) { Y1 = push(Y1, 1.0); P1 = push(P1, 0.5); }
+chk_true("deg.auc_all_events", get(nri.nri_auc(Y1, P1), "degenerate", false));
+chk_true("deg.cont_all_events", get(nri.nri_cont(P1, P1, Y1), "degenerate", false));
+chk_true("deg.models_no_extend", get(nri.nri_models(Y, OLD, OLD, CUTS, 10), "degenerate", false));
+chk_true("deg.pred_bad_beta", get(nri.nri_pred(bo, NEW), "degenerate", false));
+let nk0 = nri.nri_cat(get(m, "pred_old", NOV), get(m, "pred_new", NOV), Y, NOV);
+chk("deg.cat_default_cuts", float(get(nk0, "ncat", 0)), 3.0, 0.0);
+let cc3 = nri.nri_calib(Y, get(m, "pred_old", NOV), 2);
+chk("deg.calib_bins_low", float(get(cc3, "n_bins", 0)), 3.0, 0.0);
+let cc20 = nri.nri_calib(Y, get(m, "pred_old", NOV), 50);
+chk("deg.calib_bins_high", float(get(cc20, "n_bins", 0)), 20.0, 0.0);
+
+// ── ⑨ 与 medical-stats `engine/nri.lume` 的黄金值对拍 ──
+// 同一份 44 例小样本（该仓 selfcheck 里钉的黄金值来自 Python/numpy 参考实现）：
+// 先把「引擎口径」搬进库，再用它的数字反过来钉住库——这一步抓的是**搬运错**
+// （比如 SE 的分母用 n 还是 n−1、重分类计数把并列算进哪边），不是公式错。
+let EY: float[] = [
+  0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+  1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0,
+  0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+  1.0, 0.0,
+];
+let EX1: float[] = [
+  4.0, 3.0, 3.0, 4.0, 2.0, 3.0, 4.0, 1.0, 0.0, 1.0, 1.0, 4.0, 4.0, 0.0,
+  2.0, 4.0, 0.0, 3.0, 0.0, 2.0, 4.0, 1.0, 1.0, 1.0, 3.0, 1.0, 4.0, 2.0,
+  2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 4.0, 3.0, 3.0, 3.0, 1.0, 4.0, 2.0, 1.0,
+  4.0, 0.0,
+];
+let EX2: float[] = [
+  0.9, 2.2, 2.1, 1.8, -0.3, 1.5, 2.0, 2.1, 0.6, 1.6, 1.1, 1.3, 3.0, 1.3,
+  2.0, 2.8, 1.5, 1.9, 2.1, 2.1, 0.9, 2.1, 3.2, 0.6, 2.8, 2.1, 1.4, 3.8,
+  2.7, 0.9, 2.1, 2.5, 1.8, 2.6, 1.9, 2.6, 3.3, 1.4, 2.2, 1.6, 2.1, 0.9,
+  1.5, 1.8,
+];
+let EZ: float[] = [
+  1.9, 2.1, -0.3, 0.2, 1.6, -1.0, 0.5, 0.9, 2.3, 1.7, 0.7, 0.6, 0.7, 2.5,
+  0.6, 0.7, 1.4, 0.9, 0.8, -0.1, 1.0, 0.6, 2.2, 1.7, 1.0, 1.7, 0.7, 2.1,
+  1.0, 1.6, -0.3, 1.3, -0.7, -1.0, 0.7, 0.1, 1.2, 3.2, 0.2, 0.4, 1.2, 1.5,
+  0.8, 0.8,
+];
+let EOLD: float[][] = [EX1, EX2];
+let ENEW: float[][] = [EX1, EX2, EZ];
+let ECUT: float[] = [0.3, 0.6];
+let em = nri.nri_models(EY, EOLD, ENEW, ECUT, 10);
+chk("eng.n", float(get(em, "n", 0)), 44.0, 0.0);
+chk("eng.n_event", float(get(em, "n_event", 0)), 23.0, 0.0);
+let eao: map = get(em, "auc_old", {});
+let ean: map = get(em, "auc_new", {});
+chk("eng.auc_a", get(eao, "auc", 0.0), 0.8002070393, 1e-9);
+chk("eng.auc_a_se", get(eao, "se", 0.0), 0.0660489117, 1e-9);
+chk("eng.auc_b", get(ean, "auc", 0.0), 0.8509316770, 1e-9);
+chk("eng.auc_b_se", get(ean, "se", 0.0), 0.0575703397, 1e-9);
+let enc: map = get(em, "nri_cont", {});
+chk("eng.nri_cont", get(enc, "nri", 0.0), 0.3519668737, 1e-9);
+chk("eng.nri_cont_se", get(enc, "se", 0.0), 0.2948932720, 1e-9);
+chk("eng.nri_cont_ev", get(enc, "nri_event", 0.0), 0.3043478261, 1e-9);
+chk("eng.nri_cont_ne", get(enc, "nri_nonevent", 0.0), 0.0476190476, 1e-9);
+chk("eng.up_event", float(get(enc, "up_event", 0)), 15.0, 0.0);
+chk("eng.dn_event", float(get(enc, "down_event", 0)), 8.0, 0.0);
+chk("eng.up_nonevent", float(get(enc, "up_nonevent", 0)), 10.0, 0.0);
+chk("eng.dn_nonevent", float(get(enc, "down_nonevent", 0)), 11.0, 0.0);
+let enk: map = get(em, "nri_cat", {});
+chk("eng.nri_cat", get(enk, "nri", 0.0), 0.1821946170, 1e-9);
+chk("eng.nri_cat_se", get(enk, "se", 0.0), 0.1289398449, 1e-9);
+chk("eng.cat_up_event", float(get(enk, "up_event", 0)), 2.0, 0.0);
+chk("eng.cat_dn_event", float(get(enk, "down_event", 0)), 0.0, 0.0);
+chk("eng.cat_up_nonevent", float(get(enk, "up_nonevent", 0)), 2.0, 0.0);
+chk("eng.cat_dn_nonevent", float(get(enk, "down_nonevent", 0)), 4.0, 0.0);
+let eid: map = get(em, "idi", {});
+chk("eng.idi", get(eid, "idi", 0.0), 0.0796804296, 1e-9);
+chk("eng.idi_se", get(eid, "se", 0.0), 0.0425559098, 1e-9);
+chk("eng.disc_old", get(eid, "disc_old", 0.0), 0.2897870949, 1e-9);
+chk("eng.disc_new", get(eid, "disc_new", 0.0), 0.3694675245, 1e-9);
+let eca: map = get(em, "calib_old", {});
+let ecb: map = get(em, "calib_new", {});
+chk("eng.hl_a", get(eca, "hl_chi2", 0.0), 6.2212439948, 1e-9);
+chk("eng.hl_b", get(ecb, "hl_chi2", 0.0), 9.9357925078, 1e-9);
+chk("eng.hl_df", float(get(eca, "hl_df", 0)), 8.0, 0.0);
+let elr: map = get(em, "lr", {});
+chk("eng.lr_chi2", get(elr, "chi2", 0.0), 4.4320174267, 1e-9);
+chk("eng.lr_df", float(get(elr, "df", 0)), 1.0, 0.0);
