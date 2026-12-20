@@ -1,6 +1,7 @@
 // ════════════════════════════════════════════════════════════════
 // cmprisk.lume — 竞争风险：累积发生率函数（CIF / Aalen–Johansen）
-// 版本：v0.1.0（2026-12-20）
+//               + 次分布风险回归（Fine–Gray）
+// 版本：v0.2.0（2026-12-20）
 //
 // 为什么不直接用 1−KM：把「死亡」当成删失，等于假设死者「以后仍可能发生
 // 目标事件」，1−KM 会**系统性高估**目标事件发生率，竞争事件越多高估越大；
@@ -27,11 +28,17 @@
 //     不认识的码一律当「其它原因」计入全因生存（不报错，也不静默当删失）；
 //   - 三条输入不等长时按最短截断；曲线恒为 0 时（该原因一例都没发生）
 //     只回 (0,0) 一个点——不是错误，是「没有可估的跳变」。
-//   - 本库只做**估计**：次分布风险（Fine–Gray）回归还未入库，组间比较目前
-//     请组合本库与 lib/stats.lume（例如把 CIF 当比例做区间比较），或等下一个版本。
+//   - v0.2.0 起加了 Fine–Gray 次分布风险回归 `cr_fg`：协变量直接给
+//     `float[][]`（本库不做因子编码，因子请在外面展成哑变量）。
+//     **只给模型型方差**（加权偏似然观测信息阵的逆），与 Stata `stcrreg`
+//     默认一致；没有计 Ĝ 被估计出来的那一项，所以与 R cmprsk::crr 的 SE
+//     会差百分之几（点估计一致）。这条差不是 bug，别拿 crr 的 SE 当锚点。
 // ════════════════════════════════════════════════════════════════
 
-export let CMPRISK_VERSION = "0.1.0";
+import "linalg.lume" as la;
+import "stats.lume" as stats;
+
+export let CMPRISK_VERSION = "0.2.0";
 
 func cm_push(a: float[], v: float): float[] { return push(a, v); }
 
@@ -254,4 +261,413 @@ export func cr_cif_ci_at(curve: map, t: float): map {
   let i: int = 0;
   while (i < len(ts) && ts[i] <= t) { idx = i; i = i + 1; }
   return { cif: cs[idx], se: ses[idx], lo: los[idx], hi: his[idx] };
+}
+
+// ════════════════════════════════════════════════════════════════
+// Fine–Gray 次分布风险回归
+//
+// 次分布风险 h_k(t) = f_k(t)/(1 − F_other(t))：把「已经发生竞争事件的人」
+// 按删失分布的 KM 倒数加权后**留在风险集里**，于是回归系数直接对应 CIF
+// 的 ln(−ln) 斜率（而不是 cause-specific 风险，后者只有删失才有意义）。
+//
+// 加权偏似然（Breslow 并列）：
+//   S0(t) = A0(t) + Ĝ(t)·B0(t)，A 集 = {T ≥ t}（权重 1），
+//   B 集 = {已有竞争事件}（权重 1/Ĝ(T_i)），S1/S2 同理。
+//   故 Ĝ(t) 随时间变化不必逐人重算权重——这是 Ĝ(t)·B 这个写法的全部理由。
+// ════════════════════════════════════════════════════════════════
+
+func cm_zeros(n: int): float[] {
+  let v: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { v = cm_push(v, 0.0); }
+  return v;
+}
+
+func cm_zeros_mat(n: int): float[][] {
+  let M: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) { M = push(M, cm_zeros(n)); }
+  return M;
+}
+
+func cm_mat_set(M: float[][], i: int, j: int, v: float): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < len(M); r = r + 1) {
+    let row: float[] = [];
+    for (let c = 0; c < len(M[r]); c = c + 1) {
+      if (r == i && c == j) { row = cm_push(row, v); } else { row = cm_push(row, M[r][c]); }
+    }
+    out = push(out, row);
+  }
+  return out;
+}
+
+// 稳定归并 argsort（与 lib/survival.lume 的 sv_argsort 同一实现：并列取左，
+// 于是同一时刻内保持输入顺序，三后端看到的加法次序因此一致）。
+func cm_argsort(x: float[]): int[] {
+  let n: int = len(x);
+  let idx: int[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(idx, i); }
+  let w: int = 1;
+  while (w < n) {
+    let out: int[] = [];
+    let i2: int = 0;
+    while (i2 < n) {
+      let mid: int = i2 + w; if (mid > n) { mid = n; }
+      let hi: int = i2 + 2 * w; if (hi > n) { hi = n; }
+      let a: int = i2;
+      let b: int = mid;
+      while (a < mid && b < hi) {
+        if (x[idx[a]] <= x[idx[b]]) { push(out, idx[a]); a = a + 1; }
+        else { push(out, idx[b]); b = b + 1; }
+      }
+      while (a < mid) { push(out, idx[a]); a = a + 1; }
+      while (b < hi) { push(out, idx[b]); b = b + 1; }
+      i2 = hi;
+    }
+    idx = out;
+    w = w * 2;
+  }
+  return idx;
+}
+
+// 可逆性判定（高斯消元 + 主元阈值）。必须在 la.mat_solve 之前判：
+// 奇异时 solve 在解释器上直接抛 "division by zero"，原生后端给 nan，
+// 两条路都不该让库内函数把错误甩给调用方（lib/survival.lume 同一个做法）。
+func cm_invertible(M: float[][], p: int): bool {
+  let A: float[][] = [];
+  let scale: float = 0.0;
+  for (let i = 0; i < p; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      let v: float = float(M[i][j]);
+      if (v != v) { return false; }
+      if (abs(v) > scale) { scale = abs(v); }
+      row = cm_push(row, v);
+    }
+    A = push(A, row);
+  }
+  if (scale <= 0.0) { return false; }
+  let tol: float = 1e-12 * scale;
+  for (let c = 0; c < p; c = c + 1) {
+    let piv: int = c;
+    let best: float = abs(A[c][c]);
+    for (let r = c + 1; r < p; r = r + 1) {
+      let av: float = abs(A[r][c]);
+      if (av > best) { best = av; piv = r; }
+    }
+    if (best <= tol) { return false; }
+    if (piv != c) {
+      let tmp: float[] = A[c];
+      A = cm_mat_set_row(A, c, A[piv]);
+      A = cm_mat_set_row(A, piv, tmp);
+    }
+    let d: float = A[c][c];
+    for (let r2 = c + 1; r2 < p; r2 = r2 + 1) {
+      let f: float = A[r2][c] / d;
+      if (f != 0.0) {
+        let row2: float[] = [];
+        for (let j2 = 0; j2 < p; j2 = j2 + 1) { row2 = cm_push(row2, A[r2][j2] - f * A[c][j2]); }
+        A = cm_mat_set_row(A, r2, row2);
+      }
+    }
+  }
+  return true;
+}
+
+func cm_mat_set_row(M: float[][], i: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let r = 0; r < len(M); r = r + 1) {
+    if (r == i) { out = push(out, row); } else { out = push(out, M[r]); }
+  }
+  return out;
+}
+
+// 加权偏似然的一次求值：ll / grad / info。`gh[k]` 是第 k 个唯一时刻的 Ĝ。
+func cm_fg_eval(beta: float[], st: float[], sc: float[], sx: float[][], ut: float[], d1c: float[], gh: float[], p: int): map {
+  let n: int = len(st);
+  let eta: float[] = cm_zeros(n);
+  let risk: float[] = cm_zeros(n);
+  let a0: float = 0.0;
+  let a1: float[] = cm_zeros(p);
+  let a2: float[][] = cm_zeros_mat(p);
+  for (let i = 0; i < n; i = i + 1) {
+    let e: float = 0.0;
+    for (let c = 0; c < p; c = c + 1) { e = e + beta[c] * sx[i][c]; }
+    eta = cm_set(eta, i, e);
+    let r: float = exp(e);
+    risk = cm_set(risk, i, r);
+    a0 = a0 + r;
+    for (let c2 = 0; c2 < p; c2 = c2 + 1) {
+      let w: float = r * sx[i][c2];
+      a1 = cm_set(a1, c2, a1[c2] + w);
+      for (let d2 = 0; d2 < p; d2 = d2 + 1) { a2 = cm_mat_set(a2, c2, d2, a2[c2][d2] + w * sx[i][d2]); }
+    }
+  }
+
+  let b0: float = 0.0;
+  let b1: float[] = cm_zeros(p);
+  let b2: float[][] = cm_zeros_mat(p);
+  let ll: float = 0.0;
+  let grad: float[] = cm_zeros(p);
+  let info: float[][] = cm_zeros_mat(p);
+  // 失败也返回同形状的 map：map 字面量按结构定型，`{ ok: false }` 与成功
+  // 分支的键集不同会被判「返回类型不匹配」（lib/survival.lume 同一个坑）。
+  let fail: map = { ok: false, ll: 0.0, grad: {}, info: {} };
+  let j: int = 0;
+  for (let k = 0; k < len(ut); k = k + 1) {
+    let g: float = gh[k];
+    let d: float = d1c[k];
+    if (d > 0.0) {
+      let s0: float = a0 + g * b0;
+      if (s0 <= 0.0) { return fail; }
+      let s1: float[] = cm_zeros(p);
+      let s2: float[][] = cm_zeros_mat(p);
+      for (let c3 = 0; c3 < p; c3 = c3 + 1) {
+        s1 = cm_set(s1, c3, a1[c3] + g * b1[c3]);
+        for (let d3 = 0; d3 < p; d3 = d3 + 1) { s2 = cm_mat_set(s2, c3, d3, a2[c3][d3] + g * b2[c3][d3]); }
+      }
+      let sumx: float[] = cm_zeros(p);
+      let seta: float = 0.0;
+      let jj: int = j;
+      while (jj < n && st[jj] == ut[k]) {
+        if (sc[jj] == 1.0) {
+          seta = seta + eta[jj];
+          for (let c4 = 0; c4 < p; c4 = c4 + 1) { sumx = cm_set(sumx, c4, sumx[c4] + sx[jj][c4]); }
+        }
+        jj = jj + 1;
+      }
+      ll = ll + seta - d * ln(s0);
+      for (let c5 = 0; c5 < p; c5 = c5 + 1) {
+        grad = cm_set(grad, c5, grad[c5] + sumx[c5] - d * s1[c5] / s0);
+      }
+      for (let c6 = 0; c6 < p; c6 = c6 + 1) {
+        for (let d6 = 0; d6 < p; d6 = d6 + 1) {
+          let v: float = d * (s2[c6][d6] / s0 - s1[c6] * s1[d6] / (s0 * s0));
+          info = cm_mat_set(info, c6, d6, info[c6][d6] + v);
+        }
+      }
+    }
+    // 该时刻的人全部离场；竞争事件的人加权后转进 B 集（此后永不离开）。
+    while (j < n && st[j] == ut[k]) {
+      let r3: float = risk[j];
+      a0 = a0 - r3;
+      for (let c7 = 0; c7 < p; c7 = c7 + 1) {
+        let w3: float = r3 * sx[j][c7];
+        a1 = cm_set(a1, c7, a1[c7] - w3);
+        for (let d7 = 0; d7 < p; d7 = d7 + 1) { a2 = cm_mat_set(a2, c7, d7, a2[c7][d7] - w3 * sx[j][d7]); }
+      }
+      if (sc[j] == 2.0) {
+        let rw: float = r3 / g;
+        b0 = b0 + rw;
+        for (let c8 = 0; c8 < p; c8 = c8 + 1) {
+          let w8: float = rw * sx[j][c8];
+          b1 = cm_set(b1, c8, b1[c8] + w8);
+          for (let d8 = 0; d8 < p; d8 = d8 + 1) { b2 = cm_mat_set(b2, c8, d8, b2[c8][d8] + w8 * sx[j][d8]); }
+        }
+      }
+      j = j + 1;
+    }
+  }
+  return { ok: true, ll: ll, grad: grad, info: info };
+}
+
+// Fine–Gray 次分布风险回归。
+//   time/status 同 cr_cif；cause 指定目标原因；X 协变量矩阵（n×p，哑变量自己编）；
+//   names 变量名（缺省用 x1..xp）。
+// 返回 { n, p, n_event, n_competing, n_censored, names, beta, se, z, pval, shr,
+//        shr_lo, shr_hi, loglik, iters, converged, singular }。
+// 退化：无目标事件 / 非法维度 → 只回计数（beta 等字段缺席）；信息阵奇异 →
+// singular = true，同样不塞 nan 的 beta/se（与 lib/survival.lume 同规矩）。
+export func cr_fg(time: float[], status: float[], cause: float, X: float[][], names: string[]): map {
+  let n: int = len(time);
+  if (len(status) < n) { n = len(status); }
+  if (len(X) < n) { n = len(X); }
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  let p: int = len(X[0]);
+  put(out, "p", p);
+  if (p == 0) { return out; }
+
+  let ord: int[] = cm_argsort(time);
+  let st: float[] = [];
+  let sc: float[] = [];
+  let sx: float[][] = [];
+  let n_event: int = 0;
+  let n_comp: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let k: int = ord[i];
+    st = cm_push(st, float(time[k]));
+    let s: float = float(status[k]);
+    if (s == cause && cause != 0.0) { s = 1.0; }
+    else if (s == 0.0) { s = 0.0; }
+    else if (s != cause) { s = 2.0; }
+    sc = cm_push(sc, s);
+    if (s == 1.0) { n_event = n_event + 1; }
+    if (s == 2.0) { n_comp = n_comp + 1; }
+    let row: float[] = [];
+    for (let c = 0; c < p; c = c + 1) { row = cm_push(row, float(X[k][c])); }
+    sx = push(sx, row);
+  }
+  put(out, "n_event", n_event);
+  put(out, "n_competing", n_comp);
+  put(out, "n_censored", n - n_event - n_comp);
+  if (n_event == 0) { return out; }
+
+  let nm: string[] = [];
+  for (let c2 = 0; c2 < p; c2 = c2 + 1) {
+    if (c2 < len(names)) { nm = push(nm, str(names[c2])); } else { nm = push(nm, "x" + str(c2 + 1)); }
+  }
+  put(out, "names", nm);
+
+  // 唯一时刻 + 三类计数 + 风险集
+  let ut: float[] = [];
+  let d1c: float[] = [];
+  let nrisk: float[] = [];
+  let j: int = 0;
+  while (j < n) {
+    let t: float = st[j];
+    let start: int = j;
+    let a: int = 0;
+    while (j < n && st[j] == t) {
+      if (sc[j] == 1.0) { a = a + 1; }
+      j = j + 1;
+    }
+    ut = cm_push(ut, t);
+    d1c = cm_push(d1c, float(a));
+    // 本时刻的风险集 = 还没离场的人 = n − 本组第一个人的下标
+    nrisk = cm_push(nrisk, float(n - start));
+  }
+  // Ĝ：删失分布的 KM，取该时刻**跳变之后**的值（与 medical-stats 引擎同口径：
+  // 竞争事件者的权重 1/Ĝ(T_i) 用的是含同刻删失跳变的值），只裁到 1e-6。
+  let gh: float[] = [];
+  let g: float = 1.0;
+  let jj: int = 0;
+  for (let k2 = 0; k2 < len(ut); k2 = k2 + 1) {
+    let dc: int = 0;
+    let rem: int = 0;
+    while (jj < n && st[jj] == ut[k2]) {
+      if (sc[jj] == 0.0) { dc = dc + 1; }
+      rem = rem + 1;
+      jj = jj + 1;
+    }
+    if (dc > 0 && nrisk[k2] > 0.0) { g = g * (1.0 - float(dc) / nrisk[k2]); }
+    if (g < 0.000001) { g = 0.000001; }
+    gh = cm_push(gh, g);
+  }
+
+  let converged: bool = false;
+  let singular: bool = false;
+  let iterations: int = 0;
+  let beta: float[] = cm_zeros(p);
+  let ev0: map = cm_fg_eval(beta, st, sc, sx, ut, d1c, gh, p);
+  if (not get(ev0, "ok", false)) { put(out, "singular", true); return out; }
+  let cur_ll: float = float(get(ev0, "ll", 0.0));
+
+  for (let it = 0; it < 60; it = it + 1) {
+    iterations = it + 1;
+    let ev: map = cm_fg_eval(beta, st, sc, sx, ut, d1c, gh, p);
+    if (not get(ev, "ok", false)) { singular = true; break; }
+    let info: float[][] = get(ev, "info", cm_zeros_mat(p));
+    let grad: float[] = get(ev, "grad", cm_zeros(p));
+    if (not cm_invertible(info, p)) { singular = true; break; }
+    let delta: float[] = la.mat_solve(info, grad);
+    if (len(delta) != p) { singular = true; break; }
+    let bad: bool = false;
+    let stepmax: float = 0.0;
+    for (let c3 = 0; c3 < p; c3 = c3 + 1) {
+      let dv: float = abs(delta[c3]);
+      if (dv != dv || dv > 1e6) { bad = true; }
+      if (dv > stepmax) { stepmax = dv; }
+    }
+    if (bad) { singular = true; break; }
+
+    let scale: float = 1.0;
+    let accepted: bool = false;
+    let cand: float[] = beta;
+    let cand_ll: float = cur_ll;
+    let moved: float = 0.0;
+    for (let h = 0; h < 20; h = h + 1) {
+      let tb: float[] = cm_zeros(p);
+      moved = 0.0;
+      for (let c4 = 0; c4 < p; c4 = c4 + 1) {
+        let dv2: float = delta[c4] * scale;
+        tb = cm_set(tb, c4, beta[c4] + dv2);
+        if (abs(dv2) > moved) { moved = abs(dv2); }
+      }
+      let tev: map = cm_fg_eval(tb, st, sc, sx, ut, d1c, gh, p);
+      if (get(tev, "ok", false) && float(get(tev, "ll", -1e300)) >= cur_ll - 1e-12) {
+        cand = tb;
+        cand_ll = float(get(tev, "ll", cur_ll));
+        accepted = true;
+        break;
+      }
+      scale = scale * 0.5;
+    }
+    if (not accepted) { break; }
+    beta = cand;
+    let dll: float = cand_ll - cur_ll;
+    cur_ll = cand_ll;
+    if (moved < 1e-9 || abs(dll) < 1e-12) { converged = true; break; }
+  }
+
+  let fin: map = cm_fg_eval(beta, st, sc, sx, ut, d1c, gh, p);
+  if (not get(fin, "ok", false)) { put(out, "singular", true); return out; }
+  let minfo: float[][] = get(fin, "info", cm_zeros_mat(p));
+
+  let vcov: float[][] = [];
+  let neg: bool = false;
+  if (not cm_invertible(minfo, p)) { neg = true; }
+  for (let c5 = 0; c5 < p; c5 = c5 + 1) {
+    if (minfo[c5][c5] <= 0.0 || minfo[c5][c5] != minfo[c5][c5]) { neg = true; }
+  }
+  if (not neg) {
+    // 用求解反推逆阵的每一列，比整套 mat_inv 稳（mat_inv 在近奇异处会放大误差）
+    for (let c6 = 0; c6 < p; c6 = c6 + 1) {
+      let e: float[] = cm_zeros(p);
+      e = cm_set(e, c6, 1.0);
+      let col: float[] = la.mat_solve(minfo, e);
+      if (len(col) != p) { neg = true; break; }
+      vcov = push(vcov, col);
+    }
+  }
+  // vcov 现在按列存（row-major 需要转置）
+  let vc: float[][] = cm_zeros_mat(p);
+  if (not neg) {
+    for (let r = 0; r < p; r = r + 1) {
+      for (let cc2 = 0; cc2 < p; cc2 = cc2 + 1) { vc = cm_mat_set(vc, r, cc2, vcov[cc2][r]); }
+    }
+  }
+
+  put(out, "beta", beta);
+  put(out, "loglik", float(get(fin, "ll", cur_ll)));
+  put(out, "iters", iterations);
+  put(out, "converged", converged);
+  put(out, "singular", neg or singular);
+  if (not neg and not singular) {
+    let se: float[] = cm_zeros(p);
+    let zs: float[] = cm_zeros(p);
+    let ps: float[] = cm_zeros(p);
+    let shr: float[] = cm_zeros(p);
+    let los: float[] = cm_zeros(p);
+    let his: float[] = cm_zeros(p);
+    for (let c7 = 0; c7 < p; c7 = c7 + 1) {
+      let v: float = vc[c7][c7];
+      let s7: float = 0.0;
+      if (v > 0.0 && v == v) { s7 = sqrt(v); }
+      let z7: float = 0.0;
+      if (s7 > 0.0) { z7 = beta[c7] / s7; }
+      se = cm_set(se, c7, s7);
+      zs = cm_set(zs, c7, z7);
+      ps = cm_set(ps, c7, stats.stat_z_p(z7));
+      shr = cm_set(shr, c7, exp(beta[c7]));
+      los = cm_set(los, c7, exp(beta[c7] - 1.959963985 * s7));
+      his = cm_set(his, c7, exp(beta[c7] + 1.959963985 * s7));
+    }
+    put(out, "se", se);
+    put(out, "z", zs);
+    put(out, "pval", ps);
+    put(out, "shr", shr);
+    put(out, "shr_lo", los);
+    put(out, "shr_hi", his);
+  }
+  return out;
 }
