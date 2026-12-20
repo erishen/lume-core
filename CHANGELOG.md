@@ -7,6 +7,20 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/kmeans.lume` v0.1.0：K-means 聚类（Lloyd，确定性播种）**。
+  引擎 `engine/cluster.lume`（640 行，含 CSV 与 CLI 外壳）的数值核心搬到纯数接口：
+  `km_standardize`、`km_fit`、`km_silhouette`、`km_ari`、`km_inertia`、`km_total_ss`。
+  三个刻意的取舍：初始簇心取前 k 行（不用 k-means++）——结果依赖行序，但可复现、
+  三后端能逐字节比对；空簇保持上一轮簇心（不删簇、不重播种）；
+  轮廓系数总是精确算 O(n²)（引擎 n>300 时抽稀，本库把抽样策略留给调用方）。
+  写库时又踩到「数组不能下标赋值」：`counts[lb] = counts[lb] + 1` 与列联表的
+  `tab[ai][bi] = …` 全部改成扫描计数；另外 `fn` 是关键字（不能当变量名）。
+  锚点：R 4.5.2、n=150 三团二维数据，R 侧按同一条规格独立重写 Lloyd（R `kmeans()`
+  默认 k-means++ 随机播种，对不齐）；10 轮收敛、每簇 51/53/46、
+  inertia 52.4165（占总平方和 298 的 17.59%）、轮廓系数 0.5251、ARI 0.9216。
+  恒等式断言：Σz² = (n−1)p 精确成立、簇间平方和为正、每簇轮廓按计数加权回到整体均值。
+  门禁 `tests/kmeans_backends.sh` 已进 `make lib-backends`（31 个库，61 条断言）。
+  明说没做的：k-means++ / 多种子重启、GMM、层次聚类、簇稳定性（bootstrap Jaccard）。
 - **`lib/bland.lume` v0.1.0：Bland–Altman 一致性分析**。
   `engine/bland.lume`（208 行）从 CSV 口径搬到纯数接口，调用方只管把两列洗干净、对齐。
   `ba_pairs`（均值轴/差值轴）、`ba_bias`（偏倚 + 配对 t 的 CI）、

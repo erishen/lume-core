@@ -1,0 +1,461 @@
+// kmeans.lume — K-means 聚类（Lloyd 算法，纯数接口，无 IO）。
+//
+// 临床用途：把患者按一组指标（收缩压、血糖、炎症因子……）切成若干表型，
+// 再问「这些表型在结局上不一样吗」。本库只管**切开**，不解释为什么。
+//
+// 口径（与 medical-stats `engine/cluster.lume` 逐位对上）：
+//   ① 特征先 z-score 标准化（**样本** SD，n−1），欧氏距离在标准化尺度上算——
+//      否则收缩压（量级 100+）会把血糖（量级 5）完全压没；
+//   ② 初始簇心**确定性**取前 k 行（不用 k-means++、不用随机种子）：
+//      代价是结果依赖行的顺序，好处是同一份数据每次跑出同一个划分，
+//      报告可复现、三后端可逐字节比对；
+//   ③ Lloyd 迭代：分配 → 重算簇心（各簇均值），最多 max_iter 轮，
+//      分配不再变化即收敛（此时不再重算，簇心与分配已经自洽）；
+//   ④ 空簇：保持上一轮簇心不动（不删簇、不重播种）——k 太大时会出现，
+//      此时 `counts[c]=0`，且轮廓系数对该簇无定义；
+//   ⑤ 簇心同时回**原始尺度**（z·SD+mean），报告里给人看的是原始尺度。
+//
+// 三件容易被误用的东西，写在这里：
+//   - **k 不能由本库选**。肘部法/轮廓系数只是线索，选 k 要结合临床可解释性；
+//   - 轮廓系数要求至少 2 个非空簇，否则 `b`（最近邻簇）不存在，`ok:false`；
+//   - 标准化会让「方差大的指标」权重降低（相对原始尺度），
+//     若临床上一个指标应占更大权重，应在调用前自己缩放过，而不是靠本库。
+
+import "stats.lume" as stats;
+
+export let KMEANS_VERSION = "0.1.0";
+
+// 退化判定：某列 SD 到这个量级就当常数（标准化除 0）。
+let KM_ZERO_SD: float = 1e-12;
+// 轮廓系数里「最近邻簇距离」的初值；正常数据 1e15 一定被更小的均值替换掉。
+let KM_BIG: float = 1e15;
+
+func km_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+func km_dist2(a: float[], b: float[], p: int): float {
+  let s: float = 0.0;
+  for (let j = 0; j < p; j = j + 1) {
+    let d: float = a[j] - b[j];
+    s = s + d * d;
+  }
+  return s;
+}
+
+// 校验行数/列数：rows 是 n×p 的行列表。ragged 直接判坏——
+// 静默按第一行长度算会让越界读在编译后端变成垃圾值。
+func km_shape(rows: float[][]): map {
+  let n: int = len(rows);
+  if (n < 2) {
+    return km_fail("need at least 2 rows", n);
+  }
+  let p: int = len(rows[0]);
+  if (p < 1) {
+    return km_fail("need at least 1 feature", n);
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    if (len(rows[i]) != p) {
+      return km_fail("ragged rows: every row must have the same number of features", n);
+    }
+  }
+  return {"ok": true, "n": n, "p": p};
+}
+
+// z-score 标准化：逐列均值 + 样本 SD（n−1），SD 近 0 的列整体给 0（不是跳过该列）。
+export func km_standardize(rows: float[][]): map {
+  let sh: map = km_shape(rows);
+  if (not get(sh, "ok", false)) {
+    return sh;
+  }
+  let n: int = int(get(sh, "n", 0));
+  let p: int = int(get(sh, "p", 0));
+  let means: float[] = [];
+  let sds: float[] = [];
+  for (let j = 0; j < p; j = j + 1) {
+    let s: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) {
+      s = s + rows[i][j];
+    }
+    let m: float = s / float(n);
+    let ss: float = 0.0;
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      let dv: float = rows[i2][j] - m;
+      ss = ss + dv * dv;
+    }
+    let sd: float = 0.0;
+    if (n >= 2) {
+      sd = sqrt(ss / float(n - 1));
+    }
+    push(means, m);
+    push(sds, sd);
+  }
+  let z: float[][] = [];
+  for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+    let r: float[] = [];
+    for (let j2 = 0; j2 < p; j2 = j2 + 1) {
+      let sd2: float = sds[j2];
+      if (sd2 > KM_ZERO_SD) {
+        push(r, (rows[i3][j2] - means[j2]) / sd2);
+      } else {
+        push(r, 0.0);
+      }
+    }
+    push(z, r);
+  }
+  return {"ok": true, "n": n, "p": p, "means": means, "sds": sds, "z": z};
+}
+
+// 分配每个行到最近簇心（并列取小下标）。
+func km_assign(z: float[][], n: int, p: int, cents: float[][], k: int): int[] {
+  let labels: int[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let bd: float = km_dist2(z[i], cents[0], p);
+    let best: int = 0;
+    for (let c = 1; c < k; c = c + 1) {
+      let s: float = km_dist2(z[i], cents[c], p);
+      if (s < bd) {
+        bd = s;
+        best = c;
+      }
+    }
+    push(labels, best);
+  }
+  return labels;
+}
+
+// 按分配重算簇心；空簇保持原簇心（不删、不重播种）。
+func km_recenter(z: float[][], n: int, p: int, labels: int[], cents: float[][], k: int): float[][] {
+  let members: int[][] = [];
+  for (let c0 = 0; c0 < k; c0 = c0 + 1) {
+    let empty: int[] = [];
+    push(members, empty);
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    push(members[labels[i]], i);
+  }
+  let out: float[][] = [];
+  for (let c = 0; c < k; c = c + 1) {
+    let mem: int[] = members[c];
+    let count: int = len(mem);
+    if (count == 0) {
+      push(out, cents[c]);
+    } else {
+      let row: float[] = [];
+      for (let j = 0; j < p; j = j + 1) {
+        let s: float = 0.0;
+        for (let m = 0; m < count; m = m + 1) {
+          s = s + z[mem[m]][j];
+        }
+        push(row, s / float(count));
+      }
+      push(out, row);
+    }
+  }
+  return out;
+}
+
+// 主入口：标准化 + Lloyd 迭代，返回标签、两套簇心、各簇计数、簇内平方和（inertia）。
+//
+// `converged` 为 false 表示撞到 max_iter 上限（数据里有并列点或 k 偏大时常见）——
+// 报告里要标出来，别假装收敛了。
+export func km_fit(rows: float[][], k: int, max_iter: int): map {
+  let sh: map = km_shape(rows);
+  if (not get(sh, "ok", false)) {
+    return sh;
+  }
+  let n: int = int(get(sh, "n", 0));
+  let p: int = int(get(sh, "p", 0));
+  if (k < 2) {
+    return km_fail("k must be at least 2", n);
+  }
+  if (k > n) {
+    return km_fail("k cannot exceed the number of rows", n);
+  }
+  if (max_iter < 1) {
+    return km_fail("max_iter must be at least 1", n);
+  }
+  let st: map = km_standardize(rows);
+  if (not get(st, "ok", false)) {
+    return st;
+  }
+  let z: float[][] = get(st, "z", []);
+  let means: float[] = get(st, "means", []);
+  let sds: float[] = get(st, "sds", []);
+
+  // 确定性播种：前 k 行
+  let cents: float[][] = [];
+  for (let c0 = 0; c0 < k; c0 = c0 + 1) {
+    push(cents, z[c0]);
+  }
+  let labels: int[] = [];
+  let iters: int = 0;
+  let converged: bool = false;
+  for (let it = 0; it < max_iter; it = it + 1) {
+    let a: int[] = km_assign(z, n, p, cents, k);
+    let same: bool = false;
+    if (it > 0) {
+      same = true;
+      for (let i = 0; i < n; i = i + 1) {
+        if (a[i] != labels[i]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    labels = a;
+    iters = it + 1;
+    if (same) {
+      converged = true;
+      break;
+    }
+    cents = km_recenter(z, n, p, a, cents, k);
+  }
+
+  let inertia: float = 0.0;
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    inertia = inertia + km_dist2(z[i2], cents[labels[i2]], p);
+  }
+  // 数组不能下标赋值（见 Known issues），计数靠扫描而不是累加
+  let counts: int[] = [];
+  for (let c1 = 0; c1 < k; c1 = c1 + 1) {
+    let cnt: int = 0;
+    for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+      if (labels[i3] == c1) { cnt = cnt + 1; }
+    }
+    push(counts, cnt);
+  }
+
+  // 原始尺度簇心（报告用）；标准化尺度的一并给出，便于和轮廓系数对照
+  let raw: float[][] = [];
+  for (let c2 = 0; c2 < k; c2 = c2 + 1) {
+    let r: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      push(r, cents[c2][j] * sds[j] + means[j]);
+    }
+    push(raw, r);
+  }
+
+  return {
+    "ok": true,
+    "n": n,
+    "p": p,
+    "k": k,
+    "labels": labels,
+    "centers_z": cents,
+    "centers_raw": raw,
+    "counts": counts,
+    "inertia": inertia,
+    "iterations": iters,
+    "converged": converged
+  };
+}
+
+// 轮廓系数 s(i) = (b − a)/max(a, b)：a 为同簇平均距离、b 为最近邻簇平均距离。
+// 单样本簇（len=1）的 s 记 0；全同点（den=0）也记 0。
+//
+// 与引擎的差别只有一处、且是**故意**的：引擎在 n>300 时按簇等距抽最多 300 点估算
+// （为了接口响应速度），本库**总是精确计算** O(n²)。数据大到需要抽样时，
+// 抽样策略应该在调用方决定，不该藏在「统计函数」里。
+export func km_silhouette(z: float[][], labels: int[], k: int): map {
+  let n: int = len(z);
+  if (len(labels) != n) {
+    return km_fail("z and labels must have the same length", n);
+  }
+  let p: int = 0;
+  if (n > 0) {
+    p = len(z[0]);
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    let lb: int = labels[i];
+    if (lb < 0 or lb >= k) {
+      return km_fail("label out of range", n);
+    }
+  }
+  let counts: int[] = [];
+  for (let c0 = 0; c0 < k; c0 = c0 + 1) {
+    let cnt: int = 0;
+    for (let i0 = 0; i0 < n; i0 = i0 + 1) {
+      if (labels[i0] == c0) { cnt = cnt + 1; }
+    }
+    push(counts, cnt);
+  }
+  let nonempty: int = 0;
+  for (let c1 = 0; c1 < k; c1 = c1 + 1) {
+    if (counts[c1] > 0) {
+      nonempty = nonempty + 1;
+    }
+  }
+  if (nonempty < 2) {
+    return km_fail("silhouette needs at least 2 non-empty clusters", n);
+  }
+
+  let members: int[][] = [];
+  for (let c2 = 0; c2 < k; c2 = c2 + 1) {
+    let empty: int[] = [];
+    push(members, empty);
+  }
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    push(members[labels[i2]], i2);
+  }
+
+  let svals: float[] = [];
+  let total: float = 0.0;
+  for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+    let ci: int = labels[i3];
+    let myn: int = len(members[ci]);
+    let s: float = 0.0;
+    if (myn > 1) {
+      let a_sum: float = 0.0;
+      for (let m = 0; m < myn; m = m + 1) {
+        let other: int = members[ci][m];
+        if (other != i3) {
+          a_sum = a_sum + sqrt(km_dist2(z[i3], z[other], p));
+        }
+      }
+      let av: float = a_sum / float(myn - 1);
+      let b: float = KM_BIG;
+      for (let oc = 0; oc < k; oc = oc + 1) {
+        if (oc != ci) {
+          let om: int[] = members[oc];
+          let on: int = len(om);
+          if (on > 0) {
+            let b_sum: float = 0.0;
+            for (let bm = 0; bm < on; bm = bm + 1) {
+              b_sum = b_sum + sqrt(km_dist2(z[i3], z[om[bm]], p));
+            }
+            let bavg: float = b_sum / float(on);
+            if (bavg < b) {
+              b = bavg;
+            }
+          }
+        }
+      }
+      let den: float = b;
+      if (av > den) {
+        den = av;
+      }
+      if (den > 0.0) {
+        s = (b - av) / den;
+      }
+    }
+    total = total + s;
+    push(svals, s);
+  }
+
+  let by: float[] = [];
+  for (let c4 = 0; c4 < k; c4 = c4 + 1) {
+    if (counts[c4] > 0) {
+      let csum: float = 0.0;
+      for (let i4 = 0; i4 < n; i4 = i4 + 1) {
+        if (labels[i4] == c4) { csum = csum + svals[i4]; }
+      }
+      push(by, csum / float(counts[c4]));
+    } else {
+      // 空簇没有样本：给 0 会与「真的算出来是 0」混淆，用 counts 一并回传让调用方自己判断。
+      push(by, 0.0);
+    }
+  }
+  return {"ok": true, "n": n, "k": k, "mean": total / float(n), "by_cluster": by, "counts": counts};
+}
+
+// 调整兰德指数（ARI）：两种划分的一致性，对标签置换不变，1 = 完全相同。
+// 用于「聚类出来的表型 vs 已知分组」的对照（ARI 比纯度更稳，不会被大类吃掉）。
+export func km_ari(a: int[], b: int[], k: int): map {
+  let n: int = len(a);
+  if (len(b) != n) {
+    return km_fail("a and b must have the same length", n);
+  }
+  if (n < 2) {
+    return km_fail("ARI needs at least 2 rows", n);
+  }
+  if (k < 2) {
+    return km_fail("k must be at least 2", n);
+  }
+  for (let i1 = 0; i1 < n; i1 = i1 + 1) {
+    if (a[i1] < 0 or a[i1] >= k or b[i1] < 0 or b[i1] >= k) {
+      return km_fail("label out of range", n);
+    }
+  }
+  // 列联表 n_ij：数组不能下标赋值，所以按 (i,j) 直接扫描计数
+  let tab: float[][] = [];
+  for (let i0 = 0; i0 < k; i0 = i0 + 1) {
+    let row: float[] = [];
+    for (let j0 = 0; j0 < k; j0 = j0 + 1) {
+      let cij: float = 0.0;
+      for (let s0 = 0; s0 < n; s0 = s0 + 1) {
+        if (a[s0] == i0 and b[s0] == j0) { cij = cij + 1.0; }
+      }
+      push(row, cij);
+    }
+    push(tab, row);
+  }
+  let nf: float = float(n);
+  let sum_ij: float = 0.0;
+  let sum_a: float = 0.0;
+  let sum_b: float = 0.0;
+  for (let i2 = 0; i2 < k; i2 = i2 + 1) {
+    let rowsum: float = 0.0;
+    for (let j2 = 0; j2 < k; j2 = j2 + 1) {
+      let cij: float = tab[i2][j2];
+      sum_ij = sum_ij + cij * (cij - 1.0) / 2.0;
+      rowsum = rowsum + cij;
+    }
+    sum_a = sum_a + rowsum * (rowsum - 1.0) / 2.0;
+  }
+  for (let j3 = 0; j3 < k; j3 = j3 + 1) {
+    let colsum: float = 0.0;
+    for (let i3 = 0; i3 < k; i3 = i3 + 1) {
+      colsum = colsum + tab[i3][j3];
+    }
+    sum_b = sum_b + colsum * (colsum - 1.0) / 2.0;
+  }
+  let pairs: float = nf * (nf - 1.0) / 2.0;
+  let expected: float = sum_a * sum_b / pairs;
+  let maxidx: float = (sum_a + sum_b) / 2.0;
+  let den: float = maxidx - expected;
+  if (den == 0.0) {
+    // 两种划分都退化成「全在一类」时 ARI 无定义；按惯例记 1（完全一致）。
+    return {"ok": true, "n": n, "k": k, "ari": 1.0};
+  }
+  return {"ok": true, "n": n, "k": k, "ari": (sum_ij - expected) / den};
+}
+
+// 簇内平方和（inertia）的另一种算法：直接按标签和簇心算，用于独立复核 km_fit。
+// 有它才能把「inertia 是不是真的按最终簇心算的」这件事分开验证。
+export func km_inertia(z: float[][], labels: int[], centers_z: float[][]): map {
+  let n: int = len(z);
+  if (len(labels) != n) {
+    return km_fail("z and labels must have the same length", n);
+  }
+  let k: int = len(centers_z);
+  let p: int = 0;
+  if (n > 0) {
+    p = len(z[0]);
+  }
+  let s: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let lb: int = labels[i];
+    if (lb < 0 or lb >= k) {
+      return km_fail("label out of range", n);
+    }
+    s = s + km_dist2(z[i], centers_z[lb], p);
+  }
+  return {"ok": true, "n": n, "inertia": s};
+}
+
+// 总平方和（各维 z 后已标准化，理论值 ≈ n·p）：给「inertia 占总变异多少」当分母。
+export func km_total_ss(z: float[][]): map {
+  let n: int = len(z);
+  if (n < 1) {
+    return km_fail("need at least 1 row", n);
+  }
+  let p: int = len(z[0]);
+  let s: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    for (let j = 0; j < p; j = j + 1) {
+      s = s + z[i][j] * z[i][j];
+    }
+  }
+  return {"ok": true, "n": n, "p": p, "total_ss": s};
+}
