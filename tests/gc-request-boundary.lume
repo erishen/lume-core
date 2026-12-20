@@ -1,0 +1,22 @@
+// 请求边界回收夹具（LUME_GC_REQUEST_BYTES）—— 只有一条路由的服务。
+//
+// /gc 把「本进程累计回收次数」当文本回出去。门禁 tests/gc-request-boundary-gate.sh
+// 用两种配置各打两轮：
+//   阈值 = 1 字节 → 每个请求边界都收一次，第二次读到的计数必须 > 0；
+//   阈值 = 0（关）→ 两个小请求远到不了 gc_threshold（2MB），计数必须还是 0。
+// 正负对照都成立，才说明「按阈值在请求边界回收」真的接上了，而不是被
+// gc_threshold 顺手收了一次。
+//
+// 端口从 argv[0] 取（argv() 只给脚本名之后的参数），避免和别的服务抢固定端口。
+
+let a = argv();
+let port = int(a[0]);
+
+server {
+  host = "127.0.0.1";
+  port = port;
+}
+
+get "/gc", (req) => str(int(vm_stats().gc_collections));
+
+run();

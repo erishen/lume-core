@@ -7,8 +7,11 @@
  *   macOS   mach_task_basic_info.resident_size
  *   Windows GetProcessMemoryInfo.WorkingSetSize
  *
- * gc_request_bytes 是「请求边界的强制回收阈值」，本版本没有实现该机制，
- * 固定报 0（= off）；serve 侧落地后从这里读同一个值。
+ * gc_request_bytes 是「请求边界的强制回收阈值」（LUME_GC_REQUEST_BYTES，默认
+ * 2MB，0 = 关）：serve 循环在每个请求结束时按它兜一次回收。没有请求边界
+ * 的地方（一次性脚本、两条编译后端）这个数没有意义，但仍照配置报出来，
+ * 让调用方看到的是「配置值」而不是「本进程实际用到的值」；真正的差别在
+ * gc_collections 上——没有边界它不会因为请求而涨。
  */
 #include "builtins_internal.h"
 
@@ -67,7 +70,7 @@ static void native_vm_stats(VM *vm, int argc, Value *args, Value *out) {
     map_set(vm, map, "gc_pending_bytes", val_num((double)vm->bytes_allocated));
     map_set(vm, map, "gc_threshold_bytes", val_num((double)vm->gc_threshold));
     map_set(vm, map, "gc_ceiling_bytes", val_num((double)LUME_GC_THRESHOLD_CEILING));
-    map_set(vm, map, "gc_request_bytes", val_num(0.0));
+    map_set(vm, map, "gc_request_bytes", val_num((double)vm->gc_request_bytes));
     map_set(vm, map, "gc_collections", val_num((double)vm->gc_collections));
     vm_pop(vm);
     *out = val_obj(map);

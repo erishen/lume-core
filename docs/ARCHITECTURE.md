@@ -107,6 +107,12 @@ main.c: parse_program ──> type_check_program ──┬──> interp 解释�
 - **值栈即 GC 根**：每个 `eval_expr` 结束正好留一个值在 `vm->stack`；GC
   （mark-sweep）在分配前按 `vm->gc_threshold`（默认 2MB）触发，临时值因此
   都是活跃根。改代码时不得让值"悬空"（先 pop 再分配同类对象）。
+- **请求边界兜底**：serve 循环在每个请求回完、连接已关时看一眼 —— 栈是空的，
+  `call_result` / `server_config` / `routes` / `session_table` 都在根集合里 —— 如果
+  `bytes_allocated` 超过 `LUME_GC_REQUEST_BYTES`（默认 2MB，0 = 关）就立刻回收一次，
+  把峰值压在「一个请求的开销」而不是「积到 `gc_threshold` 的开销」。一次性脚本与两条
+  编译后端没有请求边界。`tests/gc-request-boundary-gate.sh` 用阈值 1 字节把「这个时刻
+  回收是安全的」钉成回归项：服务要能连续应答，计数要随请求涨，关掉时要停在 0。
 - **AST/Type 生命周期 = 进程**：一次性解析、永不 free。
 - **返回展开**：用户函数调用前 push `jmp_buf`，`return`/`?` 传播填
   `vm->call_result` 后 `longjmp` 回 `jump_depth-1`；正常/长跳两条路径都恢复

@@ -117,6 +117,14 @@ static void lume_http_serve_internal(const char *host, long port, int backlog, V
             host, port, (long)lume_getpid());
 
     for (;;) {
+        /* 请求边界回收（LUME_GC_REQUEST_BYTES，默认 2MB，0 = 关）：上一个请求
+         * 已经回完、连接已关，栈是空的，这是唯一「没有半截请求」的时刻。放在
+         * accept 之前而不是响应之后，是因为请求有多个出口（SSE 流式、500、
+         * 正常响应）各自 continue，只有这里能保证每条出口都兜到。
+         * 语义与宿主的 lang/bridge.c 一致：攒下超过阈值的堆就立刻收一次，把
+         * 峰值压在「一个请求的开销」而不是「积到 gc_threshold 的开销」。 */
+        if (vm->gc_request_bytes > 0 && vm->bytes_allocated > vm->gc_request_bytes)
+            gc_collect(vm);
         SockFd cfd = accept(listener, NULL, NULL);
         if (SOCK_BADP(cfd)) {
             if (sock_err() == SOCK_EINTR) continue;
