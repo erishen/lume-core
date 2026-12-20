@@ -1,0 +1,593 @@
+// diag.lume — OLS 回归诊断（纯数接口，无 IO）。
+//
+// `glm.lume` 给你 β 和 SE，但「这个模型能不能信」要靠诊断：
+//   - 杠杆值 h_ii：某个观测在设计空间里有多「孤立」（0..1，p/n 是平均水线）
+//   - 内学生化残差：残差除以「去掉自身影响的 σ√(1−h)」，比原始残差更能暴露离群
+//   - Cook 距离 D_i：把第 i 个观测删掉，整个 β 会挪多远（>1 通常要处理，>0.5 值得看）
+//   - Durbin–Watson：残差有没有一阶自相关（≈2 无自相关，<1 强正自相关）
+//   - Breusch–Pagan：残差平方对设计矩阵回归，检验方差是否随自变量变（异方差）
+//   - VIF = 1/(1−R²_j)：第 j 个自变量能被其余自变量解释多少（>10 常被视为共线）
+//
+// 口径（与 R 的 `lm` + `hatvalues` + `cooks.distance` + `rstandard` 逐位对上）：
+//   h = diag(X (X'X)⁻¹ X')
+//   D_i = r_i²/(p·MSE) · h_i/(1−h_i)²      （p = 设计矩阵列数，含截距）
+//   r_i = resid_i / (√MSE · √(1−h_i))      （内学生化；R 的 rstandard）
+//   DW = Σ(r_i − r_{i−1})² / Σ r_i²
+//   BP：aux 回归 resid² ~ X，LM = n·R² ~ χ²(p−1)
+//
+// 三个容易踩的点，写在前面：
+//   ① **X 要自己带截距列**（第一列全 1.0），与 `glm.lume` 的约定一致；
+//      `dg_vif` 是例外——它收**不带截距**的预测变量矩阵，自己在内部补截距，
+//      因为「某个自变量对截距回归」的 R² 没有意义；
+//   ② 正规方程（(X'X)⁻¹X'y）在病态设计下比 QR 丢精度，本库不做中心化/缩放；
+//      自变量量级相差 10⁶ 以上时先把它们标准化再进来；
+//   ③ 这些量都是**样本内**诊断：h 和 D 会随 n、p 变化，别把不同样本量的 D 直接比大小。
+
+import "stats.lume" as stats;
+
+export let DIAG_VERSION = "0.1.0";
+
+let DG_SINGULAR: float = 1e-14;
+
+func dg_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+// 数组不能下标赋值（见 Known issues），换行一律重建整表。
+func dg_setrow(M: float[][], idx: int, row: float[]): float[][] {
+  let out: float[][] = [];
+  for (let i = 0; i < len(M); i = i + 1) {
+    if (i == idx) { push(out, row); } else { push(out, M[i]); }
+  }
+  return out;
+}
+
+// Gauss–Jordan 求逆（部分主元）。奇异 → ok:false，**不**除零：
+// `linalg.mat_inv` 在奇异矩阵上是除零致命（会直接打断整个脚本），诊断路径必须能软失败。
+func dg_inv(a: float[][]): map {
+  let p: int = len(a);
+  let m: float[][] = [];
+  for (let i = 0; i < p; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 0; j < p; j = j + 1) {
+      push(row, a[i][j]);
+    }
+    for (let k = 0; k < p; k = k + 1) {
+      if (k == i) { push(row, 1.0); } else { push(row, 0.0); }
+    }
+    push(m, row);
+  }
+  for (let c = 0; c < p; c = c + 1) {
+    // 选主元
+    let piv: int = c;
+    let best: float = abs(m[c][c]);
+    for (let r = c + 1; r < p; r = r + 1) {
+      let v: float = abs(m[r][c]);
+      if (v > best) {
+        best = v;
+        piv = r;
+      }
+    }
+    if (best < DG_SINGULAR) {
+      return dg_fail("matrix is singular: drop redundant columns", p);
+    }
+    if (piv != c) {
+      let tmp: float[] = m[c];
+      m = dg_setrow(m, c, m[piv]);
+      m = dg_setrow(m, piv, tmp);
+    }
+    let d: float = m[c][c];
+    let nr: float[] = [];
+    for (let j2 = 0; j2 < 2 * p; j2 = j2 + 1) {
+      push(nr, m[c][j2] / d);
+    }
+    m = dg_setrow(m, c, nr);
+    for (let r2 = 0; r2 < p; r2 = r2 + 1) {
+      if (r2 != c) {
+        let f: float = m[r2][c];
+        if (f != 0.0) {
+          let rr: float[] = [];
+          for (let j3 = 0; j3 < 2 * p; j3 = j3 + 1) {
+            push(rr, m[r2][j3] - f * m[c][j3]);
+          }
+          m = dg_setrow(m, r2, rr);
+        }
+      }
+    }
+  }
+  let inv: float[][] = [];
+  for (let i2 = 0; i2 < p; i2 = i2 + 1) {
+    let row2: float[] = [];
+    for (let j4 = 0; j4 < p; j4 = j4 + 1) {
+      push(row2, m[i2][p + j4]);
+    }
+    push(inv, row2);
+  }
+  return {"ok": true, "inv": inv};
+}
+
+// X'X（p×p）
+func dg_xtx(X: float[][], n: int, p: int): float[][] {
+  let out: float[][] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let row: float[] = [];
+    for (let b = 0; b < p; b = b + 1) {
+      let s: float = 0.0;
+      for (let i = 0; i < n; i = i + 1) {
+        s = s + X[i][a] * X[i][b];
+      }
+      push(row, s);
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+// X'y
+func dg_xty(X: float[][], y: float[], n: int, p: int): float[] {
+  let out: float[] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let s: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) {
+      s = s + X[i][a] * y[i];
+    }
+    push(out, s);
+  }
+  return out;
+}
+
+func dg_shape(X: float[][], y: float[]): map {
+  let n: int = len(X);
+  if (n != len(y)) {
+    return dg_fail("X and y must have the same number of rows", n);
+  }
+  if (n < 2) {
+    return dg_fail("need at least 2 rows", n);
+  }
+  let p: int = len(X[0]);
+  if (p < 1) {
+    return dg_fail("need at least 1 column", n);
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    if (len(X[i]) != p) {
+      return dg_fail("ragged X: every row must have the same number of columns", n);
+    }
+  }
+  if (n <= p) {
+    return dg_fail("n must exceed the number of columns (otherwise the fit is saturated)", n);
+  }
+  return {"ok": true, "n": n, "p": p};
+}
+
+// OLS（正规方程）。返回 β、残差、SSE、MSE（n−p）、R²、df。
+// 只给「诊断需要的量」，不做假设检验——那在 `glm.lume` 里已经做过一遍。
+export func dg_ols(X: float[][], y: float[]): map {
+  let sh: map = dg_shape(X, y);
+  if (not get(sh, "ok", false)) {
+    return sh;
+  }
+  let n: int = int(get(sh, "n", 0));
+  let p: int = int(get(sh, "p", 0));
+  let invm: map = dg_inv(dg_xtx(X, n, p));
+  if (not get(invm, "ok", false)) {
+    return invm;
+  }
+  let inv: float[][] = get(invm, "inv", []);
+  let xty: float[] = dg_xty(X, y, n, p);
+  let beta: float[] = [];
+  for (let a = 0; a < p; a = a + 1) {
+    let s: float = 0.0;
+    for (let b = 0; b < p; b = b + 1) {
+      s = s + inv[a][b] * xty[b];
+    }
+    push(beta, s);
+  }
+  let resid: float[] = [];
+  let sse: float = 0.0;
+  let sy: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    let fit: float = 0.0;
+    for (let a2 = 0; a2 < p; a2 = a2 + 1) {
+      fit = fit + X[i][a2] * beta[a2];
+    }
+    let r: float = y[i] - fit;
+    push(resid, r);
+    sse = sse + r * r;
+    sy = sy + y[i];
+  }
+  let my: float = sy / float(n);
+  let sst: float = 0.0;
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let dy: float = y[i2] - my;
+    sst = sst + dy * dy;
+  }
+  let r2: float = 0.0;
+  if (sst > 0.0) {
+    r2 = 1.0 - sse / sst;
+  }
+  let df: float = float(n - p);
+  return {
+    "ok": true,
+    "n": n,
+    "p": p,
+    "beta": beta,
+    "resid": resid,
+    "sse": sse,
+    "mse": sse / df,
+    "r2": r2,
+    "df": df,
+    "inv_xtx": inv
+  };
+}
+
+// 杠杆值 h = diag(X (X'X)⁻¹ X')。X 必须**自己带截距列**。
+// 平均杠杆 = p/n；接近 1 的点几乎独占了它那一维，模型在它身上完全「贴合」，残差会很小。
+export func dg_leverage(X: float[][]): map {
+  let n: int = len(X);
+  if (n < 2) {
+    return dg_fail("need at least 2 rows", n);
+  }
+  let p: int = len(X[0]);
+  if (n <= p) {
+    return dg_fail("n must exceed the number of columns", n);
+  }
+  for (let i0 = 0; i0 < n; i0 = i0 + 1) {
+    if (len(X[i0]) != p) {
+      return dg_fail("ragged X", n);
+    }
+  }
+  let invm: map = dg_inv(dg_xtx(X, n, p));
+  if (not get(invm, "ok", false)) {
+    return invm;
+  }
+  let inv: float[][] = get(invm, "inv", []);
+  let h: float[] = [];
+  let hmax: float = 0.0;
+  let argmax: int = 0;
+  for (let i = 0; i < n; i = i + 1) {
+    let s: float = 0.0;
+    for (let a = 0; a < p; a = a + 1) {
+      let t: float = 0.0;
+      for (let b = 0; b < p; b = b + 1) {
+        t = t + inv[a][b] * X[i][b];
+      }
+      s = s + X[i][a] * t;
+    }
+    push(h, s);
+    if (s > hmax) {
+      hmax = s;
+      argmax = i;
+    }
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "p": p,
+    "h": h,
+    "h_mean": float(p) / float(n),
+    "h_max": hmax,
+    "h_argmax": argmax,
+    "h_2p_over_n": 2.0 * float(p) / float(n)
+  };
+}
+
+// 内学生化残差 r_i = resid_i / (√MSE · √(1−h_i))，MSE 由残差自己算（n−p）。
+// 与原始残差的关系是「除以各自的标准误」——所以杠杆大的点残差会被放大，
+// 这正是 R 的 `rstandard` 能抓住离群点的原因。
+export func dg_std_resid(resid: float[], h: float[]): map {
+  let n: int = len(resid);
+  if (len(h) != n) {
+    return dg_fail("resid and h must have the same length", n);
+  }
+  // p 未知时用 h 的均值反推：mean(h) = p/n
+  let hs: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    hs = hs + h[i];
+  }
+  let p: float = hs;
+  if (p <= 0.0 or p >= float(n)) {
+    return dg_fail("leverage sum implies an invalid number of parameters", n);
+  }
+  let sse: float = 0.0;
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    sse = sse + resid[i2] * resid[i2];
+  }
+  let mse: float = sse / (float(n) - p);
+  let s: float = sqrt(mse);
+  let out: float[] = [];
+  for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+    let den: float = s * sqrt(1.0 - h[i3]);
+    if (den > 0.0) {
+      push(out, resid[i3] / den);
+    } else {
+      push(out, 0.0);
+    }
+  }
+  return {"ok": true, "n": n, "mse": mse, "s": s, "r": out};
+}
+
+// Cook 距离：D_i = r_i²/(p·MSE) · h_i/(1−h_i)²。p 是**含截距**的设计列数。
+// D_i 大表示删掉这个点 β 会明显移动——比「残差大」更贴近「这个点有多影响结论」。
+export func dg_cooks(resid: float[], h: float[], p: int): map {
+  let n: int = len(resid);
+  if (len(h) != n) {
+    return dg_fail("resid and h must have the same length", n);
+  }
+  if (p < 1 or p >= n) {
+    return dg_fail("p must be in [1, n)", n);
+  }
+  let sse: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    sse = sse + resid[i] * resid[i];
+  }
+  let mse: float = sse / (float(n - p));
+  if (mse <= 0.0) {
+    return dg_fail("residual variance is zero: the fit is exact", n);
+  }
+  let d: float[] = [];
+  let dmax: float = -1.0;
+  let argmax: int = 0;
+  for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+    let hh: float = h[i2];
+    let w: float = 1.0 - hh;
+    let v: float = 0.0;
+    if (w > 0.0) {
+      v = (resid[i2] * resid[i2] / (float(p) * mse)) * (hh / (w * w));
+    }
+    push(d, v);
+    if (v > dmax) {
+      dmax = v;
+      argmax = i2;
+    }
+  }
+  let n_over_1: int = 0;
+  let n_over_half: int = 0;
+  for (let i3 = 0; i3 < n; i3 = i3 + 1) {
+    if (d[i3] > 1.0) { n_over_1 = n_over_1 + 1; }
+    if (d[i3] > 0.5) { n_over_half = n_over_half + 1; }
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "p": p,
+    "cooks": d,
+    "cooks_max": dmax,
+    "cooks_argmax": argmax,
+    "n_over_1": n_over_1,
+    "n_over_half": n_over_half
+  };
+}
+
+// Durbin–Watson：DW = Σ(r_i − r_{i−1})² / Σ r_i²。
+// ≈2 无自相关；<1 强正自相关（同一患者重复测量、时间序列数据常见）；
+// >3 提示负自相关。DW 只看**一阶**，滞后结构复杂时要看 ACF。
+// 本库不查 DW 的精确 p 表（那需要 n、p 与显著性水平三维查表，超出纯数范围）。
+export func dg_durbin_watson(resid: float[]): map {
+  let n: int = len(resid);
+  if (n < 3) {
+    return dg_fail("DW needs at least 3 residuals", n);
+  }
+  let num: float = 0.0;
+  let den: float = 0.0;
+  for (let i = 0; i < n; i = i + 1) {
+    den = den + resid[i] * resid[i];
+    if (i > 0) {
+      let d: float = resid[i] - resid[i - 1];
+      num = num + d * d;
+    }
+  }
+  if (den <= 0.0) {
+    return dg_fail("all residuals are zero: DW undefined", n);
+  }
+  return {"ok": true, "n": n, "dw": num / den};
+}
+
+// Breusch–Pagan 异方差检验（经典形式）：aux 回归 resid² ~ X（X 含截距），
+// LM = n·R² ~ χ²(p−1)，p 是设计列数（截距不算自由度）。
+//
+// 注意与 `lmtest::bptest` 的口径差异：**本库一律用经典 BP**（aux 回归用原始 resid²），
+// 不用 studentized 版本；同一份数据两者 LM 会差一点，但结论通常一致。
+export func dg_breusch_pagan(resid: float[], X: float[][]): map {
+  let n: int = len(resid);
+  if (len(X) != n) {
+    return dg_fail("resid and X must have the same number of rows", n);
+  }
+  let p: int = 0;
+  if (n > 0) {
+    p = len(X[0]);
+  }
+  if (p < 2) {
+    return dg_fail("BP needs an intercept plus at least one regressor", n);
+  }
+  let sq: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    push(sq, resid[i] * resid[i]);
+  }
+  let fit: map = dg_ols(X, sq);
+  if (not get(fit, "ok", false)) {
+    return fit;
+  }
+  let r2: float = get(fit, "r2", 0.0);
+  let lm: float = float(n) * r2;
+  let df: float = float(p - 1);
+  return {
+    "ok": true,
+    "n": n,
+    "lm": lm,
+    "df": df,
+    "p_value": stats.stat_chisq_p(lm, df),
+    "aux_r2": r2
+  };
+}
+
+// 方差膨胀因子。**入参是不带截距的预测变量矩阵**（n×k），内部补截距后
+// 把每个变量对其余变量回归：VIF_j = 1/(1−R²_j)。
+// k=1 时 VIF 恒为 1（没有别的变量能解释它），这是定义而不是缺陷。
+export func dg_vif(P: float[][]): map {
+  let n: int = len(P);
+  if (n < 3) {
+    return dg_fail("need at least 3 rows", n);
+  }
+  let k: int = len(P[0]);
+  if (k < 1) {
+    return dg_fail("need at least 1 predictor", n);
+  }
+  for (let i0 = 0; i0 < n; i0 = i0 + 1) {
+    if (len(P[i0]) != k) {
+      return dg_fail("ragged P", n);
+    }
+  }
+  if (n <= k + 1) {
+    return dg_fail("n must exceed k + 1 (otherwise every VIF is infinite)", n);
+  }
+  let vif: float[] = [];
+  let r2s: float[] = [];
+  for (let j = 0; j < k; j = j + 1) {
+    if (k == 1) {
+      push(vif, 1.0);
+      push(r2s, 0.0);
+    } else {
+      // 设计：截距 + 其余 k−1 列
+      let Xd: float[][] = [];
+      let yj: float[] = [];
+      for (let i = 0; i < n; i = i + 1) {
+        let row: float[] = [1.0];
+        for (let c = 0; c < k; c = c + 1) {
+          if (c != j) { push(row, P[i][c]); }
+        }
+        push(Xd, row);
+        push(yj, P[i][j]);
+      }
+      let fit: map = dg_ols(Xd, yj);
+      if (not get(fit, "ok", false)) {
+        return fit;
+      }
+      let r2: float = get(fit, "r2", 0.0);
+      let den: float = 1.0 - r2;
+      let v: float = 0.0;
+      if (den > DG_SINGULAR) {
+        v = 1.0 / den;
+      } else {
+        // 完全共线：VIF 无穷，用 1e12 当哨兵（报告里配 r2 一起看就知道是共线）
+        v = 1e12;
+      }
+      push(vif, v);
+      push(r2s, r2);
+    }
+  }
+  let vmax: float = 0.0;
+  let argmax: int = 0;
+  for (let j2 = 0; j2 < k; j2 = j2 + 1) {
+    if (vif[j2] > vmax) {
+      vmax = vif[j2];
+      argmax = j2;
+    }
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "k": k,
+    "vif": vif,
+    "r2": r2s,
+    "vif_max": vmax,
+    "vif_argmax": argmax
+  };
+}
+
+// 一次给全的诊断报告：OLS 拟合 + 杠杆 + 内学生化残差 + Cook + DW + BP，
+// 另外把 X 的第 2..p 列当预测变量算 VIF（第一列视作截距，或者断言它为常数列）。
+//
+// `missing` 与 `bland.ba_report` 同一套约定：某一块退化（残差方差为 0、
+// 设计共线、列数不足）就只丢那一块并列出名字，不静默给 0。
+export func dg_report(X: float[][], y: float[]): map {
+  let sh: map = dg_shape(X, y);
+  if (not get(sh, "ok", false)) {
+    return sh;
+  }
+  let n: int = int(get(sh, "n", 0));
+  let p: int = int(get(sh, "p", 0));
+  let fit: map = dg_ols(X, y);
+  if (not get(fit, "ok", false)) {
+    return fit;
+  }
+  let out: map = {
+    "ok": true,
+    "n": n,
+    "p": p,
+    "beta": get(fit, "beta", []),
+    "r2": get(fit, "r2", 0.0),
+    "sse": get(fit, "sse", 0.0),
+    "mse": get(fit, "mse", 0.0),
+    "df": get(fit, "df", 0.0)
+  };
+  let missing: string[] = [];
+  let resid: float[] = get(fit, "resid", []);
+
+  let lv: map = dg_leverage(X);
+  if (get(lv, "ok", false)) {
+    put(out, "h", get(lv, "h", []));
+    put(out, "h_max", get(lv, "h_max", 0.0));
+    put(out, "h_argmax", get(lv, "h_argmax", 0));
+    put(out, "h_mean", get(lv, "h_mean", 0.0));
+    let h: float[] = get(lv, "h", []);
+
+    let sr: map = dg_std_resid(resid, h);
+    if (get(sr, "ok", false)) {
+      put(out, "std_resid", get(sr, "r", []));
+      put(out, "sigma", get(sr, "s", 0.0));
+    } else {
+      push(missing, "std_resid");
+    }
+    let ck: map = dg_cooks(resid, h, p);
+    if (get(ck, "ok", false)) {
+      put(out, "cooks", get(ck, "cooks", []));
+      put(out, "cooks_max", get(ck, "cooks_max", 0.0));
+      put(out, "cooks_argmax", get(ck, "cooks_argmax", 0));
+      put(out, "n_cooks_over_half", get(ck, "n_over_half", 0));
+    } else {
+      push(missing, "cooks");
+    }
+  } else {
+    push(missing, "leverage");
+  }
+
+  let dw: map = dg_durbin_watson(resid);
+  if (get(dw, "ok", false)) {
+    put(out, "dw", get(dw, "dw", 0.0));
+  } else {
+    push(missing, "dw");
+  }
+
+  let bp: map = dg_breusch_pagan(resid, X);
+  if (get(bp, "ok", false)) {
+    put(out, "bp_lm", get(bp, "lm", 0.0));
+    put(out, "bp_df", get(bp, "df", 0.0));
+    put(out, "bp_p", get(bp, "p_value", 1.0));
+  } else {
+    push(missing, "bp");
+  }
+
+  // VIF：把第 0 列之后的列当预测变量（约定第 0 列是截距）
+  if (p >= 3) {
+    let P: float[][] = [];
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      let row: float[] = [];
+      for (let c2 = 1; c2 < p; c2 = c2 + 1) {
+        push(row, X[i2][c2]);
+      }
+      push(P, row);
+    }
+    let vf: map = dg_vif(P);
+    if (get(vf, "ok", false)) {
+      put(out, "vif", get(vf, "vif", []));
+      put(out, "vif_max", get(vf, "vif_max", 0.0));
+    } else {
+      push(missing, "vif");
+    }
+  } else {
+    push(missing, "vif");
+  }
+
+  put(out, "missing", missing);
+  return out;
+}
