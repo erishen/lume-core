@@ -7,6 +7,29 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/pcor.lume` v0.1.0：偏相关 / 半偏相关（控制协变量后的相关）**。
+  引擎 `engine/partial.lume`（250 行，listwise + 自带求逆）的核心搬到纯数接口：
+  `pc_corr`（零阶）、`pc_partial`（偏相关，k 个控制变量）、`pc_semipartial`（半偏）、
+  `pc_from_corr`（直接吃相关矩阵）、`pc_corr_test` / `pc_corr_ci`（t/p 与 Fisher z 区间）。
+  偏相关走**矩逆**（`R` → `P = R⁻¹` → `r = −P_xy/√(P_xx P_yy)`）而不是真的残差回归，
+  省掉一次 OLS；残差路线不进库，只在测试里当独立证据用（`glm` 拟合 x~C、y~C 取
+  `resid_pearson` 再相关，与矩逆对到 1e-12），避免同一件事两份代码各自漂。
+  **半偏踩了两个连续的公式坑，都写进头注与测试**：第一版写 `sr = pr/√P_xx`、
+  第二版改 `sr = pr/√P_yy`（误以为 `S_22 = 1/P_yy`），两边都比 R 的
+  `cor(resid(lm(x~C)), y)` 小 1e-2 量级；数值核对后确认正确关系是**只反 k×k 的 C 块**
+  （Schur 补 `S = A11 − A12·R_CC⁻¹·A21`，`sr = S_12/√S_11`，t 仍用 full 逆的 `P_yy`）。
+  其余口径：`df = n − k − 2` 与 Fisher z 的 `SE = 1/√(n−k−3)` 不是同一个「减」；
+  奇异控制块（常数变量、完全共线）在**求逆前**判掉返回 `ok:false` —— 不用
+  `linalg.mat_inv`，它对奇异矩阵是除零、会打断整个脚本；listwise 把 NaN 与 ≥1e300
+  哨兵都当缺失，`n` 回传实际保留数。
+  锚点：R 4.5.2，n=180 卒中队列（x=MMSE、y=梗死体积、控制 age/edu）；零阶 −0.2367、
+  偏 k=2 −0.2450（t −3.3529、p 9.79e−4、CI −0.3785..−0.1016）、k=3 −0.2618、半偏 −0.2429；
+  另有 `glm(y ~ C + x)` 的 x 系数 t 作第二条交叉验证。
+  门禁 `tests/pcor_backends.sh` 已进 `make lib-backends`（29 个库，70 条断言）。
+  **这条门禁第一次跑就抓到真问题**：数据字面量里整数档被 `%.17g` 写成裸整数
+  （如 `96`），文本 IR 后端把它读成次正规数 `4.7e-322` —— 就是 Known issues ① 那个坑，
+  解释器跑得好好的、后端全绿才对不上；修法是在生成脚本里保证每个数都带小数点。
+  明说没做的：Spearman/Kendall 偏相关、`pc_inv` 的 C 快路径、缺失值多重插补（接 `mi.lume`）。
 - **`lib/subgroup.lume` v0.1.0：亚组分析（亚组内效应 + 交互检验）**。
   引擎 `engine/subgroup.lume`（661 行，走 CSV + encode + regress）里最常被误读的
   一块搬到纯数接口上，一次给两件缺一不可的东西：
