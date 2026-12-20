@@ -1232,7 +1232,7 @@ print-parity: all
 	@chmod +x tests/print_backends.sh && LUME_BIN=./$(TARGET) ./tests/print_backends.sh
 
 lib-backends: all
-	@for s in sci linalg optim pde ml pinn blas dist complex sig graph collide; do \
+	@for s in sci linalg optim pde ml pinn blas dist stats complex sig graph collide; do \
 	  bash tests/$${s}_backends.sh || exit 1; \
 	done
 

@@ -191,6 +191,7 @@ print(sci.SCI_VERSION);                   // 0.7.0
 | `optim.lume` | 0.2.0 | 梯度下降 / 共轭梯度 / 线性规划单纯形 / 黄金分割 / 非线性最小二乘 | `optim_backends.sh` |
 | `pde.lume` | v0.8.0 | 抛物型（1D/2D 热方程、CN、ADI）、双曲型（1D/2D 波动、线性对流、Burgers）、对流扩散（2D 迎风 + 中心扩散）、椭圆型（Poisson 的 Jacobi → SOR → 几何多重网格、Robin 两点边值）；Dirichlet / Neumann / 周期 / Robin 四类边界 | `pde_backends.sh` |
 | `dist.lume` | v0.2.0 | 9 种连续分布的 PDF / CDF / PPF（uniform / normal / exponential / gamma / beta / chi-square / student-t / **F** / lognormal） | `dist_backends.sh` |
+| `stats.lume` | v0.1.0 | 统计推断层（**不重复 C 内建**，只补 §6.7 没有的那一层）：描述统计摘要 `stat_describe`、Sturges 直方图 `stat_histogram`/`stat_histogram_counts`、相关系数与检验 `stat_corr_test`；尾概率 `stat_z_p/stat_t_p/stat_f_p/stat_chisq_p`（直接算尾，χ² 深尾可到 1e-219 不截断）、`stat_t_ppf/stat_z_crit`；区间 `stat_mean_ci`、`stat_prop_ci`（Wilson）、`stat_diff_ci`；检验 `stat_t_test_one/two`（默认 Welch）`/_pooled/stat_t_test_paired/stat_anova`（含 η²）`/stat_chisq_table/stat_chisq_2x2`（默认 Yates）`/stat_fisher_2x2/stat_mann_whitney`；多重比较 `stat_bh`（BH-FDR，并列 p 取最大秩，负数哨兵=不适用）。口径：样本方差（n−1）、分位数 R-7、两样本默认 Welch、2×2 默认 Yates | `stats_backends.sh` |
 | `complex.lume` | v0.1.0 | 复数四则、模/辐角、指数/对数/幂/三角（`[Re, Im]` 表示） | `complex_backends.sh` |
 | `sig.lume` | 0.1.0 | 卷积、FIR、滑动平均、DFT / IDFT、基 2 FFT（`dft`/`idft` 复用 `complex.cmul`） | `sig_backends.sh` |
 | `graph.lume` | 0.1.0 | BFS / DFS、最短路、最小生成树 | `graph_backends.sh` |

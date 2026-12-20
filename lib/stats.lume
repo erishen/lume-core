@@ -1,0 +1,706 @@
+// ════════════════════════════════════════════════════════════════
+// stats.lume — 统计推断层（描述统计打包 / 检验 / 区间估计 / 多重比较）
+// 版本：v0.1.0（2026-12-20）
+//
+// 定位：**不重复 C 内建**。§6.7 已经把描述统计做进了内建
+//      （mean / variance / stddev / median / percentile / covariance /
+//       correlation / skew / kurtosis / rank / spearman）与单样本检验
+//      （z_test / tstat / ttest_p / chisq_stat / chisq_p）。本库补的是
+//      内建**没有**的那一层：成套的检验（两样本 / 配对 / 方差分析 /
+//      列联表 / Fisher 精确 / Mann–Whitney）、区间估计（均值 / 比例 /
+//      差值）、多重比较（BH-FDR）、正态性打包，以及描述统计的一站式摘要。
+//
+// 设计约束（与 lib/ 其他库一致）：
+//   - 纯 .lume，不新增 C 内建；数值内核只用 §6.6/§6.7 的内建
+//     （ibeta / igamma / lgamma / normcdf / norminv / tdist_cdf / percentile…）。
+//   - 三后端逐字节一致（tests/stats_backends.sh 对拍）。
+//   - 列表一律是 `float[]`：**空表/过短不报错**，按「字段存在性即契约」
+//     省略无法定义的量（例如 n<2 时 describe 不给 sd），不塞哨兵值。
+//   - 尾概率一律直接算尾，不用 `1 − CDF`：χ² / F 的 p 常小到 1e-200，
+//     相减会直接截成 0。
+//
+// 口径（写死在文档里，避免下游各写一套）：
+//   - 方差/标准差是**样本**口径（n−1）；
+//   - 分位数是 R-7 / Excel PERCENTILE.INC（委托内建 percentile）；
+//   - 两样本 t 检验默认 **Welch**（不假设等方差）；等方差版本另有函数；
+//   - χ² 的 2×2 默认带 **Yates 连续性校正**（与 R chisq.test 默认一致）；
+//   - BH 的 q 对并列 p 取最大秩（等价 scipy false_discovery_control）。
+// ════════════════════════════════════════════════════════════════
+
+export let STATS_VERSION = "0.1.0";
+
+// ════════════════════════════════════════════════════════════════
+// 一、描述统计
+// ════════════════════════════════════════════════════════════════
+
+export func stat_mean(xs: float[]): float {
+  if (len(xs) == 0) { return 0.0; }
+  return mean(xs);
+}
+
+// 样本方差（n−1）。n<2 时无定义，返回 0.0（describe 里会省略该字段）。
+export func stat_var(xs: float[]): float {
+  if (len(xs) < 2) { return 0.0; }
+  return variance(xs);
+}
+
+export func stat_sd(xs: float[]): float {
+  if (len(xs) < 2) { return 0.0; }
+  return sqrt(variance(xs));
+}
+
+export func stat_median(xs: float[]): float {
+  if (len(xs) == 0) { return 0.0; }
+  return median(xs);
+}
+
+// 分位数（R-7 线性插值）。**入参 p 是分位比例 0–1**（统计惯例）。
+//
+// ⚠️ 内建 `percentile(xs, q)` 的 q 是**百分位 0–100**（tests/quant-refcheck.py
+// 用 p=0/25/50/75/100 钉值，`value_at_risk` 也是先 ×100 再传），与本函数口径
+// 差 100 倍——这是最容易踩的坑（照 SPEC 表写成 q∈(0,1) 会静默算出 1% 分位）。
+// 这里统一换算，调用方只面对 0–1。
+export func stat_quantile(xs: float[], p: float): float {
+  let n: int = len(xs);
+  if (n == 0) { return 0.0; }
+  if (n == 1) { return float(xs[0]); }
+  let pp: float = p;
+  if (pp < 0.0) { pp = 0.0; }
+  if (pp > 1.0) { pp = 1.0; }
+  return percentile(xs, pp * 100.0);
+}
+
+export func stat_iqr(xs: float[]): float {
+  if (len(xs) == 0) { return 0.0; }
+  return stat_quantile(xs, 0.75) - stat_quantile(xs, 0.25);
+}
+
+// 变异系数 σ/μ（μ=0 时无定义 → 省略，不返回 inf）。
+export func stat_cv(xs: float[]): float {
+  let m: float = stat_mean(xs);
+  if (m == 0.0) { return 0.0; }
+  return stat_sd(xs) / m;
+}
+
+// 偏度 / 超额峰度：n<3 时内建会报错，这里先行守卫。
+export func stat_skew(xs: float[]): float {
+  if (len(xs) < 3) { return 0.0; }
+  return skew(xs);
+}
+
+export func stat_kurtosis(xs: float[]): float {
+  if (len(xs) < 3) { return 0.0; }
+  return kurtosis(xs);
+}
+
+// 一站式摘要。字段存在性即契约：
+//   n≥1  → n / mean / median / min / max / q1 / q3
+//   n≥2  → 另有 sd / variance / cv
+//   n≥3  → 另有 skew / kurtosis
+// min/max 用排序副本取，避免依赖内建是否提供 min/max。
+export func stat_describe(xs: float[]): map {
+  let n: int = len(xs);
+  let out: map = { n: n };
+  if (n == 0) { return out; }
+  let s: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(s, float(xs[i])); }
+  s = sort(s);
+  put(out, "mean", stat_mean(xs));
+  put(out, "median", stat_median(xs));
+  put(out, "min", s[0]);
+  put(out, "max", s[n - 1]);
+  put(out, "q1", stat_quantile(xs, 0.25));
+  put(out, "q3", stat_quantile(xs, 0.75));
+  if (n >= 2) {
+    put(out, "sd", stat_sd(xs));
+    put(out, "variance", stat_var(xs));
+    put(out, "cv", stat_cv(xs));
+  }
+  if (n >= 3) {
+    put(out, "skew", stat_skew(xs));
+    put(out, "kurtosis", stat_kurtosis(xs));
+  }
+  return out;
+}
+
+// 分箱内核：把频数 push 进调用方传入的 counts（列表按引用传递），
+// 返回 { start, width } 两个标量。拆出来是因为 `get(map, k, [])` 取回的
+// any 列表在原生后端不能下标（IR 会把元素类型当成 float 发成 list_at_f），
+// 于是另给一个直接返回 `int[]` 的出口 stat_histogram_counts。
+func stat_hist_fill(xs: float[], counts: int[]): map {
+  let n: int = len(xs);
+  if (n == 0) { push(counts, 0); return { start: 0.0, width: 0.0 }; }
+  let s: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(s, float(xs[i])); }
+  s = sort(s);
+  let lo: float = s[0];
+  let hi: float = s[n - 1];
+  if (hi <= lo) { push(counts, n); return { start: lo - 0.5, width: 1.0 }; }
+  let k: int = int(ceil(log(float(n)) / log(2.0))) + 1;
+  if (k < 1) { k = 1; }
+  if (k > 60) { k = 60; }
+  let width: float = (hi - lo) / float(k);
+  let acc: map = {};
+  for (let j = 0; j < n; j = j + 1) {
+    let idx: int = int(floor((s[j] - lo) / width));
+    if (idx >= k) { idx = k - 1; }
+    if (idx < 0) { idx = 0; }
+    put(acc, str(idx), int(get(acc, str(idx), 0)) + 1);
+  }
+  for (let b = 0; b < k; b = b + 1) { push(counts, int(get(acc, str(b), 0))); }
+  return { start: lo, width: width };
+}
+
+// 直方图：Sturges 分箱 k = ⌈log₂n⌉ + 1（夹在 1..60）。
+// 返回 { start, width, counts }。常数列退化为单箱。
+export func stat_histogram(xs: float[]): map {
+  let counts: int[] = [];
+  let meta: map = stat_hist_fill(xs, counts);
+  return { start: get(meta, "start", 0.0), width: get(meta, "width", 0.0), counts: counts };
+}
+
+// 只取频数（`int[]`，可直接下标），给原生后端避免 any 列表下标限制。
+export func stat_histogram_counts(xs: float[]): int[] {
+  let counts: int[] = [];
+  stat_hist_fill(xs, counts);
+  return counts;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 二、相关与依赖
+// ════════════════════════════════════════════════════════════════
+
+// Pearson（委托内建 correlation，joint-Welford；等长校验由内建做）。
+export func stat_pearson(a: float[], b: float[]): float {
+  if (len(a) < 2 || len(a) != len(b)) { return 0.0; }
+  let r: float = correlation(a, b);
+  return r;
+}
+
+// Spearman（委托内建，秩用 rank() 的 1 基平均秩）。
+export func stat_spearman(a: float[], b: float[]): float {
+  if (len(a) < 2 || len(a) != len(b)) { return 0.0; }
+  return spearman(a, b);
+}
+
+export func stat_cov(a: float[], b: float[]): float {
+  if (len(a) < 2 || len(a) != len(b)) { return 0.0; }
+  return covariance(a, b);
+}
+
+// 相关系数 → 双侧 p：t = r·√(n−2)/√(1−r²)，df = n−2（|r|=1 时 p=0）。
+export func stat_r_p(r: float, n: float): float {
+  let rr: float = r;
+  let v: float = n - 2.0;
+  if (v <= 0.0) { return 1.0; }
+  if (rr <= -1.0 || rr >= 1.0) { return 0.0; }
+  let den: float = sqrt(1.0 - rr * rr);
+  if (den < 1e-15) { return 0.0; }
+  return stat_t_p(rr * sqrt(v) / den, v);
+}
+
+// 相关系数一体化：{ r, n, t, df, p }。
+export func stat_corr_test(a: float[], b: float[]): map {
+  let n: int = len(a);
+  let r: float = stat_pearson(a, b);
+  let df: float = float(n) - 2.0;
+  let out: map = { r: r, n: n, df: df };
+  if (df <= 0.0) { return out; }
+  if (r <= -1.0 || r >= 1.0) {
+    put(out, "t", 0.0);
+    put(out, "p", 0.0);
+    return out;
+  }
+  let t: float = r * sqrt(df) / sqrt(1.0 - r * r);
+  put(out, "t", t);
+  put(out, "p", stat_t_p(t, df));
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 三、分布尾概率与临界值
+// ════════════════════════════════════════════════════════════════
+
+// 标准正态双侧 p = 2·Φ(−|z|)。
+export func stat_z_p(z: float): float {
+  return 2.0 * normcdf(0.0 - abs(z));
+}
+
+// t 分布双侧 p = I_{ν/(ν+t²)}(ν/2, 1/2)：直接用不完全 β 取尾，
+// 不走 `2·(1 − tdist_cdf)`，深尾不丢有效数字。
+export func stat_t_p(t: float, df: float): float {
+  if (df <= 0.0) { return 1.0; }
+  return ibeta(df / 2.0, 0.5, df / (df + t * t));
+}
+
+// t 分布单侧上尾 P(T > t)。
+export func stat_t_p_upper(t: float, df: float): float {
+  let half: float = 0.5 * stat_t_p(t, df);
+  if (t >= 0.0) { return half; }
+  return 1.0 - half;
+}
+
+// F 分布上尾 P(F > f) = I_{ν2/(ν2+ν1f)}(ν2/2, ν1/2)。
+// 与 lib/dist 的关系：stat_f_p(f,d1,d2) == 1 − dist.dist_f_cdf(f,d1,d2)，
+// 但深尾（p≈1e-200）只有这个方向算得出来。
+export func stat_f_p(f: float, df1: float, df2: float): float {
+  if (df1 <= 0.0 || df2 <= 0.0) { return 1.0; }
+  if (f <= 0.0) { return 1.0; }
+  return ibeta(df2 / 2.0, df1 / 2.0, df2 / (df2 + df1 * f));
+}
+
+// 正则化上不完全 Γ Q(a,x)。x < a+1 时上尾 ≥ 一半、相减不丢精度，直接
+// 借内建 P；x ≥ a+1 时用 Lentz 连分式直接算 Q（与 Numerical Recipes 同口径），
+// 避免大 χ² 下 `1 − igamma` 被截成 0。
+func stat_gammaq(a: float, x: float): float {
+  if (x <= 0.0) { return 1.0; }
+  if (x < a + 1.0) { return 1.0 - igamma(a, x); }
+  let tiny: float = 1e-300;
+  let b: float = x + 1.0 - a;
+  let c: float = 1.0 / tiny;
+  let d: float = 1.0 / b;
+  let h: float = d;
+  for (let i = 1; i <= 1000; i = i + 1) {
+    let an: float = 0.0 - float(i) * (float(i) - a);
+    b = b + 2.0;
+    d = an * d + b;
+    if (abs(d) < tiny) { d = tiny; }
+    c = b + an / c;
+    if (abs(c) < tiny) { c = tiny; }
+    d = 1.0 / d;
+    let del: float = d * c;
+    h = h * del;
+    if (abs(del - 1.0) < 1e-16) { break; }
+  }
+  return exp(0.0 - x + a * log(x) - lgamma(a)) * h;
+}
+
+// χ² 上尾 p（黄金恒等式：chi2_p(z², 1) == z_p(z)）。
+export func stat_chisq_p(x: float, df: float): float {
+  if (df <= 0.0 || x <= 0.0) { return 1.0; }
+  return stat_gammaq(df / 2.0, x / 2.0);
+}
+
+// t 临界值：解双侧尾概率 stat_t_p(t, df) = tail 的 t ≥ 0。
+// 用途：均值/差值的 CI。上界从 4 起倍增覆盖深尾（tail 很小时分位很大）。
+export func stat_t_ppf(tail: float, df: float): float {
+  let q: float = tail;
+  if (q >= 1.0) { return 0.0; }
+  if (q <= 0.0) { return 999.0; }
+  let lo: float = 0.0;
+  let hi: float = 4.0;
+  for (let g = 0; g < 80; g = g + 1) {
+    if (stat_t_p(hi, df) > q) { hi = hi * 2.0; } else { break; }
+  }
+  for (let it = 0; it < 200; it = it + 1) {
+    let mid: float = 0.5 * (lo + hi);
+    if (stat_t_p(mid, df) > q) { lo = mid; } else { hi = mid; }
+  }
+  return 0.5 * (lo + hi);
+}
+
+// 标准正态临界值（双尾 level → z_{1−level/2}）：n≥30 的 CI 或比例 CI 用。
+export func stat_z_crit(level: float): float {
+  let a: float = (1.0 - level) / 2.0;
+  if (a <= 0.0) { return 0.0; }
+  if (a >= 0.5) { return 0.0; }
+  return 0.0 - norminv(a);
+}
+
+// ════════════════════════════════════════════════════════════════
+// 四、区间估计
+// ════════════════════════════════════════════════════════════════
+
+// 均值的 t 区间：mean ± t_{1−α/2, n−1} · s/√n。
+export func stat_mean_ci(xs: float[], level: float): map {
+  let n: int = len(xs);
+  let out: map = { n: n, level: level };
+  if (n < 2) { return out; }
+  let m: float = stat_mean(xs);
+  let sd: float = stat_sd(xs);
+  let se: float = sd / sqrt(float(n));
+  let df: float = float(n) - 1.0;
+  let tc: float = stat_t_ppf(1.0 - level, df);
+  put(out, "mean", m);
+  put(out, "se", se);
+  put(out, "df", df);
+  put(out, "t", tc);
+  put(out, "lo", m - tc * se);
+  put(out, "hi", m + tc * se);
+  return out;
+}
+
+// 比例的 Wilson 区间（比 Wald 在小样本/极端比例下稳，医学惯例）。
+export func stat_prop_ci(k: float, n: float, level: float): map {
+  let out: map = { k: k, n: n, level: level };
+  if (n <= 0.0) { return out; }
+  let p: float = k / n;
+  let z: float = stat_z_crit(level);
+  let z2: float = z * z;
+  let den: float = 1.0 + z2 / n;
+  let center: float = (p + z2 / (2.0 * n)) / den;
+  let half: float = z / den * sqrt(p * (1.0 - p) / n + z2 / (4.0 * n * n));
+  put(out, "p", p);
+  put(out, "lo", center - half);
+  put(out, "hi", center + half);
+  return out;
+}
+
+// 两独立样本均值差的 Welch 区间：diff ± t_{1−α/2, df_welch} · SE。
+export func stat_diff_ci(a: float[], b: float[], level: float): map {
+  let n1: float = float(len(a));
+  let n2: float = float(len(b));
+  let out: map = { n1: n1, n2: n2, level: level };
+  if (n1 < 2.0 || n2 < 2.0) { return out; }
+  let m1: float = stat_mean(a);
+  let m2: float = stat_mean(b);
+  let v1: float = stat_var(a) / n1;
+  let v2: float = stat_var(b) / n2;
+  let se: float = sqrt(v1 + v2);
+  let df: float = (v1 + v2) * (v1 + v2) / (v1 * v1 / (n1 - 1.0) + v2 * v2 / (n2 - 1.0));
+  let tc: float = stat_t_ppf(1.0 - level, df);
+  put(out, "diff", m1 - m2);
+  put(out, "se", se);
+  put(out, "df", df);
+  put(out, "t", tc);
+  put(out, "lo", (m1 - m2) - tc * se);
+  put(out, "hi", (m1 - m2) + tc * se);
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 五、检验
+// ════════════════════════════════════════════════════════════════
+
+// 单样本 t 检验。{ n, mean, sd, se, df, t, p, ci_lo, ci_hi }
+export func stat_t_test_one(xs: float[], mu0: float): map {
+  let n: int = len(xs);
+  let out: map = { n: n, mu0: mu0 };
+  if (n < 2) { return out; }
+  let m: float = stat_mean(xs);
+  let sd: float = stat_sd(xs);
+  let se: float = sd / sqrt(float(n));
+  let df: float = float(n) - 1.0;
+  let t: float = se > 0.0 ? (m - mu0) / se : 0.0;
+  let tc: float = stat_t_ppf(0.05, df);
+  put(out, "mean", m);
+  put(out, "sd", sd);
+  put(out, "se", se);
+  put(out, "df", df);
+  put(out, "t", t);
+  put(out, "p", stat_t_p(t, df));
+  put(out, "ci_lo", m - tc * se);
+  put(out, "ci_hi", m + tc * se);
+  return out;
+}
+
+// 两独立样本 Welch t（默认，不假设等方差）。
+// { n1, n2, mean1, mean2, diff, se, df, t, p }
+export func stat_t_test_two(a: float[], b: float[]): map {
+  let n1: float = float(len(a));
+  let n2: float = float(len(b));
+  let out: map = { n1: n1, n2: n2 };
+  if (n1 < 2.0 || n2 < 2.0) { return out; }
+  let m1: float = stat_mean(a);
+  let m2: float = stat_mean(b);
+  let v1: float = stat_var(a) / n1;
+  let v2: float = stat_var(b) / n2;
+  let se: float = sqrt(v1 + v2);
+  let df: float = (v1 + v2) * (v1 + v2) / (v1 * v1 / (n1 - 1.0) + v2 * v2 / (n2 - 1.0));
+  let t: float = se > 0.0 ? (m1 - m2) / se : 0.0;
+  put(out, "mean1", m1);
+  put(out, "mean2", m2);
+  put(out, "diff", m1 - m2);
+  put(out, "se", se);
+  put(out, "df", df);
+  put(out, "t", t);
+  put(out, "p", stat_t_p(t, df));
+  return out;
+}
+
+// 两独立样本等方差 t（Student）。只在确知等方差时用，否则用 Welch。
+export func stat_t_test_two_pooled(a: float[], b: float[]): map {
+  let n1: float = float(len(a));
+  let n2: float = float(len(b));
+  let out: map = { n1: n1, n2: n2 };
+  if (n1 < 2.0 || n2 < 2.0) { return out; }
+  let m1: float = stat_mean(a);
+  let m2: float = stat_mean(b);
+  let v1: float = stat_var(a);
+  let v2: float = stat_var(b);
+  let df: float = n1 + n2 - 2.0;
+  let sp2: float = ((n1 - 1.0) * v1 + (n2 - 1.0) * v2) / df;
+  let se: float = sqrt(sp2 * (1.0 / n1 + 1.0 / n2));
+  let t: float = se > 0.0 ? (m1 - m2) / se : 0.0;
+  put(out, "mean1", m1);
+  put(out, "mean2", m2);
+  put(out, "diff", m1 - m2);
+  put(out, "se", se);
+  put(out, "df", df);
+  put(out, "t", t);
+  put(out, "p", stat_t_p(t, df));
+  return out;
+}
+
+// 配对 t：对差值做单样本检验（要求等长；不等长按较短截断）。
+export func stat_t_test_paired(a: float[], b: float[]): map {
+  let n: int = len(a);
+  if (len(b) < n) { n = len(b); }
+  let out: map = { n: n };
+  if (n < 2) { return out; }
+  let d: float[] = [];
+  for (let i = 0; i < n; i = i + 1) { push(d, float(a[i]) - float(b[i])); }
+  let r: map = stat_t_test_one(d, 0.0);
+  put(out, "mean_diff", get(r, "mean", 0.0));
+  put(out, "sd_diff", get(r, "sd", 0.0));
+  put(out, "se", get(r, "se", 0.0));
+  put(out, "df", get(r, "df", 0.0));
+  put(out, "t", get(r, "t", 0.0));
+  put(out, "p", get(r, "p", 1.0));
+  return out;
+}
+
+// 单因素方差分析。groups 为若干组的观测值（组内 n_i 可不等）。
+// { k, n, F, df1, df2, p, ss_between, ss_within, ms_between, ms_within,
+//   eta2, groups: [{ n, mean, sd }] }
+export func stat_anova(groups: float[][]): map {
+  let k: int = len(groups);
+  let out: map = { k: k };
+  if (k < 2) { return out; }
+  let n: int = 0;
+  let grand: float = 0.0;
+  for (let i = 0; i < k; i = i + 1) {
+    n = n + len(groups[i]);
+    for (let j = 0; j < len(groups[i]); j = j + 1) { grand = grand + float(groups[i][j]); }
+  }
+  if (n == 0) { return out; }
+  grand = grand / float(n);
+  let ssb: float = 0.0;
+  let ssw: float = 0.0;
+  let desc: map[] = [];
+  for (let g = 0; g < k; g = g + 1) {
+    let m: float = stat_mean(groups[g]);
+    ssb = ssb + float(len(groups[g])) * (m - grand) * (m - grand);
+    for (let q = 0; q < len(groups[g]); q = q + 1) {
+      let e: float = float(groups[g][q]) - m;
+      ssw = ssw + e * e;
+    }
+    push(desc, { n: len(groups[g]), mean: m, sd: stat_sd(groups[g]) });
+  }
+  let df1: float = float(k) - 1.0;
+  let df2: float = float(n) - float(k);
+  put(out, "n", n);
+  put(out, "df1", df1);
+  put(out, "df2", df2);
+  put(out, "ss_between", ssb);
+  put(out, "ss_within", ssw);
+  put(out, "groups", desc);
+  if (df2 <= 0.0 || ssw <= 0.0) { return out; }
+  let msb: float = ssb / df1;
+  let msw: float = ssw / df2;
+  let f: float = msb / msw;
+  put(out, "ms_between", msb);
+  put(out, "ms_within", msw);
+  put(out, "F", f);
+  put(out, "p", stat_f_p(f, df1, df2));
+  put(out, "eta2", ssb / (ssb + ssw));
+  return out;
+}
+
+// 列联表 χ²（rows × cols，期望频数由边际算）。
+// { rows, cols, chi2, df, p, min_expected, reliable, total }
+// reliable = min_expected ≥ 5（低于此值时 χ² 近似不可靠，提示改用 Fisher）。
+export func stat_chisq_table(table: float[][]): map {
+  let r: int = len(table);
+  let out: map = { rows: r };
+  if (r < 2) { return out; }
+  let c: int = len(table[0]);
+  out = put(out, "cols", c);
+  if (c < 2) { return out; }
+  let row_sum: float[] = [];
+  let col_sum: float[] = [];
+  for (let i = 0; i < r; i = i + 1) { push(row_sum, 0.0); }
+  for (let j = 0; j < c; j = j + 1) { push(col_sum, 0.0); }
+  let total: float = 0.0;
+  for (let i2 = 0; i2 < r; i2 = i2 + 1) {
+    for (let j2 = 0; j2 < c; j2 = j2 + 1) {
+      // 注意：这里必须直接下标 typed 参数。原生后端把 `get(get(t,i,[]),j,0.0)`
+      // 的内层结果发成 i64 句柄又按 i8* 传，clang 直接报 list_at_f 类型不符。
+      let v: float = float(table[i2][j2]);
+      row_sum = replace_at(row_sum, i2, row_sum[i2] + v);
+      col_sum = replace_at(col_sum, j2, col_sum[j2] + v);
+      total = total + v;
+    }
+  }
+  if (total <= 0.0) { return out; }
+  let chi2: float = 0.0;
+  let min_e: float = 1e300;
+  for (let i3 = 0; i3 < r; i3 = i3 + 1) {
+    for (let j3 = 0; j3 < c; j3 = j3 + 1) {
+      let e: float = row_sum[i3] * col_sum[j3] / total;
+      if (e > 0.0 && e < min_e) { min_e = e; }
+      if (e > 0.0) {
+        let o: float = float(table[i3][j3]);
+        chi2 = chi2 + (o - e) * (o - e) / e;
+      }
+    }
+  }
+  let df: float = float((r - 1) * (c - 1));
+  put(out, "total", total);
+  put(out, "chi2", chi2);
+  put(out, "df", df);
+  put(out, "p", stat_chisq_p(chi2, df));
+  put(out, "min_expected", min_e);
+  put(out, "reliable", min_e >= 5.0);
+  return out;
+}
+
+// 2×2 列联表方便入口：yates 为真时做连续性校正（与 R chisq.test 默认一致）。
+export func stat_chisq_2x2(a: float, b: float, c: float, d: float, yates: bool): map {
+  let t1: float[] = [a, b];
+  let t2: float[] = [c, d];
+  let table: float[][] = [t1, t2];
+  let base: map = stat_chisq_table(table);
+  let n: float = a + b + c + d;
+  let out: map = { n: n, raw_chi2: get(base, "chi2", 0.0) };
+  let den: float = (a + b) * (c + d) * (a + c) * (b + d);
+  if (n <= 0.0 || den <= 0.0) { return out; }
+  let ad: float = a * d - b * c;
+  let chi2: float = get(base, "chi2", 0.0);
+  if (yates) {
+    let diff: float = abs(ad) - n / 2.0;
+    if (diff < 0.0) { diff = 0.0; }
+    chi2 = n * diff * diff / den;
+  }
+  put(out, "chi2", chi2);
+  put(out, "df", 1.0);
+  put(out, "p", stat_chisq_p(chi2, 1.0));
+  put(out, "min_expected", get(base, "min_expected", 0.0));
+  put(out, "yates", yates);
+  return out;
+}
+
+// Fisher 精确检验（2×2，双尾）：按超几何概率把「不比观测表更可能」的表全加起来。
+// 小期望频数（<5）时用它替代 χ²。返回 { p, odds_ratio }。
+export func stat_fisher_2x2(a: float, b: float, c: float, d: float): map {
+  let n: float = a + b + c + d;
+  let r1: float = a + b;
+  let c1: float = a + c;
+  let out: map = { n: n };
+  if (n <= 0.0) { return out; }
+  let num: float = lgamma(r1 + 1.0) + lgamma(n - r1 + 1.0) + lgamma(c1 + 1.0) + lgamma(n - c1 + 1.0);
+  // x 的取值域：max(0, r1+c1−n) ≤ x ≤ min(r1, c1)
+  let lo: float = 0.0;
+  if (r1 + c1 - n > 0.0) { lo = r1 + c1 - n; }
+  let hi: float = r1;
+  if (c1 < hi) { hi = c1; }
+  let log_fact: float[] = [];
+  for (let i = 0; i <= int(n); i = i + 1) { push(log_fact, lgamma(float(i) + 1.0)); }
+  // 超几何概率 P(x) = r1!(n−r1)!c1!(n−c1)! / (n!·x!(r1−x)!(c1−x)!(n−r1−c1+x)!)
+  let obs_log: float = num - log_fact[int(n)] - log_fact[int(a)] - log_fact[int(b)]
+                       - log_fact[int(c)] - log_fact[int(d)];
+  let obs_p: float = exp(obs_log);
+  let p: float = 0.0;
+  for (let x = int(lo); x <= int(hi); x = x + 1) {
+    let y: int = int(r1) - x;
+    let z: int = int(c1) - x;
+    let w: int = int(n) - x - y - z;
+    if (y < 0 || z < 0 || w < 0) { continue; }
+    let lp: float = num - log_fact[int(n)] - log_fact[x] - log_fact[y] - log_fact[z] - log_fact[w];
+    let px: float = exp(lp);
+    if (px <= obs_p * (1.0 + 1e-7)) { p = p + px; }
+  }
+  if (p > 1.0) { p = 1.0; }
+  put(out, "p", p);
+  if (b * c > 0.0) { put(out, "odds_ratio", a * d / (b * c)); }
+  return out;
+}
+
+// Mann–Whitney U（Wilcoxon 秩和）双尾，正态近似 + 并列校正。
+// { n1, n2, u, z, p }；u 取第一组对应的 U₁，p 与取哪组无关。
+export func stat_mann_whitney(a: float[], b: float[]): map {
+  let n1: float = float(len(a));
+  let n2: float = float(len(b));
+  let out: map = { n1: n1, n2: n2 };
+  if (n1 < 1.0 || n2 < 1.0) { return out; }
+  let all: float[] = [];
+  for (let i = 0; i < len(a); i = i + 1) { push(all, float(a[i])); }
+  for (let j = 0; j < len(b); j = j + 1) { push(all, float(b[j])); }
+  let rk: float[] = rank(all);
+  let r1: float = 0.0;
+  for (let k = 0; k < len(a); k = k + 1) { r1 = r1 + rk[k]; }
+  let n: float = n1 + n2;
+  let u: float = r1 - n1 * (n1 + 1.0) / 2.0;
+  let mu: float = n1 * n2 / 2.0;
+  // 并列校正：Σ(t³−t) 用排序后逐段统计
+  let s: float[] = [];
+  for (let m = 0; m < len(all); m = m + 1) { push(s, all[m]); }
+  s = sort(s);
+  let tie_sum: float = 0.0;
+  let run: float = 1.0;
+  for (let t = 1; t < len(s); t = t + 1) {
+    if (s[t] == s[t - 1]) { run = run + 1.0; } else {
+      tie_sum = tie_sum + run * run * run - run;
+      run = 1.0;
+    }
+  }
+  tie_sum = tie_sum + run * run * run - run;
+  let var_u: float = n1 * n2 / 12.0 * ((n + 1.0) - tie_sum / (n * (n - 1.0)));
+  put(out, "u", u);
+  if (var_u <= 0.0) { return out; }
+  let z: float = (u - mu) / sqrt(var_u);
+  put(out, "z", z);
+  put(out, "p", stat_z_p(z));
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 六、多重比较
+// ════════════════════════════════════════════════════════════════
+
+// 就地替换（列表无下标赋值）。
+func replace_at(xs: float[], i: int, v: float): float[] {
+  let out: float[] = [];
+  for (let k = 0; k < len(xs); k = k + 1) {
+    if (k == i) { push(out, v); } else { push(out, xs[k]); }
+  }
+  return out;
+}
+
+// Benjamini–Hochberg FDR：q_(i) = min_{j≥i} [m·p_(j)/j]，截到 1。
+// **负数表示「不适用」**（例如被跳过的检验），原样透传：float[] 里放不了 null，
+// 用负值做哨兵比引入 any 列表更稳（三后端都没有 any 的静态形状）。
+// 并列 p 取最大秩的 q，等价 scipy.stats.false_discovery_control(method="bh")。
+export func stat_bh(ps: float[]): float[] {
+  let m: int = 0;
+  let vals: float[] = [];
+  for (let i = 0; i < len(ps); i = i + 1) {
+    if (float(ps[i]) >= 0.0) { push(vals, float(ps[i])); m = m + 1; }
+  }
+  let out: float[] = [];
+  for (let z = 0; z < len(ps); z = z + 1) { push(out, float(ps[z])); }
+  if (m == 0) { return out; }
+  let sorted: float[] = [];
+  for (let v = 0; v < len(vals); v = v + 1) { push(sorted, vals[v]); }
+  sorted = sort(sorted);
+  // q_at[m-1-k] = 有序位置 k 的 BH q（从右往左跑单调 min）
+  let q_at: float[] = [];
+  let running: float = 2.0;
+  for (let k = m - 1; k >= 0; k = k - 1) {
+    let cand: float = float(m) * sorted[k] / float(k + 1);
+    if (cand < running) { running = cand; }
+    if (running > 1.0) { running = 1.0; }
+    push(q_at, running);
+  }
+  for (let i2 = 0; i2 < len(ps); i2 = i2 + 1) {
+    if (float(ps[i2]) >= 0.0) {
+      let pv: float = float(ps[i2]);
+      let last: int = 0;
+      for (let j2 = 0; j2 < m; j2 = j2 + 1) {
+        if (sorted[j2] == pv) { last = j2; }
+      }
+      out = replace_at(out, i2, q_at[m - 1 - last]);
+    }
+  }
+  return out;
+}
