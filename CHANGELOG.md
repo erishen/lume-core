@@ -7,6 +7,23 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/freq.lume` v0.1.0：分类列频次、列联表与 χ² 前提检查**。
+  `qc.lume` / `shape.lume` 管连续变量，分类变量一直只有 `stats` 里那份列联表 χ²。
+  本库补 `fq_counts`（计数/占比/众数/熵）、`fq_table`（交叉计数 + 边际）、
+  `fq_crosstab`（χ² + Cochran 前提检查）。
+  最值得记的是第三件的立场：R 的 `chisq.test` 在期望频数太小时只给一句 warning，
+  跑完就看不见了。本库把它变成返回值里的 `verdict`（ok / caution / invalid）与
+  `fisher_advised`，并说明 `caution` 不是「放心用」而是「结论要打折」。
+  另外两处口径：χ² 不做连续性校正（对齐 `correct=FALSE`，2×2 请走 `stat_chisq_2x2`）；
+  频次表必须给码表大小 `k`，这样「某结局组 0 例」才会保留成 0 计数而不是消失。
+  锚点（R 4.5.2）：n=200 的 4×2 表 χ² 44.270846195426991（p 1.32e−09，最小期望 6.09，ok）；
+  sparse 3×3（n=9）最小期望 0.2222、4 格 <1 → invalid；
+  caution 3×3（n=87）χ² 13.735350105468951、最小期望 4.9655、11.1% → caution；
+  2×2 [[30,10],[12,25]] χ² 14.047297297297304（无 Yates）并对 Yates 值 12.3829 做差异断言。
+  恒等式：占比和 1、计数和 n、h_norm = H/ln k ≤ 1、边际和 = n、转置不变、
+  与 `stats.stat_chisq_table` 逐位一致、零列 → invalid。
+  明说没做的：Fisher 精确与 Fisher–Freeman–Halton、Cramér's V、多重比较校正。
+  门禁 `tests/freq_backends.sh` 已进 `make lib-backends`（36 个库，88 条断言）。
 - **`lib/shape.lume` v0.1.0：分布形状（偏度 / 峰度 / Jarque–Bera / 直方图）**。
   mean 和 sd 不描述对称性，而 t 检验、正态 CI、Pearson 相关都默认对称。
   本库补上偏度 G1（无偏 + 偏倚两版）、峰度 G2、JB 联合检验与等宽直方图。

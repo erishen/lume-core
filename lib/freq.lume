@@ -1,0 +1,231 @@
+// freq.lume — 分类列的频次与列联表（纯数接口，无 IO）。
+//
+// 连续变量交给 `qc.lume` / `shape.lume`，分类变量要的是另外三件事：
+//   ① 频次表   每个水平的计数、占比、众数，以及「分布有多散」的熵
+//   ② 列联表   两个分类变量的交叉计数与边际
+//   ③ 卡方能不能用 —— 这一条比 χ² 的 p 值本身重要得多
+// 前两件是描述，第三件是**前提检查**：期望频数太小的格子会让 χ² 的 p 值失去意义，
+// 而报错信息往往只是一句 warning，跑完就看不见了。
+//
+// 设计：分类变量用**非负整数编码**（0..k−1）进出，不用字符串——
+// 字符串的切分、去空白、大小写归并属于 CSV 层，纯数层只认码值。
+// 码值到标签的映射（"0 = 轻度"）由调用方保存。
+//
+// 口径：
+//   - `fq_counts` 的 `pct` 以 **n = 有效码值个数** 为分母（分母不含缺失，缺失要调用方先剔）；
+//     `entropy` 是自然对数（nats）：H = −Σ p·ln p，`h_max = ln k`，`h_norm = H/h_max`；
+//     k = 1 时 H = 0、h_max = 0，`h_norm` 给 0（不是 0/0 的 NaN）。
+//   - `fq_crosstab` 的 χ² **不做连续性校正**，与 `chisq.test(correct = FALSE)` 对齐。
+//     2×2 想按 R 的默认做 Yates 校正，请直接用 `stats.stat_chisq_2x2(a, b, c, d, true)`；
+//     本库只负责「4×2 / 3×3 这类表」和前提检查。
+//   - 判据用 Cochran 的经验规则：
+//       verdict = "ok"       所有格子期望 ≥ 5
+//       verdict = "caution"  有格子 < 5，但 ① 没有格子 < 1 且 ② < 5 的格子 ≤ 20%
+//       verdict = "invalid"  有格子 < 1，或 < 5 的格子 > 20%
+//     `caution` 不是「可以放心用」：它是「结论要打折、最好报个精确法或合并类别」。
+//     2×2 的惯例更严：任何格子 < 5 就该走 Fisher，所以额外给 `fisher_advised`。
+//   - **不要把 p 值当成「有关系」的证据强度**：χ² 只答「有没有关联」，
+//     关联有多大要看效应量（Cramér's V、OR/RR），那不在本库。
+
+import "stats.lume" as stats;
+
+export let FREQ_VERSION = "0.1.0";
+
+func fq_fail(reason: string, n: int): map {
+  return {"ok": false, "reason": reason, "n": n};
+}
+
+func fq_ok(m: map): bool {
+  return get(m, "ok", false);
+}
+
+// 码值越界检查（逐个来，避免把整列扫描写两遍）。
+func fq_codes_ok(codes: int[], k: int): bool {
+  for (c in codes) {
+    let v: int = int(c);
+    if (v < 0 or v >= k) { return false; }
+  }
+  return true;
+}
+
+// 单列频次表：计数 / 占比 / 众数 / 熵。
+//
+// `k` 是**码表大小**（0..k−1），不是实际出现的水平数：
+// 给了 k 才能把「从来没出现的水平」保留成 0 计数——这在做表时是必须的，
+// 否则「某结局组 0 例」会直接消失，而那个 0 恰恰是最有信息量的格子。
+export func fq_counts(codes: int[], k: int): map {
+  let n: int = len(codes);
+  if (k < 1) { return fq_fail("k must be at least 1", n); }
+  if (n == 0) { return fq_fail("need at least 1 code", n); }
+  if (not fq_codes_ok(codes, k)) {
+    return fq_fail("codes must lie in [0, k)", n);
+  }
+  let counts: int[] = [];
+  for (let j = 0; j < k; j = j + 1) {
+    let c: int = 0;
+    for (x in codes) {
+      if (int(x) == j) { c = c + 1; }
+    }
+    push(counts, c);
+  }
+  let nf: float = float(n);
+  let pct: float[] = [];
+  let h: float = 0.0;
+  let used: int = 0;
+  for (y in counts) {
+    let ci: int = int(y);
+    let p: float = float(ci) / nf;
+    push(pct, p);
+    if (ci > 0) {
+      used = used + 1;
+      h = h - p * log(p);
+    }
+  }
+  let mode: int = 0;
+  let mode_count: int = 0;
+  for (let m = 0; m < k; m = m + 1) {
+    if (counts[m] > mode_count) {
+      mode_count = counts[m];
+      mode = m;
+    }
+  }
+  let hmax: float = 0.0;
+  let hnorm: float = 0.0;
+  if (k > 1) {
+    hmax = log(float(k));
+    hnorm = h / hmax;
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "k": k,
+    "counts": counts,
+    "pct": pct,
+    "mode": mode,
+    "mode_count": mode_count,
+    "levels_used": used,
+    "entropy": h,
+    "h_max": hmax,
+    "h_norm": hnorm,
+  };
+}
+
+// 两列交叉计数（行 = a，列 = b），返回计数矩阵与边际。
+// 矩阵是行优先 `float[][]`，直接可以喂给 `stats.stat_chisq_table`。
+export func fq_table(a: int[], b: int[], ka: int, kb: int): map {
+  let n: int = len(a);
+  if (len(b) != n) {
+    return fq_fail("a and b must have the same length", n);
+  }
+  if (n == 0) { return fq_fail("need at least 1 observation", n); }
+  if (ka < 2 or kb < 2) { return fq_fail("ka and kb must both be at least 2", n); }
+  if (not fq_codes_ok(a, ka)) { return fq_fail("codes in a must lie in [0, ka)", n); }
+  if (not fq_codes_ok(b, kb)) { return fq_fail("codes in b must lie in [0, kb)", n); }
+  let row_tot: int[] = [];
+  let col_tot: int[] = [];
+  for (let i0 = 0; i0 < ka; i0 = i0 + 1) { push(row_tot, 0); }
+  for (let j0 = 0; j0 < kb; j0 = j0 + 1) { push(col_tot, 0); }
+  let table: float[][] = [];
+  for (let i = 0; i < ka; i = i + 1) {
+    let row: float[] = [];
+    let rsum: int = 0;
+    for (let j = 0; j < kb; j = j + 1) {
+      let c: int = 0;
+      for (let t = 0; t < n; t = t + 1) {
+        if (int(a[t]) == i and int(b[t]) == j) { c = c + 1; }
+      }
+      push(row, float(c));
+      rsum = rsum + c;
+      col_tot = fq_set(col_tot, j, col_tot[j] + c);
+    }
+    push(table, row);
+    row_tot = fq_set(row_tot, i, rsum);
+  }
+  return {
+    "ok": true,
+    "n": n,
+    "ka": ka,
+    "kb": kb,
+    "table": table,
+    "row_totals": row_tot,
+    "col_totals": col_tot,
+  };
+}
+
+// int 数组「重建式」赋值（数组不支持下标赋值，见编译口径）。
+func fq_set(xs: int[], at: int, v: int): int[] {
+  let out: int[] = [];
+  for (let i = 0; i < len(xs); i = i + 1) {
+    if (i == at) { push(out, v); } else { push(out, xs[i]); }
+  }
+  return out;
+}
+
+// 交叉表 + χ² + **前提检查**。
+//
+// `verdict` / `note` 是重点，不是 chi2：
+//   ok      所有格子期望 ≥ 5，χ² 近似可用
+//   caution 有格子 < 5 但满足 Cochran 规则（无 <1、<5 不超过 20%）→ 结论要打折
+//   invalid 有格子 < 1 或 <5 超过 20% → χ² 的 p 值不可解释，改精确法/合并类别
+// 2×2 且任何格子 < 5 时 `fisher_advised` 为真。
+export func fq_crosstab(a: int[], b: int[], ka: int, kb: int): map {
+  let t: map = fq_table(a, b, ka, kb);
+  if (not fq_ok(t)) { return t; }
+  let table: float[][] = get(t, "table", []);
+  let st: map = stats.stat_chisq_table(table);
+  let min_e: float = get(st, "min_expected", 0.0);
+  let rows: int = get(st, "rows", ka);
+  let cols: int = get(st, "cols", kb);
+  let total: float = get(st, "total", 0.0);
+  let lt5: int = 0;
+  let lt1: int = 0;
+  let cells: int = 0;
+  for (let i = 0; i < rows; i = i + 1) {
+    let rt: float = 0.0;
+    for (let j = 0; j < cols; j = j + 1) { rt = rt + float(table[i][j]); }
+    for (let j2 = 0; j2 < cols; j2 = j2 + 1) {
+      let ct: float = 0.0;
+      for (let i2 = 0; i2 < rows; i2 = i2 + 1) { ct = ct + float(table[i2][j2]); }
+      let e: float = rt * ct / total;
+      cells = cells + 1;
+      if (e < 5.0) { lt5 = lt5 + 1; }
+      if (e < 1.0) { lt1 = lt1 + 1; }
+    }
+  }
+  let frac: float = 0.0;
+  if (cells > 0) { frac = float(lt5) / float(cells); }
+  let verdict: string = "ok";
+  let note: string = "all expected counts are at least 5; the chi-square approximation applies";
+  if (lt1 > 0 or frac > 0.2) {
+    verdict = "invalid";
+    note = "expected counts are too small (cells below 1, or more than 20% below 5); use an exact method or merge levels";
+  } else {
+    if (min_e < 5.0) {
+      verdict = "caution";
+      note = "some expected counts are below 5; the p-value is approximate and should be reported with care";
+    }
+  }
+  let fisher: bool = false;
+  if (ka == 2 and kb == 2 and min_e < 5.0) { fisher = true; }
+  return {
+    "ok": true,
+    "n": get(t, "n", 0),
+    "ka": ka,
+    "kb": kb,
+    "table": table,
+    "row_totals": get(t, "row_totals", []),
+    "col_totals": get(t, "col_totals", []),
+    "chi2": get(st, "chi2", 0.0),
+    "df": get(st, "df", 0.0),
+    "p": get(st, "p", 1.0),
+    "total": total,
+    "min_expected": min_e,
+    "cells_lt5": lt5,
+    "cells_lt1": lt1,
+    "cells": cells,
+    "frac_lt5": frac,
+    "verdict": verdict,
+    "note": note,
+    "fisher_advised": fisher,
+  };
+}
