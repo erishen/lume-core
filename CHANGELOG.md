@@ -7,6 +7,28 @@ All notable changes to Lume are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`lib/subgroup.lume` v0.1.0：亚组分析（亚组内效应 + 交互检验）**。
+  引擎 `engine/subgroup.lume`（661 行，走 CSV + encode + regress）里最常被误读的
+  一块搬到纯数接口上，一次给两件缺一不可的东西：
+  ① 森林图的行——`sg_effect_cont`（连续结局的亚组内均数差，合并方差两样本 t + CI）、
+  `sg_effect_bin`（二分类结局的亚组内 OR，亚组内单变量 logistic + Wald CI）；
+  ② **交互检验**——`sg_interact_cont(_adj)` 嵌套 OLS 的 F、`sg_interact_bin(_adj)`
+  嵌套 logistic 的似然比，一律 J−1 自由度的整体检验。另有 `sg_levels` 水平枚举与
+  `sg_dummies` 哑变量（`levels[0]` 为参照）。
+  头注把三条容易被读错的口径钉死：(a) 交互的尺度由模型决定——连续 F 问「MD 是否随
+  亚组变」、logistic LRT 问「OR 是否随亚组变」，同一份数据可以一个 p=1e-5 一个
+  p=0.15（锚点数据正好是这样，测试里留了断言）；(b)「某亚组显著、某亚组不显著」
+  不是交互，只能看整体检验；(c) 行效应不校正、`_adj` 的校正只进交互模型——故意的，
+  行要能与「亚组内直接比较」对上，交互要能挡住「效应差异其实是混杂分布不均」。
+  退化：空列 / 长度不一致 / 只有 1 个水平（q=0）/ 嵌套模型奇异 → `ok:false`；
+  单个水平不可估（某臂 < 2 例、分离）只把 `estimable[j]=0`，其余行照算——
+  森林图缺一行还能看，整表报错不能看。
+  锚点：R 4.5.2 `t.test(var.equal=TRUE)`、`lm` + `anova` 嵌套 F、`glm(binomial)` +
+  `anova(test="Chisq")`；n=300、4 亚组（75/86/68/71）、处理独立于亚组、age 作校正；
+  连续 F=8.98（p=1.05e-05，校正后 8.50/1.99e-05）、二分 LRT χ²=5.39（p=0.145）。
+  门禁 `tests/subgroup_backends.sh` 已进 `make lib-backends`（28 个库，129 条断言）。
+  明说没做的：多重比较校正（多亚组会假阳性，接 `stats.stat_bh`）、随机效应/贝叶斯
+  收缩（少样本亚组更稳）、趋势检验（把 g 当单列连续变量传 `sg_interact_cont` 即可）。
 - **`lib/psm.lume` v0.1.0：倾向评分匹配 —— PS / 1:k 贪心匹配 / SMD 平衡 / ATT**。
   观察性数据里「溶栓组 vs 未溶栓组」直接比会被适应证混杂带偏。与 `iptw.lume` 的分工
   写进头注：那边用**权重**（留全部观测，极值权重会把 ESS 掐小），本库用**匹配**

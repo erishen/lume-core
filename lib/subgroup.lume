@@ -1,0 +1,448 @@
+// ════════════════════════════════════════════════════════════════
+// subgroup.lume — 亚组分析 / 森林图：亚组内效应 + 交互检验
+// 版本：v0.1.0（2026-12-20）
+//
+// 临床问题：「这个干预的疗效在不同人群里一样吗？」——性别、年龄层、
+// TOAST 分型、基线 NIHSS 分层。只在总体上看一个效应，会把「某类病人
+// 有效、另一类无效」抹平；反过来，在小样本亚组里逐行看 CI 也几乎必然
+// 看到某个亚组「不显著」。
+//
+// 本库一次给两件事，缺一不可：
+//   ① 每个亚组内的效应及区间（森林图上的每一行）：
+//      `sg_effect_cont`（连续结局，均数差 处理−对照）
+//      `sg_effect_bin` （二分类结局，OR）
+//   ② **交互检验（P for interaction）**：各亚组效应是否真的不同。
+//      `sg_interact_cont(_adj)` 嵌套 OLS 的 F 检验；
+//      `sg_interact_bin(_adj)`  嵌套 logistic 的似然比检验。
+//      交互一律是**多自由度整体检验**（亚组水平数 − 1），不是逐行比 CI。
+//
+// 三条口径必须说清，否则结论会被读错：
+//   1. **交互检验的尺度由模型决定**。连续结局的 F 检验在**加法**尺度上问
+//      「均数差是否随亚组变」，logistic 的 LRT 在**乘法（log OR）**尺度上
+//      问「OR 是否随亚组变」。同一份数据，MD 不变而 OR 变（基线风险不同）
+//      是常态——两个 p 值不可互相替代，也不能拿"某个亚组 OR 更高"去反驳
+//      "MD 交互不显著"。
+//   2. **"某亚组显著 / 某亚组不显著"不是交互**。这是亚组分析最常见的
+//      误用：两边 CI 一个跨过无效线、一个没跨，完全可能交互 p 很大。
+//      要下"效应不同"的结论，只能看 ②。
+//   3. **森林图的行是未校正效应**（合并方差两样本 t / 亚组内单变量
+//      logistic），而交互检验默认也只用 A、Z 与 A×Z；要校正混杂就把
+//      `adj` 列交给 `_adj` 入口——**校正只进交互模型，行效应仍不校正**。
+//      这两件事口径不同是故意的：行效应要能与"亚组内直接比较"对得上，
+//      交互要能挡住"效应差异其实是混杂分布不均"。
+//
+// 与引擎 `engine/subgroup.lume` 的关系：那份走 CSV + encode + regress，
+// 本库只吃纯数（y / a / g / Z / adj），CSV 与列名解析留在引擎侧。
+// 引擎里 `md_effect` 用等方差合并 t、`logit_se` 用 X'WX 求逆取 Wald SE，
+// 本库分别换成 `stats.stat_t_test_two_pooled` 与 `glm.lume` 的同口径实现。
+//
+// 退化路径一律 `ok:false` + `reason`（库内不抛错）：
+//   空列、长度不一致、亚组只有 1 个水平（q = 0，没有可检的交互）、
+//   某亚组内一组不足 2 例（该行 `estimable = 0`，其余行照算）、
+//   亚组内分离（OR 发散 → 该行 `estimable = 0`）、嵌套模型拟合失败。
+//   单行不可估**不**让整个调用失败——森林图缺一行还能看，全表报错不能看。
+//
+// 索引：一律 0 基；`levels` 升序，`sg_dummies` 以 `levels[0]` 为参照组。
+// ════════════════════════════════════════════════════════════════
+
+import "glm.lume" as glm;
+import "stats.lume" as stats;
+
+export let SUBGROUP_VERSION = "0.1.0";
+
+func sg_fail(msg: string, n: int): map {
+  return { ok: false, reason: msg, n: n, n_levels: 0 };
+}
+
+func sg_level_ok(level: float): float {
+  if (level <= 0.0 || level >= 1.0) { return 0.95; }
+  return level;
+}
+
+// 亚组变量的水平：升序去重 + 每个水平的例数。
+// { ok, n, n_levels, levels, counts }
+export func sg_levels(g: float[]): map {
+  let n: int = len(g);
+  if (n == 0) { return sg_fail("empty subgroup column", 0); }
+  let vals: float[] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let v: float = g[i];
+    let seen: bool = false;
+    for (let j = 0; j < len(vals); j = j + 1) {
+      if (vals[j] == v) { seen = true; }
+    }
+    if (!seen) { push(vals, v); }
+  }
+  // 选择排序（J 很小；数组不能下标赋值，只能重建）
+  let levels: float[] = [];
+  for (let s = 0; s < len(vals); s = s + 1) {
+    let best: float = 0.0;
+    let have: bool = false;
+    for (let j2 = 0; j2 < len(vals); j2 = j2 + 1) {
+      let v2: float = vals[j2];
+      let used: bool = false;
+      for (let t = 0; t < len(levels); t = t + 1) {
+        if (levels[t] == v2) { used = true; }
+      }
+      if (!used) {
+        if (!have || v2 < best) { best = v2; have = true; }
+      }
+    }
+    if (have) { push(levels, best); }
+  }
+  let counts: int[] = [];
+  for (let l = 0; l < len(levels); l = l + 1) {
+    let c: int = 0;
+    for (let i2 = 0; i2 < n; i2 = i2 + 1) {
+      if (g[i2] == levels[l]) { c = c + 1; }
+    }
+    push(counts, c);
+  }
+  return { ok: true, reason: "", n: n, n_levels: len(levels), levels: levels, counts: counts };
+}
+
+// 亚组因子的哑变量矩阵：J−1 列，参照组 = levels[0]（第一列 = 是否为 levels[1]）。
+// 不在 levels 里的行整行 0（视同参照组）——调用方应先用 `sg_levels` 拿到水平。
+export func sg_dummies(g: float[], levels: float[]): float[][] {
+  let n: int = len(g);
+  let out: float[][] = [];
+  let J: int = len(levels);
+  if (J < 2) { return out; }
+  for (let i = 0; i < n; i = i + 1) {
+    let row: float[] = [];
+    for (let j = 1; j < J; j = j + 1) {
+      if (g[i] == levels[j]) { push(row, 1.0); } else { push(row, 0.0); }
+    }
+    push(out, row);
+  }
+  return out;
+}
+
+// 连续结局：各亚组内均数差（处理 − 对照），合并方差两样本 t。
+// 返回
+//   { ok, n, n_levels, levels, n_t, n_c, mean_t, mean_c, sd_t, sd_c,
+//     est, se, stat, df, p, ci_lo, ci_hi, estimable, n_bad }
+// 不可估的行（某组 n < 2 或组内方差为 0）把 est/se/stat/p/ci 都置 0 并
+// `estimable[j] = 0`；`n_bad` 数有几行不可估。
+export func sg_effect_cont(y: float[], a: float[], g: float[], level: float): map {
+  let n: int = len(y);
+  let lev: float = sg_level_ok(level);
+  let lv: map = sg_levels(g);
+  if (!get(lv, "ok", false)) { return sg_fail("bad subgroup column", n); }
+  if (len(a) != n) { return sg_fail("treatment column length mismatch", n); }
+  let levels: float[] = get(lv, "levels", []);
+  let n_t: int[] = [];
+  let n_c: int[] = [];
+  let mean_t: float[] = [];
+  let mean_c: float[] = [];
+  let sd_t: float[] = [];
+  let sd_c: float[] = [];
+  let est: float[] = [];
+  let se: float[] = [];
+  let stat: float[] = [];
+  let df: float[] = [];
+  let pv: float[] = [];
+  let lo: float[] = [];
+  let hi: float[] = [];
+  let est_ok: int[] = [];
+  let n_bad: int = 0;
+  for (let l = 0; l < len(levels); l = l + 1) {
+    let yt: float[] = [];
+    let yc: float[] = [];
+    for (let i = 0; i < n; i = i + 1) {
+      if (g[i] == levels[l]) {
+        if (a[i] >= 0.5) { push(yt, y[i]); } else { push(yc, y[i]); }
+      }
+    }
+    push(n_t, len(yt));
+    push(n_c, len(yc));
+    let r: map = stats.stat_t_test_two_pooled(yt, yc);
+    let n1: float = float(len(yt));
+    let n0: float = float(len(yc));
+    let ok_row: bool = n1 >= 2.0 && n0 >= 2.0;
+    let d: float = 0.0;
+    let s: float = 0.0;
+    let t: float = 0.0;
+    let dff: float = 0.0;
+    let pp: float = 1.0;
+    if (ok_row) {
+      d = float(get(r, "diff", 0.0));
+      s = float(get(r, "se", 0.0));
+      t = float(get(r, "t", 0.0));
+      dff = float(get(r, "df", 0.0));
+      pp = float(get(r, "p", 1.0));
+      if (s <= 0.0 || dff <= 0.0) { ok_row = false; }
+    }
+    if (!ok_row) {
+      n_bad = n_bad + 1;
+      push(est_ok, 0);
+      push(mean_t, n1 > 0.0 ? float(get(r, "mean1", 0.0)) : 0.0);
+      push(mean_c, n0 > 0.0 ? float(get(r, "mean2", 0.0)) : 0.0);
+      push(sd_t, 0.0); push(sd_c, 0.0);
+      push(est, 0.0); push(se, 0.0); push(stat, 0.0); push(df, 0.0);
+      push(pv, 1.0); push(lo, 0.0); push(hi, 0.0);
+    } else {
+      let tc: float = stats.stat_t_ppf(1.0 - lev, dff);
+      push(est_ok, 1);
+      push(mean_t, float(get(r, "mean1", 0.0)));
+      push(mean_c, float(get(r, "mean2", 0.0)));
+      push(sd_t, n1 >= 2.0 ? stats.stat_sd(yt) : 0.0);
+      push(sd_c, n0 >= 2.0 ? stats.stat_sd(yc) : 0.0);
+      push(est, d); push(se, s); push(stat, t); push(df, dff);
+      push(pv, pp); push(lo, d - tc * s); push(hi, d + tc * s);
+    }
+  }
+  if (n_bad == len(levels)) {
+    return sg_fail("no estimable subgroup row (need >= 2 per arm in at least one level)", n);
+  }
+  return {
+    ok: true, reason: "", n: n, n_levels: len(levels), levels: levels, level: lev,
+    n_t: n_t, n_c: n_c, mean_t: mean_t, mean_c: mean_c, sd_t: sd_t, sd_c: sd_c,
+    est: est, se: se, stat: stat, df: df, p: pv, ci_lo: lo, ci_hi: hi,
+    estimable: est_ok, n_bad: n_bad
+  };
+}
+
+// 二分类结局：各亚组内 OR（处理 vs 对照），亚组内单变量 logistic + Wald。
+// 返回
+//   { ok, n, n_levels, levels, n_t, n_c, events_t, events_c,
+//     log_or, or, se_log, stat, p, ci_lo, ci_hi, estimable, n_bad }
+// 分离（某个臂全 0 或全 1）时该行 `estimable[j] = 0`、or 记 0。
+// p 与区间用正态（Wald）——亚组样本小的时候 Wald 区间偏窄，这点在头注
+// 已交底：要精确区间请用 profile 似然，本库不做。
+export func sg_effect_bin(y: float[], a: float[], g: float[], level: float): map {
+  let n: int = len(y);
+  let lev: float = sg_level_ok(level);
+  let lv: map = sg_levels(g);
+  if (!get(lv, "ok", false)) { return sg_fail("bad subgroup column", n); }
+  if (len(a) != n) { return sg_fail("treatment column length mismatch", n); }
+  let levels: float[] = get(lv, "levels", []);
+  let zc: float = stats.stat_z_crit(lev);
+  let n_t: int[] = [];
+  let n_c: int[] = [];
+  let ev_t: float[] = [];
+  let ev_c: float[] = [];
+  let log_or: float[] = [];
+  let orv: float[] = [];
+  let se_l: float[] = [];
+  let stat: float[] = [];
+  let pv: float[] = [];
+  let lo: float[] = [];
+  let hi: float[] = [];
+  let est_ok: int[] = [];
+  let n_bad: int = 0;
+  for (let l = 0; l < len(levels); l = l + 1) {
+    let ys: float[] = [];
+    let av: float[] = [];
+    let nt: int = 0;
+    let nc: int = 0;
+    let et: float = 0.0;
+    let ec: float = 0.0;
+    for (let i = 0; i < n; i = i + 1) {
+      if (g[i] == levels[l]) {
+        push(ys, y[i]);
+        let ai: float = a[i] >= 0.5 ? 1.0 : 0.0;
+        push(av, ai);
+        if (ai > 0.5) { nt = nt + 1; if (y[i] >= 0.5) { et = et + 1.0; } }
+        else { nc = nc + 1; if (y[i] >= 0.5) { ec = ec + 1.0; } }
+      }
+    }
+    push(n_t, nt); push(n_c, nc); push(ev_t, et); push(ev_c, ec);
+    let ok_row: bool = nt >= 2 && nc >= 2 && et > 0.0 && et < float(nt) && ec > 0.0 && ec < float(nc);
+    if (ok_row) {
+      let X: float[][] = [];
+      for (let i2 = 0; i2 < len(ys); i2 = i2 + 1) { push(X, [1.0, av[i2]]); }
+      let fit: map = glm.glm("binomial", X, ys);
+      let bv: float[] = get(fit, "beta", []);
+      let sv: float[] = get(fit, "se", []);
+      if (!get(fit, "ok", false) || len(bv) < 2 || len(sv) < 2) { ok_row = false; }
+      else {
+        let b1: float = bv[1];
+        let s1: float = sv[1];
+        if (s1 <= 0.0) { ok_row = false; }
+        else {
+          let z1: float = b1 / s1;
+          push(log_or, b1); push(orv, exp(b1)); push(se_l, s1); push(stat, z1);
+          push(pv, stats.stat_z_p(z1));
+          push(lo, exp(b1 - zc * s1)); push(hi, exp(b1 + zc * s1));
+          push(est_ok, 1);
+        }
+      }
+    }
+    if (!ok_row && len(est_ok) < l + 1) {
+      n_bad = n_bad + 1;
+      push(log_or, 0.0); push(orv, 0.0); push(se_l, 0.0); push(stat, 0.0);
+      push(pv, 1.0); push(lo, 0.0); push(hi, 0.0); push(est_ok, 0);
+    }
+  }
+  if (n_bad == len(levels)) {
+    return sg_fail("no estimable subgroup row (need >= 2 per arm with mixed outcome)", n);
+  }
+  return {
+    ok: true, reason: "", n: n, n_levels: len(levels), levels: levels, level: lev,
+    n_t: n_t, n_c: n_c, events_t: ev_t, events_c: ev_c,
+    log_or: log_or, "or": orv, se_log: se_l, stat: stat, p: pv, ci_lo: lo, ci_hi: hi,
+    estimable: est_ok, n_bad: n_bad
+  };
+}
+
+// ── 交互检验 ────────────────────────────────────────────────────────
+// 模型（full）：y ~ A + Z + adj + A×Z；reduced：y ~ A + Z + adj。
+// Z 是 J−1 列哑变量（sg_dummies），A×Z 共 q = J−1 个交互项，
+// F = ((RSS_r − RSS_f)/q) / (RSS_f/df_resid_f)。
+// 返回
+//   { ok, q, df1, df2, F, p, rss_full, rss_red, rss_diff,
+//     coef, se, stat, p_coef,   // 交互项（full 模型，t 分布，df = df2）
+//     beta_full, loglik_full, loglik_red, adj_p }
+export func sg_interact_cont_adj(y: float[], a: float[], Z: float[][], adj: float[][], level: float): map {
+  let n: int = len(y);
+  let lev: float = sg_level_ok(level);
+  let q: int = 0;
+  if (len(Z) > 0) { q = len(Z[0]); }
+  if (q == 0) { return sg_fail("subgroup factor needs >= 2 levels (no interaction term to test)", n); }
+  if (len(a) != n) { return sg_fail("treatment column length mismatch", n); }
+  if (len(Z) != n) { return sg_fail("dummy matrix length mismatch", n); }
+  let padd: int = 0;
+  if (len(adj) > 0) {
+    padd = len(adj[0]);
+    if (len(adj) != n) { return sg_fail("adjustment matrix length mismatch", n); }
+  }
+  let Xf: float[][] = [];
+  let Xr: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let ai: float = a[i] >= 0.5 ? 1.0 : 0.0;
+    let zr: float[] = Z[i];
+    let rr: float[] = [1.0, ai];
+    let rf: float[] = [1.0, ai];
+    for (let j = 0; j < q; j = j + 1) { push(rf, zr[j]); push(rr, zr[j]); }
+    for (let k = 0; k < padd; k = k + 1) {
+      let ar: float[] = adj[i];
+      push(rf, ar[k]); push(rr, ar[k]);
+    }
+    for (let j2 = 0; j2 < q; j2 = j2 + 1) { push(rf, ai * zr[j2]); }
+    push(Xf, rf); push(Xr, rr);
+  }
+  let ff: map = glm.glm("gaussian", Xf, y);
+  let fr: map = glm.glm("gaussian", Xr, y);
+  if (!get(ff, "ok", false) || !get(fr, "ok", false)) {
+    return sg_fail("nested gaussian glm failed (design singular?)", n);
+  }
+  let rss_f: float = float(get(ff, "deviance", 0.0));
+  let rss_r: float = float(get(fr, "deviance", 0.0));
+  let df2: float = float(get(ff, "df_resid", 0.0));
+  if (df2 <= 0.0 || rss_f <= 0.0) { return sg_fail("full model has no residual df", n); }
+  let rss_d: float = rss_r - rss_f;
+  if (rss_d < 0.0) { rss_d = 0.0; }
+  let F: float = (rss_d / float(q)) / (rss_f / df2);
+  let pv: float = stats.stat_f_p(F, float(q), df2);
+  let bf: float[] = get(ff, "beta", []);
+  let sf: float[] = get(ff, "se", []);
+  let base: int = 2 + q + padd;
+  let coef: float[] = [];
+  let se: float[] = [];
+  let stat: float[] = [];
+  let pcf: float[] = [];
+  for (let c = 0; c < q; c = c + 1) {
+    let idx: int = base + c;
+    let b: float = 0.0;
+    let s: float = 0.0;
+    if (idx < len(bf)) { b = bf[idx]; }
+    if (idx < len(sf)) { s = sf[idx]; }
+    push(coef, b); push(se, s);
+    if (s > 0.0) {
+      let t: float = b / s;
+      push(stat, t);
+      push(pcf, stats.stat_t_p(t, df2));
+    } else {
+      push(stat, 0.0); push(pcf, 1.0);
+    }
+  }
+  return {
+    ok: true, reason: "", n: n, level: lev, q: q, df1: q, df2: df2,
+    F: F, p: pv, rss_full: rss_f, rss_red: rss_r, rss_diff: rss_d,
+    coef: coef, se: se, stat: stat, p_coef: pcf, beta_full: bf,
+    loglik_full: float(get(ff, "loglik", 0.0)), loglik_red: float(get(fr, "loglik", 0.0)),
+    adj_p: padd
+  };
+}
+
+// 无校正版本：只放 A、Z、A×Z。
+export func sg_interact_cont(y: float[], a: float[], Z: float[][], level: float): map {
+  let e: float[][] = [];
+  return sg_interact_cont_adj(y, a, Z, e, level);
+}
+
+// 二分类结局的交互：嵌套 logistic 的似然比检验，2(ℓ_f − ℓ_r) ~ χ²(q)。
+// 返回 { ok, q, df, chi2, p, coef, se, stat, p_coef, loglik_full, loglik_red, adj_p }
+// 注意这是 **log OR（乘法）尺度**上的交互（见头注第 1 条）。
+export func sg_interact_bin_adj(y: float[], a: float[], Z: float[][], adj: float[][], level: float): map {
+  let n: int = len(y);
+  let lev: float = sg_level_ok(level);
+  let q: int = 0;
+  if (len(Z) > 0) { q = len(Z[0]); }
+  if (q == 0) { return sg_fail("subgroup factor needs >= 2 levels (no interaction term to test)", n); }
+  if (len(a) != n) { return sg_fail("treatment column length mismatch", n); }
+  if (len(Z) != n) { return sg_fail("dummy matrix length mismatch", n); }
+  let padd: int = 0;
+  if (len(adj) > 0) {
+    padd = len(adj[0]);
+    if (len(adj) != n) { return sg_fail("adjustment matrix length mismatch", n); }
+  }
+  let Xf: float[][] = [];
+  let Xr: float[][] = [];
+  for (let i = 0; i < n; i = i + 1) {
+    let ai: float = a[i] >= 0.5 ? 1.0 : 0.0;
+    let zr: float[] = Z[i];
+    let rr: float[] = [1.0, ai];
+    let rf: float[] = [1.0, ai];
+    for (let j = 0; j < q; j = j + 1) { push(rf, zr[j]); push(rr, zr[j]); }
+    for (let k = 0; k < padd; k = k + 1) {
+      let ar: float[] = adj[i];
+      push(rf, ar[k]); push(rr, ar[k]);
+    }
+    for (let j2 = 0; j2 < q; j2 = j2 + 1) { push(rf, ai * zr[j2]); }
+    push(Xf, rf); push(Xr, rr);
+  }
+  let ff: map = glm.glm("binomial", Xf, y);
+  let fr: map = glm.glm("binomial", Xr, y);
+  if (!get(ff, "ok", false) || !get(fr, "ok", false)) {
+    return sg_fail("nested logistic glm failed (design singular?)", n);
+  }
+  let lf: float = float(get(ff, "loglik", 0.0));
+  let lr: float = float(get(fr, "loglik", 0.0));
+  let chi2: float = 2.0 * (lf - lr);
+  if (chi2 < 0.0) { chi2 = 0.0; }
+  let pv: float = stats.stat_chisq_p(chi2, float(q));
+  let bf: float[] = get(ff, "beta", []);
+  let sf: float[] = get(ff, "se", []);
+  let base: int = 2 + q + padd;
+  let coef: float[] = [];
+  let se: float[] = [];
+  let stat: float[] = [];
+  let pcf: float[] = [];
+  for (let c = 0; c < q; c = c + 1) {
+    let idx: int = base + c;
+    let b: float = 0.0;
+    let s: float = 0.0;
+    if (idx < len(bf)) { b = bf[idx]; }
+    if (idx < len(sf)) { s = sf[idx]; }
+    push(coef, b); push(se, s);
+    if (s > 0.0) {
+      let z: float = b / s;
+      push(stat, z);
+      push(pcf, stats.stat_z_p(z));
+    } else {
+      push(stat, 0.0); push(pcf, 1.0);
+    }
+  }
+  return {
+    ok: true, reason: "", n: n, level: lev, q: q, df: q, chi2: chi2, p: pv,
+    coef: coef, se: se, stat: stat, p_coef: pcf,
+    loglik_full: lf, loglik_red: lr, adj_p: padd
+  };
+}
+
+export func sg_interact_bin(y: float[], a: float[], Z: float[][], level: float): map {
+  let e: float[][] = [];
+  return sg_interact_bin_adj(y, a, Z, e, level);
+}
