@@ -1,0 +1,55 @@
+// identity-consistency.lume — lib/identity.lume 解释器级语义回归
+//
+// 由 `make lib-interp-gate` 驱动：gate 注入固定测试 root / PEERS / 临时
+// registry（含重复节点与 profiles）/ 临时 pubkeys / 空自注册目录，输出必须是
+// "identity ok N" 且 N == EXPECT。固定 HMAC 值来自 PEER_ROOT="test-root-123"，
+// 用来锁住"按 node 派生密钥"的口径；改拼接或换 root 都会红。
+// 不测 now()/私钥文件读取等非确定路径。
+
+import "../lib/identity.lume" as id;
+
+let tally = {"ok": 0};
+
+func check(name: string, cond: bool) {
+  if (cond) { put(tally, "ok", int(get(tally, "ok", 0)) + 1); }
+  else { print("FAIL " + name); }
+}
+
+// ── 开关与名册 ──
+check("enabled", id.enabled());
+check("known.scanner", id.known("scanner"));
+check("known.blog", id.known("blog"));
+check("known.unknown", not id.known("nobody"));
+
+// ── 按 node 派生密钥：固定向量锁口径 ──
+check("key.scanner", id.key_for("scanner") == "7388f3080009a6b27fb3310a6a82c728158f7afcbbaeecf18d42d098284be362");
+check("key.blog", id.key_for("blog") == "9e058b0592ca570d8e13fbed00aba7222c775a6c0b9a13bc972edd540de6fffe");
+check("key.distinct", id.key_for("scanner") != id.key_for("blog"));
+
+// ── 身份档案 ──
+let prof = id.profile_of("scanner");
+check("profile.present", prof != null);
+check("profile.domain", str(get(get(prof, "domains", []), 0, "")) == "research");
+check("profile.missing", id.profile_of("nobody") == null);
+
+// ── 公钥查找：目录 → 注册表 ──
+check("pubkey.scanner", id.pubkey_for("scanner") == "aabbccdd");
+check("pubkey.missing", id.pubkey_for("nobody") == "");
+
+// ── 非对称模式未启用（未配 PEER_PRIVKEY）──
+check("asym.off", not id.asym_enabled());
+check("secret.error.empty", id.secret_error() == "");
+check("secret.signing.empty", id.secret_for_signing() == "");
+check("own.pubkey.empty", id.own_pubkey() == "");
+
+// ── 全部节点：目录 ∪ 白名单 ∪ env，去重 ──
+let nodes = id.all_nodes();
+check("nodes.len", len(nodes) == 3);
+check("nodes.has.scanner", str(get(nodes, 0, "")) == "scanner");
+check("nodes.has.blog", str(get(nodes, 1, "")) == "blog");
+check("nodes.has.crm", str(get(nodes, 2, "")) == "crm");
+
+let ok = int(get(tally, "ok", 0));
+let expect = 20;
+if (ok == expect) { print("identity ok " + str(ok)); }
+else { print("identity FAIL " + str(ok) + " want " + str(expect)); }
