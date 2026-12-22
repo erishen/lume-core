@@ -1,0 +1,71 @@
+// domains-consistency.lume — lib/domains.lume 解释器级语义回归
+//
+// 由 `make lib-interp-gate` 驱动：gate 注入临时 DOMAIN_REGISTRY fixture 后
+// 跑本文件，输出必须是 "domains ok N" 且 N == EXPECT。fixture 内容见
+// Makefile 的 lib-interp-gate 目标（research 双审 / blog 单审 / bad 缺一审）。
+// 覆盖：registry 读取、正常链（first→second→final）、缺一审兜底、未登记兜底、
+// domains_of 反查、node_at / role_at_idx 越界。
+
+import "../lib/domains.lume" as d;
+
+let tally = {"ok": 0};
+
+func check(name: string, cond: bool) {
+  if (cond) { put(tally, "ok", int(get(tally, "ok", 0)) + 1); }
+  else { print("FAIL " + name); }
+}
+
+func field(item, key: string): string {
+  return str(get(item, key, ""));
+}
+
+check("registry.loaded", d.load_registry() != null);
+
+// ── research：first(scanner) → second(blog) → final(human) ──
+let c = d.chain_for_domain("research");
+check("research.len", len(c) == 3);
+check("research.stage0", field(get(c, 0, {}), "stage") == "first");
+check("research.role0", field(get(c, 0, {}), "role") == "agent_reviewer");
+check("research.node0", field(get(c, 0, {}), "node") == "scanner");
+check("research.stage1", field(get(c, 1, {}), "stage") == "second");
+check("research.role1", field(get(c, 1, {}), "role") == "agent_reviewer_second");
+check("research.node1", field(get(c, 1, {}), "node") == "blog");
+check("research.stage2", field(get(c, 2, {}), "stage") == "final");
+check("research.role2", field(get(c, 2, {}), "role") == "human_admin");
+check("research.node2", field(get(c, 2, {}), "node") == "");
+
+// ── blog：只配 first → 无 second，仍带 final ──
+let cb = d.chain_for_domain("blog");
+check("blog.len", len(cb) == 2);
+check("blog.stage1", field(get(cb, 1, {}), "stage") == "final");
+
+// ── bad：只配 second（没有一审）→ 兜底链 ──
+let cbad = d.chain_for_domain("bad");
+check("bad.len", len(cbad) == 1);
+check("bad.stage", field(get(cbad, 0, {}), "stage") == "final");
+check("bad.role", field(get(cbad, 0, {}), "role") == "human_admin");
+
+// ── 未登记领域 → 兜底，绝不无人审 ──
+let cunk = d.chain_for_domain("unregistered");
+check("unknown.len", len(cunk) == 1);
+check("unknown.role", field(get(cunk, 0, {}), "role") == "human_admin");
+
+// ── domains_of 反查 ──
+check("domains.scanner.len", len(d.domains_of("scanner")) == 2);
+check("domains.blog.len", len(d.domains_of("blog")) == 2);
+check("domains.nobody.len", len(d.domains_of("nobody")) == 0);
+
+// ── node_at / role_at_idx 越界 ──
+check("node0", d.node_at(c, 0) == "scanner");
+check("node1", d.node_at(c, 1) == "blog");
+check("node.neg", d.node_at(c, -1) == "");
+check("node.oob", d.node_at(c, 9) == "");
+check("role0", d.role_at_idx(c, 0) == "agent_reviewer");
+check("role1", d.role_at_idx(c, 1) == "agent_reviewer_second");
+check("role2", d.role_at_idx(c, 2) == "human_admin");
+check("role.neg", d.role_at_idx(c, -1) == "");
+
+let ok = int(get(tally, "ok", 0));
+let expect = 29;
+if (ok == expect) { print("domains ok " + str(ok)); }
+else { print("domains FAIL " + str(ok) + " want " + str(expect)); }

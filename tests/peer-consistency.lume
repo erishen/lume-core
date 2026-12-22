@@ -1,0 +1,70 @@
+// peer-consistency.lume — lib/peer.lume 解释器级语义回归（shared 模式）
+//
+// 由 `make lib-interp-gate` 驱动：gate 只注入 PEER_SHARED=test-shared /
+// PEER_NAME=test-node / PEER_SKEW_SECS=120（不注入 PEER_ROOT / PEER_PRIVKEY，
+// 确保走 shared 分支），输出必须是 "peer ok N" 且 N == EXPECT。
+// 固定签名值锁住 signing_string + HMAC 口径；验签用当前 now() 以避开时间窗。
+// 不发真实网络请求（get_peer / post_peer / signed_url 不在覆盖内）。
+
+import "../lib/peer.lume" as p;
+
+let tally = {"ok": 0};
+
+func check(name: string, cond: bool) {
+  if (cond) { put(tally, "ok", int(get(tally, "ok", 0)) + 1); }
+  else { print("FAIL " + name); }
+}
+
+// ── 凭据模式与自检 ──
+check("mode.shared", p.key_mode() == "shared");
+check("warnings.empty", len(p.config_warnings()) == 0);
+
+// ── 纯字符串工具 ──
+check("prefix", p.prefix_of("abcdef", 4) == "abcd");
+check("prefix.short", p.prefix_of("ab", 4) == "ab");
+check("path.query", p.path_only("/a?x=1") == "/a");
+check("path.plain", p.path_only("/a") == "/a");
+check("consteq.same", p.const_eq("abc", "abc"));
+check("consteq.diff", not p.const_eq("abc", "abd"));
+check("consteq.len", not p.const_eq("ab", "abc"));
+check("consteq.empty", p.const_eq("", ""));
+
+// ── 签名串拼接 + 固定 HMAC 向量 ──
+check("signing.string", p.signing_string("n", "1", "x", "GET /a") == "n\n1\nx\nGET /a");
+check("sign.vector", p.sign("n1", "1700000000", "abc", "GET /a") == "6f9ced714f48f70f78cb543ff7b1b0635a725f35c40c793215c42669543aab3b");
+
+// ── 验签闭环（ts 用当前时间，避开 ±120s 窗口）──
+let ts = str(int(now()));
+let sig = p.sign("n1", ts, "abc", "GET /a");
+let req = {"query_params": {"node": "n1", "ts": ts, "nonce": "abc", "sig": sig}, "path": "/a?x=1"};
+let r = p.verify(req, "GET", "GET /a");
+check("verify.ok", get(r, "ok", false));
+check("verify.node", get(r, "node", "") == "n1");
+
+// ── 失败路径 ──
+let badsig = {"query_params": {"node": "n1", "ts": ts, "nonce": "abc", "sig": "deadbeef"}, "path": "/a"};
+check("verify.badsig", not get(p.verify(badsig, "GET", "GET /a"), "ok", false));
+check("verify.missing", not get(p.verify({"query_params": {}}, "GET", "GET /a"), "ok", false));
+check("verify.badts", not get(p.verify({"query_params": {"node": "n1", "ts": "0", "nonce": "n", "sig": "x"}}, "GET", "GET /a"), "ok", false));
+check("verify.oldts", not get(p.verify({"query_params": {"node": "n1", "ts": "1", "nonce": "n", "sig": "x"}}, "GET", "GET /a"), "ok", false));
+
+// ── 便捷封装（scope 由库自己算）──
+let rg = p.verify_get(req);
+check("verify.get", get(rg, "ok", false));
+let postbody = "hello";
+let postsig = p.sign("n1", ts, "abc", "POST /a\n" + postbody);
+let postreq = {"query_params": {"node": "n1", "ts": ts, "nonce": "abc", "sig": postsig}, "path": "/a?x=1", "body": postbody};
+check("verify.post", get(p.verify_post(postreq), "ok", false));
+
+// ── A2A 状态与 ID 形状 ──
+check("state.submitted", p.task_state_submitted() == "submitted");
+check("state.working", p.task_state_working() == "working");
+check("state.completed", p.task_state_completed() == "completed");
+check("state.failed", p.task_state_failed() == "failed");
+check("nonce.len", len(p.new_nonce("x")) == 32);
+check("taskid.len", len(p.new_task_id()) == 24);
+
+let ok = int(get(tally, "ok", 0));
+let expect = 26;
+if (ok == expect) { print("peer ok " + str(ok)); }
+else { print("peer FAIL " + str(ok) + " want " + str(expect)); }

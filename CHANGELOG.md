@@ -6,6 +6,16 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`tests/ssrf-parity.sh` 的 `dns-fail` 被继承的 `http_proxy` 变成假成功。**
+  脚本头部保证「每例离线」，但代理会对 RFC 2606 保留域名 `no-such-host.invalid`
+  直接回 502 页面，`http_get` 于是报 `ok=true, status=502`、`err` 为空 ——
+  请求根本没做本地 DNS 解析，`err_same` 断言 `false|...` 必挂。看上去像 DNS
+  环境差异，实际是代理污染。现在脚本开头 `unset` 六个代理变量（含大小写），
+  让解释器与两个原生后端都走真实 DNS 失败路径，`allow_private` 回环段仍直连。
+  库本身尊重代理是正确的，不改 `src/`。10 例全绿，`make test` 全绿。
+
 ## [0.17.4] - 2026-12-20
 
 ### Fixed

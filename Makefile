@@ -1194,7 +1194,7 @@ ZLIB_TEST := zlib-test
 endif
 
 test: all backend-parity tests/smoke-bin crypt-test crypto-test nul-test arity-test builtins-test $(ZLIB_TEST) multipart-test ternary-test trailing-closure-test enum-test match2-test eq2-test tuple-test range-test localfn-test letexpr-test letexpr-top-test letpat-test interp2-test map-index-test sql-test native-consistency case-parity for-in-gc-test collection-key-parity try-parity bitops-parity print-parity ssrf-parity files-parity \
-      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends std-import-gate loader-hook-test fs-fileops-parity $(HTTP_TESTS)
+      native native-text treecheck sci-test $(SPAWN_TEST) $(PEER_TEST) $(DELEGATE_TEST) chacha20poly1305-gate $(HTTP_STREAM_TEST) $(SSE_TEST) lib-compat lib-backends lib-interp-gate std-import-gate loader-hook-test fs-fileops-parity $(HTTP_TESTS)
 
 # `std:` 是 lib/ 的**名字**入口（`import "std:stats"`），让仓库外的程序不必按
 # 相对路径跳到 ../lume-core/lib —— 那正是"每个仓各自 vendored 一份统计库"的
@@ -1254,6 +1254,31 @@ lib-backends: all
 	@for s in sci linalg optim pde ml pinn blas dist stats survival glm cmprisk samplesize agreement iptw rcs nri mixed mi robust ordinal paired psm subgroup pcor bland kmeans diag qc epi shape freq hcse complex sig graph collide; do \
 	  bash tests/$${s}_backends.sh || exit 1; \
 	done
+
+# 四个信任类库（approval/domains/identity/peer）的函数签名缺参数类型标注，
+# 文本/LLVM 原生后端无法编译 import（见 2026-12-21 日志），所以进不了上面的
+# lib-backends 三后端对拍。这里退而求其次做解释器级语义回归：gate 造临时
+# fixture + 固定 env，跑四个 *-consistency.lume；每个测试自己核对断言计数
+# 并输出 "X ok N"，失败则打印 "FAIL <name>" 且计数不符。
+lib-interp-gate: all
+	@tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	printf '%s' '{"domains":{"research":{"first":{"node":"scanner","why":"d"},"second":{"node":"blog","why":"x"}},"blog":{"first":{"node":"blog","why":"d"}},"bad":{"second":{"node":"scanner","why":"x"}}}}' > "$$tmp/domains.json"; \
+	printf '%s' '{"peers":["scanner","blog","crm","scanner"],"profiles":{"scanner":{"domains":["research"],"can_review":["review_first"]}}}' > "$$tmp/peers.json"; \
+	printf '%s' '{"scanner":"aabbccdd"}' > "$$tmp/pubkeys.json"; \
+	mkdir -p "$$tmp/empty"; \
+	out=$$(./$(TARGET) tests/approval-consistency.lume 2>&1); \
+	printf '%s\n' "$$out" | grep -Fq "approval ok " || { printf '%s\n' "$$out"; exit 1; }; \
+	printf '%s\n' "$$out" | tail -1; \
+	out=$$(DOMAIN_REGISTRY="$$tmp/domains.json" ./$(TARGET) tests/domains-consistency.lume 2>&1); \
+	printf '%s\n' "$$out" | grep -Fq "domains ok " || { printf '%s\n' "$$out"; exit 1; }; \
+	printf '%s\n' "$$out" | tail -1; \
+	out=$$(PEER_ROOT="test-root-123" PEERS="scanner, blog, crm" PEER_REGISTRY="$$tmp/peers.json" PEER_PUBKEYS="$$tmp/pubkeys.json" PEER_REG_DIR="$$tmp/empty" ./$(TARGET) tests/identity-consistency.lume 2>&1); \
+	printf '%s\n' "$$out" | grep -Fq "identity ok " || { printf '%s\n' "$$out"; exit 1; }; \
+	printf '%s\n' "$$out" | tail -1; \
+	out=$$(PEER_SHARED="test-shared" PEER_NAME="test-node" PEER_SKEW_SECS=120 ./$(TARGET) tests/peer-consistency.lume 2>&1); \
+	printf '%s\n' "$$out" | grep -Fq "peer ok " || { printf '%s\n' "$$out"; exit 1; }; \
+	printf '%s\n' "$$out" | tail -1
 
 # P16.2 — docroot 静态响应的 ETag / 304 / HEAD 回归。脚本自带临时 docroot
 # 与独立端口 18893(docroot-test 用 18892), 因此 make -j4 test 并行不抢端口。

@@ -25,6 +25,14 @@
 #     reason (a DNS/connect error also reads ok=0, so the message is checked).
 
 set -u
+
+# The whole suite is offline by construction (see the header), but an
+# inherited http_proxy answers even for the reserved .invalid host: the proxy
+# returns a 502 page, http_get reports ok=true, and dns-fail stops being a DNS
+# failure at all. Drop proxy variables for this script and every child it
+# launches; the allow_private leg talks to a loopback server directly.
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
+
 cd "$(dirname "$0")/.." || exit 1
 
 BIN=${LUME_BIN:-./bin/lume-core}

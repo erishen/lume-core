@@ -1,0 +1,117 @@
+// approval-consistency.lume — lib/approval.lume 解释器级语义回归
+//
+// 这 4 个信任类库（approval/domains/identity/peer）的函数签名缺参数类型标注，
+// 文本/LLVM 原生后端无法编译 import（见 2026-12-21 日志），因此不做三后端
+// 对拍，改为解释器下的语义断言。由 `make lib-interp-gate` 驱动：
+// 只有输出 "approval ok N" 且 N == 下方 EXPECT 才算通过；每条失败会打印
+// "FAIL <name>" 并少计一条。record() 带 now() 时间戳，本套件不碰 at 字段。
+
+import "../lib/approval.lume" as a;
+
+let tally = {"ok": 0};
+
+func check(name: string, cond: bool) {
+  if (cond) { put(tally, "ok", int(get(tally, "ok", 0)) + 1); }
+  else { print("FAIL " + name); }
+}
+
+// ── known_role ──
+check("known.op", a.known_role("agent_operator"));
+check("known.rev", a.known_role("agent_reviewer"));
+check("known.rev2", a.known_role("agent_reviewer_second"));
+check("known.admin", a.known_role("human_admin"));
+check("known.unknown", not a.known_role("nobody"));
+
+// ── can：动作互斥（审批者没有 execute，执行者没有 approve）──
+check("can.op.execute", a.can("agent_operator", "execute"));
+check("can.op.request", a.can("agent_operator", "request"));
+check("can.op.approve", not a.can("agent_operator", "approve"));
+check("can.rev.first", a.can("agent_reviewer", "review_first"));
+check("can.rev.second", not a.can("agent_reviewer", "review_second"));
+check("can.rev2.second", a.can("agent_reviewer_second", "review_second"));
+check("can.rev2.execute", not a.can("agent_reviewer_second", "execute"));
+check("can.admin.approve", a.can("human_admin", "approve"));
+check("can.admin.override", a.can("human_admin", "override"));
+check("can.admin.audit", a.can("human_admin", "audit"));
+check("can.admin.execute", not a.can("human_admin", "execute"));
+check("can.unknown", not a.can("nobody", "execute"));
+
+// ── chain_for：按风险选链，未知从严 ──
+let c_low = a.chain_for("low");
+let c_peer = a.chain_for("peer");
+let c_med = a.chain_for("medium");
+let c_high = a.chain_for("high");
+let c_unk = a.chain_for("weird");
+check("chain.low.len", len(c_low) == 1);
+check("chain.peer.len", len(c_peer) == 1);
+check("chain.med.len", len(c_med) == 3);
+check("chain.high.len", len(c_high) == 3);
+check("chain.unk.len", len(c_unk) == 3);
+
+// ── role_at：含越界与负值 ──
+check("role.low0", a.role_at(c_low, 0) == "human_admin");
+check("role.peer0", a.role_at(c_peer, 0) == "agent_reviewer");
+check("role.med0", a.role_at(c_med, 0) == "agent_reviewer");
+check("role.med1", a.role_at(c_med, 1) == "agent_reviewer_second");
+check("role.med2", a.role_at(c_med, 2) == "human_admin");
+check("role.neg", a.role_at(c_med, -1) == "");
+check("role.oob", a.role_at(c_med, 3) == "");
+
+// ── next_of：空链 / 一审后 / 拒绝 ──
+let none = [];
+let st0 = a.next_of(c_med, none);
+check("next0.done", not get(st0, "done", false));
+check("next0.role", get(st0, "next_role", "") == "agent_reviewer");
+let rec1 = {"role": "agent_reviewer", "actor": "n1", "decision": "approve", "at": 0, "note": "x"};
+let apRec1 = [rec1];
+let st1 = a.next_of(c_med, apRec1);
+check("next1.done", not get(st1, "done", false));
+check("next1.role", get(st1, "next_role", "") == "agent_reviewer_second");
+let rej1 = {"role": "agent_reviewer", "actor": "n1", "decision": "reject", "at": 0, "note": "x"};
+let apRej1 = [rej1];
+let strj = a.next_of(c_med, apRej1);
+check("nextRej.done", get(strj, "done", false));
+check("nextRej.rejected", get(strj, "rejected", false));
+
+// ── try_approve 全流程 ──
+let rjump = a.try_approve(c_med, none, "agent_reviewer_second", "n2", "approve", "jump");
+check("rjump.ok", not get(rjump, "ok", false));
+check("rjump.err", get(rjump, "error", "") == "not your turn (need agent_reviewer, got agent_reviewer_second)");
+
+let r1 = a.try_approve(c_med, none, "agent_reviewer", "n1", "approve", "L1");
+check("r1.ok", get(r1, "ok", false));
+check("r1.next", get(r1, "next_role", "") == "agent_reviewer_second");
+let ap1 = get(r1, "approvals", []);
+check("r1.aplen", len(ap1) == 1);
+
+let r2 = a.try_approve(c_med, ap1, "agent_reviewer_second", "n2", "approve", "L2");
+check("r2.ok", get(r2, "ok", false));
+check("r2.next", get(r2, "next_role", "") == "human_admin");
+let ap2 = get(r2, "approvals", []);
+check("r2.aplen", len(ap2) == 2);
+
+let r3 = a.try_approve(c_med, ap2, "human_admin", "h1", "approve", "final");
+check("r3.ok", get(r3, "ok", false));
+check("r3.done", get(r3, "done", false));
+let ap3 = get(r3, "approvals", []);
+check("r3.aplen", len(ap3) == 3);
+check("complete", a.is_complete(c_med, ap3));
+
+let r4 = a.try_approve(c_med, ap3, "human_admin", "h1", "approve", "again");
+check("r4.ok", not get(r4, "ok", false));
+check("r4.err", get(r4, "error", "") == "chain already finished");
+let rbad = a.try_approve(c_med, none, "nobody", "x", "approve", "x");
+check("rbad.ok", not get(rbad, "ok", false));
+check("rbad.err", get(rbad, "error", "") == "unknown role: nobody");
+let rdec = a.try_approve(c_med, none, "agent_reviewer", "x", "maybe", "x");
+check("rdec.ok", not get(rdec, "ok", false));
+check("rdec.err", get(rdec, "error", "") == "decision must be approve|reject");
+
+// ── is_complete：拒绝 / 空链都不算完成 ──
+check("complete.reject", not a.is_complete(c_med, apRej1));
+check("complete.empty", not a.is_complete(c_med, none));
+
+let ok = int(get(tally, "ok", 0));
+let expect = 55;
+if (ok == expect) { print("approval ok " + str(ok)); }
+else { print("approval FAIL " + str(ok) + " want " + str(expect)); }
