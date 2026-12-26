@@ -6,8 +6,15 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.5] - 2026-12-26
+
+### Added
+
+- **4 个信任类库解释器级一致性门禁**（`approval` / `domains` / `identity` / `peer`，55/29/20/26 条断言）与 `lib-interp-gate` 一起挂进 `make test`，把四个库在解释器与原生后端之间的行为差异纳入常规回归，不再只靠单侧测试覆盖。
+
 ### Fixed
 
+- **CI 上 `test` 与 `release-build` 争抢同一个 macOS runner 槽位**：两个 job 同时请求托管 macOS runner，12-21 与 12-22 各有一个排队 902s 后零步骤被取消。`release-build` 改为 `needs: test`（`if: always()` 保留红测试下的平台构建信号），让第一条腿先释放槽位。
 - **`tests/ssrf-parity.sh` 的 `dns-fail` 被继承的 `http_proxy` 变成假成功。**
   脚本头部保证「每例离线」，但代理会对 RFC 2606 保留域名 `no-such-host.invalid`
   直接回 502 页面，`http_get` 于是报 `ok=true, status=502`、`err` 为空 ——
