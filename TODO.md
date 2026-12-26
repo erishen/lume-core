@@ -1,6 +1,6 @@
 # TODO
 
-> **现状快照（2026-11-24 实测）**：HEAD `828d908` = tag **`v0.14.1`**，与 `origin/main` 同步、ahead 0、工作区干净；核心发版 v0.14.1 完成（ci `45033206420` / Release `45033206354` 均 success，CI 日志实证 AI gate 脚本断言通过）。下方 P1–P19 绝大多数已关闭（多为已落地条目的推理记录），**2026-12-13 归一化勾选后本仓没有未勾选项**：P14 的 spawn 余量在外部 `resolve-lume` 项目（已在条目内标注），P19 的两项 deferred 一项休眠（选 (a) 才唤醒）、一项由 agent-httpd 12-07 的结论关闭。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。最新 CI：core `45033206420` 全绿。
+> **现状快照（2026-12-26 实测）**：HEAD `2927e80`，最近 tag **`v0.17.4`**（`7ac9753`，其后 +2 笔：`beec023` 信任类库一致性门禁 + `ssrf-parity dns-fail` 修复、`2927e80` release-build 与 test 串行化以消除 macOS runner 槽位争抢），与 `origin/main` 同步、ahead 0、工作区干净；本地 `make check` / `make test` / `make check-version` / `make privacycheck` / `make treecheck` 全绿，12-26 11:17 HEAD 的 3 个 GitHub workflow run（`51889232964` / `51889232979` / `51889232983`）全 success，Release 最新 `v0.17.4`。下方 P1–P20 全部已勾选关闭（多为已落地条目的推理记录），**`make todo` = `nothing pending`**：P14 的 spawn 余量在外部 `resolve-lume` 项目（已在条目内标注），P19 的两项 deferred 一项休眠（选 (a) 才唤醒）、一项由 agent-httpd 12-07 的结论关闭。P14 / P17 / P18 已永久定为 interpreter-only、不进宿主镜像；P16 已闭。历史快照：2026-11-24 为 `828d908` / `v0.14.1`（ci `45033206420` / Release `45033206354` 均 success）。
 >
 > **2026-12-05**：新增 **P20**（文末）——oscar-paypal-lume（首个业务面完整的 lume 真实应用）实战反馈的 5 项语言缺口：P20-1 金额/定点格式化内建（最高价值）、P20-2 SQLite create 选项、P20-3 `--check` 缺 `run()` 告警、P20-4 `try()`×`http_*` 错误通道语义、P20-5 渐进 map 构造。**2026-12-07 更新**：P20-1 已随 v0.15.1 落地（core + 宿主树 `lang/`）；P20-4 以文档结案（SPEC §6.3/§6.10 + LUME.md），try() 隐式透传研究后否决（理由见文末）；P20-2 / P20-3 / P20-5 同日落地（DSL SQL 建库惯用法 + `--check` 缺 run() 告警 + 渐进 map 构造，core + 宿主树 `lang/`）。五项 P20 全部结案。
 
@@ -12,8 +12,8 @@ Order: highest value per unit of risk first.
 
 ## 状态总览
 
-- 未关闭: **P14**（1 项，spawn 的外部 sidecar 迁移）、**P19**（2 项 deferred：AEAD 兼容测试 / retention scheduler）。
-- 已关闭并归档: P1–P12、P15–P18（含 P10 的间歇 SIGSEGV，根因 2026-10-23 修在两个发射器）。
+- 未关闭: **无**（`make todo` = `nothing pending`，2026-12-13 归一化勾选后已全部结案）。
+- 已关闭并归档: P1–P12、P14–P19（含 P10 的间歇 SIGSEGV，根因 2026-10-23 修在两个发射器；P14 的外部余量在 `resolve-lume`、P19 两项 deferred 已休眠/由 agent-httpd 结论关闭，详见上方现状快照与条目内说明）。
 - P20 五项已全部结案，留在本文件是因为它还在当前发布周期内。
 
 ## Intentional boundaries — do not file as gaps
