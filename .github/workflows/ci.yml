@@ -295,6 +295,16 @@ jobs:
   # honest on every push to main / PR so a platform build break surfaces
   # before someone cuts a tag.
   release-build:
+    # Serialized behind `test` on purpose. This job's macos-15 leg and `test`'s
+    # macos-latest leg both want a hosted macOS runner, and the account's macOS
+    # pool is capacity-limited: on 2026-12-21 and 2026-12-22 one of the two was
+    # cancelled after queueing 902s (15 min) with zero steps run while the other
+    # went green — the two legs were competing for the same slot and one
+    # starved. Serializing lets the first leg finish and release its slot
+    # before the second starts queueing, so they stop stealing from each other.
+    # Still `if: always()`: a red `test` leg must not hide a platform build break.
+    needs: [test]
+    if: always()
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
