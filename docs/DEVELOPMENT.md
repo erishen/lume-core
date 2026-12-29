@@ -64,6 +64,17 @@ lume-core/
 │   ├── csig_{01_ltys,02_localfn,03_types,04_walksigs,05_infer}.inc # codegen_sig.c 的正文按主题拆出（同样单 TU 文本包含，挂钩见 Makefile 的 CSIG_INCS）
 │   ├── cgexpr_{a_helpers,b_leaves,c_equality,d_binary,e_access,f_tail}.inc # codegen_expr.c 的正文按主题拆出（单 TU；挂钩见 Makefile 的 CGEXPR_INCS）
 │   └── main.c               # CLI：--check / --dump / --watch / --compile / --no-pass
+├── Makefile                 # 变量与可选依赖探测 + 构建规则（624 行），尾部按原位置 include 下面七个；
+│                            # `check` 的前置列表在 parse 时展开 $(CHECK_UNIT_TESTS)，所以
+│                            # 包含顺序就是历史顺序 —— 挪动 == 静默砍腿
+├── make/                    # 目标组，2026-12-29 从 Makefile 切出（纯搬移，`make -n -B` 14 个目标逐字节一致）
+│   ├── fuzz.mk              #   P1 libFuzzer 腿、Windows replay driver、vm-reuse / loader-hook
+│   ├── verify.mk            #   P4 AI 自检门、native-consistency / native-llvm / native-bench、dump / vscode-cpp
+│   ├── test.mk              #   解释器单测、`test` 聚合、lib/ 门禁与各 feature parity（含 sweep）
+│   ├── release.mk           #   发布面（pack）与其静态检查（lint / ir-check / treecheck / privacy*）
+│   ├── asan.mk              #   clean、ASan 构建与 smoke-bin-asan / asan-compile / asan-corpus
+│   ├── gates.mk             #   todo、.PHONY 清单、crypto 单测与全部 fail-closed *-gate
+│   └── features.mk          #   语言特性回归（arity/tuple/enum/interp2/…）与尾部 parity / 版本门
 ├── examples/                # 语言本体示例（无 UI、无服务器）
 │   ├── hello.lume               # 最小入门
 │   ├── lang-basics.lume         # 纯语言脚本（纯函数 + 打印）

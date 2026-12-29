@@ -6,6 +6,20 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Makefile 按目标组拆成 `make/*.mk`（纯搬移，2,559 行 → 624 行 + 七个规则文件）**。
+  顶上留下变量与可选依赖探测和构建规则，`fuzz` / `verify` / `test` / `release` /
+  `asan` / `gates` / `features` 七组各自成文，按**原位置** include —— 顺序不能挪：
+  `check` 的前置列表在 parse 时展开 `$(CHECK_UNIT_TESTS)`，把这几个定义挪到它下面
+  会静默砍掉六条腿。等价性不是"看起来没变"：`make -n -B` 对 `all` / `check` /
+  `test` / `asan` / `pack` / `fuzz` / `sweep` / `todo` / `check-version` / `lint` /
+  `lib-backends` / `native` / `ai-verify` / `clean` 十四个目标，拆分前后执行计划
+  逐字节一致（仅树路径不同）。
+- **`tests/check-file-size.sh` 把 Makefile 与 `make/*.mk` 纳入 1000 行上限**：此前
+  这条门禁只看 `src/*.c|*.inc`，于是全树最大的可执行文本（Makefile 2,559 行）
+  是唯一没人量的文件。现在最大文件是 `src/llvm_cg_scan.inc` 的 998 行。
+
 ### Added
 
 - **`make sweep` 定时化（`.github/workflows/sweep.yml`）**：广谱三后端兜底
