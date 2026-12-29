@@ -1,0 +1,95 @@
+name: sweep
+
+# `make sweep` is the broad three-backend net *under* the per-feature gates:
+# it runs every example and test through the interpreter, the IR-text emitter
+# and the libLLVM emitter and reports the files where they disagree, without
+# knowing what any file is supposed to print (docs/DEVELOPMENT.md calls it
+# "防漂移 Main net 下面的广谱兜底").
+#
+# Why it is not a leg of ci.yml, and therefore why this workflow exists:
+#   * a full run takes tens of minutes (fixtures compile under clang twice),
+#   * its http fixtures dial the network for real,
+#   * its fs fixtures share fixed temp directories, so two concurrent runs
+#     step on each other (`--jobs 1` is the only safe value).
+# Until now nothing ran it except a human who remembered to, which is how a
+# net under the net quietly stops being a net: the list in
+# tests/sweep-expected.txt has to be re-proved or it rots. Weekly on main,
+# plus manual dispatch with a filter for triage.
+on:
+  schedule:
+    # Monday 03:17 UTC / 11:17 CST: off the top of the hour, after the
+    # weekend's pushes to main have landed and their ci runs are done, so a
+    # red sweep is about the tree and not a run it raced.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'regex filter, empty = full sweep (see tools/backend-sweep.py --only)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One sweep at a time, and never cancelled: a half-run log says nothing about
+# either run. The shared fixed temp directories are why this is not per-ref.
+concurrency:
+  group: sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    # A full run is ~20-40 min here; the cap is slack for one slow network
+    # fixture, not a target.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+
+      - name: Linux deps
+        # llvm-dev keeps the libLLVM leg real (without it legs_of() drops to
+        # interp/text and the third emitter is simply absent, which would turn
+        # this job into a weaker copy of the parity gates); libsqlite3-dev so
+        # the sql fixtures build; clang assembles the IR-text leg. The
+        # packages.microsoft.com apt source answers 403 since 2026-12-14 and
+        # nothing here uses it.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update
+          sudo apt-get install -y libcrypt-dev llvm-dev libsqlite3-dev clang
+
+      - run: make -j4
+
+      - name: sweep
+        env:
+          SWEEP_ONLY: ${{ github.event.inputs.only }}
+        # The unfiltered form goes through `make sweep` verbatim, so the
+        # documented entry point is the one CI exercises (it owns the
+        # `--reset out/fs-fileops-tmp` argument). The filtered form drives
+        # tools/backend-sweep.py directly because the target has no --only
+        # hook, and adding one there just to serve triage would be a second
+        # place to keep the flags right.
+        #
+        # About the network: the http fixtures really do dial out. On a runner
+        # with dead egress those files fail on *all* legs, and the verdict is
+        # agreement, not divergence - the sweep compares backends, it does not
+        # assert that the internet answers. The log is uploaded either way so
+        # the reason is readable without a re-run.
+        run: |
+          mkdir -p out
+          set -o pipefail
+          if [ -n "$SWEEP_ONLY" ]; then
+            python3 tools/backend-sweep.py --reset out/fs-fileops-tmp --progress \
+              --only "$SWEEP_ONLY" 2>&1 | tee out/sweep.log
+          else
+            make sweep 2>&1 | tee out/sweep.log
+          fi
+
+      - name: Upload sweep log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: sweep-log
+          path: out/sweep.log
+          if-no-files-found: ignore
+          retention-days: 14

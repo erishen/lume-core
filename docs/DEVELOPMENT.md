@@ -459,6 +459,11 @@ React 客户端（`frontend/` + `www/` docroot + pnpm）**本树没有**。
     新增分叉即红；登记过的文件**不再**分叉也红——清单要跟着代码一起删。
   - 故意不进 `make test`：会真发网络请求、单跑几十分钟，而且 `fs` 夹具用固定
     临时目录，与 `make test` 并行会互相清目录（`--jobs` 因此只支持 1）。
+  - 但这条网不能只靠人记得跑：2026-12-29 起由 `.github/workflows/sweep.yml`
+    每周一 03:17 UTC（11:17 CST）在 `main` 上调度一次，另开
+    `workflow_dispatch`（`only` 输入按正则只跑子集，过滤跑不判 STALE）。
+    仍然不进每次 push 的 `ci.yml` —— 理由同上，一周一次的节奏足够，
+    红的 run 会把 `out/sweep.log` 作为 artifact 带上来。
 
 ---
 

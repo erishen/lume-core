@@ -6,6 +6,21 @@ All notable changes to Lume are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`make sweep` 定时化（`.github/workflows/sweep.yml`）**：广谱三后端兜底
+  （`tools/backend-sweep.py`，三腿逐字节比 stdout 与退出类别）此前**只有手动跑**
+  这一条触发路径，`tests/sweep-expected.txt` 的分叉清单没有任何东西定期替它
+  复核 —— 这正是整套门禁里最大的连续性缺口。新 workflow 每周一 03:17 UTC
+  （11:17 CST）在 `main` 上跑一次，并开放 `workflow_dispatch`（`only` 输入按
+  正则收窄，用于定位单个夹具）。依然是**一次完整扫描**：`make -j4` 建全三腿
+  所需（含 libLLVM），`make sweep` 走文档里的入口；日志无论红绿都以
+  `sweep-log` artifact 上传 14 天。
+  刻意不进 `ci.yml`：单跑几十分钟、真发网络请求、`fs` 夹具共享固定临时目录
+  （`--jobs 1` 是唯一安全值），每周一次的节奏才配得上这些代价。
+  http 夹具在 runner 无出口时会**三条腿一起失败**，判定是"一致"而不是分叉 ——
+  这条网比的是后端之间，不断言互联网会答话。
+
 ## [0.17.5] - 2026-12-26
 
 ### Added
