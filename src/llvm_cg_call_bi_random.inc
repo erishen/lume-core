@@ -43,7 +43,15 @@ static Val lvcg_bi_random(CG *g, Node *n)
          * libLLVM fuzz leg caught 32 bytes on a builtin whose operand type
          * had no flavour. */
 
-        int isf = av[0].ty && av[0].ty->kind == TY_FLOAT && b->fn_f;
+        /* Same flavour rule as the text backend (cgcall_d_io.inc) and as
+         * builtin_infer_ret: a float-only builtin has no int flavour and the
+         * interpreter's arg_num accepts either kind, so an int operand takes
+         * the float one. Without the second clause `igamma(2, 3)` compiled on
+         * text and was refused here — the interpreter answered, so this was a
+         * three-way split, found by the CI sweep (stats-numeric). */
+        int isf = av[0].ty && b->fn_f &&
+                  (av[0].ty->kind == TY_FLOAT ||
+                   (b->fn_i == NULL && av[0].ty->kind == TY_INT));
         const char *fn  = isf ? b->fn_f  : b->fn_i;
         const char *pty = isf ? b->pty_f : b->pty_i;
         if (!fn || !pty) {
