@@ -54,3 +54,15 @@ tests/sse-stream.lume          sse_* 解释器专属
 
 # --- negative fixtures: rejected at a different phase on purpose
 tests/p1-3-shadow-reject.lume  负例：for-init 遮蔽，解释器跑到运行期，原生编译期就报 "shadows an outer local"（p1-3_backends.sh 断言的是后者）
+
+# --- trust-library semantics fixtures: driven by `make lib-interp-gate`, which
+#     injects the DOMAIN_REGISTRY / PEER_* fixture. The four trust libraries
+#     (approval/domains/identity/peer) carry no parameter annotations on their
+#     exported signatures, so both native backends refuse the import, and the
+#     2026-12-21 decision was interpreter-level assertions instead of a
+#     three-way comparison. The sweep runs them with no injected fixture and no
+#     arguments, so a refusal is the expected shape here — not a backend defect.
+tests/approval-consistency.lume lib-interp-gate 夹具（解释器级语义回归）；4 个信任类库签名缺参数标注，原生无法编译 import；sweep 也没有 record() 要的时间夹具
+tests/domains-consistency.lume 同上；`field(item, key: string)` 的 item 无标注，文本后端报 "parameter 'item' of field has no known type"
+tests/identity-consistency.lume 同上；`load_secret` 的返回类型只有解释器有，文本在 `let sk = load_secret(...)` 就停在 "cannot infer a type for 'sk'"
+tests/peer-consistency.lume    同上；`p.qp` 的 req 参数无标注，文本报 "parameter 'req' of p.qp has no known type"

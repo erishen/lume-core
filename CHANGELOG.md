@@ -19,6 +19,17 @@ All notable changes to Lume are documented here. The format follows
 - **`tests/check-file-size.sh` 把 Makefile 与 `make/*.mk` 纳入 1000 行上限**：此前
   这条门禁只看 `src/*.c|*.inc`，于是全树最大的可执行文本（Makefile 2,559 行）
   是唯一没人量的文件。现在最大文件是 `src/llvm_cg_scan.inc` 的 998 行。
+- **`tests/txq-smoke.lume` 自清理，成为幂等夹具**：它用仓库根下的固定
+  `txq_smoke.db`、且 `COMMIT` 后的 `k = 3` 行会留给下一次运行 —— sweep 同目录
+  跑三条腿，第二条腿的 `INSERT` 撞主键，事务带错结束，`print()` 打出 `""`，
+  于是 CI 全新 workspace 上"文本分叉"、本机有旧库时却绿。现在建表后先
+  `DELETE FROM txq_t WHERE k IN (2, 3)`（`DROP` 被 SQL 闸门拒绝、`DELETE` 必须带
+  `WHERE`），三腿从同一状态起步。
+- **`tests/sweep-expected.txt` 补登记 4 条 `lib-interp-gate` 夹具**
+  （approval / domains / identity / peer-consistency）：这四个信任类库的导出签名
+  本来就没有参数标注，2026-12-21 起就决定只做解释器级语义断言、不做三后端对拍，
+  原生后端无法编译它们的 import 是设计而非缺陷。登记同时写清了每个文件的
+  具体拒绝点（`field(item, …)` 的 item、`load_secret` 的返回类型、`p.qp` 的 req）。
 
 ### Added
 
@@ -34,6 +45,21 @@ All notable changes to Lume are documented here. The format follows
   （`--jobs 1` 是唯一安全值），每周一次的节奏才配得上这些代价。
   http 夹具在 runner 无出口时会**三条腿一起失败**，判定是"一致"而不是分叉 ——
   这条网比的是后端之间，不断言互联网会答话。
+
+### Fixed
+
+- **libLLVM：float-only 内建遇到 int 实参的分派（`igamma(2, 3)` 类）**。文本后端与
+  `builtin_infer_ret` 都按"float-only 没有 int 风味、而解释器的 `arg_num` 两种都收"
+  的规则把 int 升到 double，`llvm_cg_call_bi_random.inc` 只认 `TY_FLOAT`，于是
+  `igamma(2, 3)` 在解释器有答案、在文本编得出来、在 llvm 编译期被判
+  "'igamma' does not apply to this operand type"。三路分叉，由 CI sweep 在
+  `tests/stats-numeric.lume` 上抓到（此前 sweep 不进 CI，只能靠手动）。
+- **handler 内 `int(<float>)` 被送进 `lume_srv_atoi`（文本与 llvm 两处）**。
+  `vm_stats()` 的计数字段在值模型里是 double（`map_set(val_num)`），
+  `int(vm_stats().gc_collections)` 在 handler 分支只判了"是 int 就原样返回"，
+  其余一律当作字符串解析 —— 结果把 double 传给了 i8* 形参，文本后端在 clang
+  阶段拿到非法 IR 而拒绝整份文件（`tests/gc-request-boundary.lume`）。现在
+  float 实参走 `fptosi`/`LLVMBuildFPToSI` 截断，与解释器一致。
 
 ## [0.17.5] - 2026-12-26
 

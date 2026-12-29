@@ -3,8 +3,16 @@
 // transaction's own connection (with params), disappears for every
 // connection after ROLLBACK, and becomes visible to an independent
 // sql_query after COMMIT. Deterministic, no RNG.
+//
 let setup: string = sql_tx_begin("txq_smoke.db");
 sql_tx_exec(setup, "CREATE TABLE IF NOT EXISTS txq_t (k INTEGER PRIMARY KEY, v TEXT);");
+// Clear the two rows this fixture owns before asserting anything: the sweep
+// runs the file once per backend in the same directory, and the committed
+// k = 3 row of the previous leg made the next leg's INSERT hit the primary
+// key — its transaction ended in an error and print() showed "" instead of
+// "third", which read as a text divergence on a fresh CI runner (a stale db
+// on a laptop hid it). DELETE needs a WHERE, DROP is refused by the guard.
+sql_tx_exec(setup, "DELETE FROM txq_t WHERE k IN (2, 3);");
 sql_tx_commit(setup);
 // inside the transaction — read back the uncommitted row, params path:
 let tx: string = sql_tx_begin("txq_smoke.db");
