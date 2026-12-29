@@ -178,6 +178,19 @@ Val cg_call(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         if (!a.v) { free(a.v); ERRV(g, "line %zu: bad int() operand", n->line); }
         if (a.ty && a.ty->kind == TY_INT) return a;
+        /* A float operand truncates, it does not go through the string
+         * parser: vm_stats() fields are doubles in the value model
+         * (map_set(val_num)), so `int(vm_stats().gc_collections)` used to
+         * emit `lume_srv_atoi(i8* %t7)` with an i8* parameter and a double
+         * value — invalid IR, and text refused tests/gc-request-boundary.lume
+         * until the CI sweep caught it. The interpreter has always truncated. */
+        if (a.ty && a.ty->kind == TY_FLOAT) {
+            char *r = emit_instrf(g, type_prim(TY_INT),
+                "fptosi double %s to i64", a.v);
+            free(a.v);
+            if (!r) return (Val){ NULL, NULL, 0 };
+            return val_take(type_prim(TY_INT), r);
+        }
         char *r = emit_instrf(g, type_prim(TY_INT),
             "call i64 @lume_srv_atoi(i8* %s)", a.v);
         free(a.v);

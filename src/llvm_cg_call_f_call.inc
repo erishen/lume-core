@@ -124,6 +124,13 @@ static Val cg_call(CG *g, Node *n)
         Val a = cg_expr(g, n->as.call.args[0]);
         if (!a.v) ERRV(g, "line %zu: bad int() operand", n->line);
         if (a.ty && a.ty->kind == TY_INT) return a;
+        /* Truncate, do not parse: kept in step with the text backend
+         * (cgcall_e_call.inc). vm_stats() fields are doubles in the value
+         * model, so `int(vm_stats().gc_collections)` handed a double to
+         * lume_srv_atoi, whose parameter is i8*. */
+        if (a.ty && a.ty->kind == TY_FLOAT)
+            return val_make(type_prim(TY_INT),
+                            LLVMBuildFPToSI(g->ab, a.v, g->i64, "trunc"));
         LLVMValueRef call = LLVMBuildCall2(g->ab,
                 LLVMFunctionType(g->i64, &g->i8ptr, 1, 0),
                 rt_decl(g, "lume_srv_atoi", g->i64, &g->i8ptr, 1),
