@@ -17,6 +17,7 @@ on:
     tags:
       - 'v*'
   pull_request:
+  workflow_dispatch:
 
 # Least privilege: every job here only reads the repo.  release.yml keeps
 # contents: write on its build job because that one attaches assets.
@@ -295,13 +296,13 @@ jobs:
   # honest on every push to main / PR so a platform build break surfaces
   # before someone cuts a tag.
   release-build:
-    # Serialized behind `test` on purpose. This job's macos-15 leg and `test`'s
-    # macos-latest leg both want a hosted macOS runner, and the account's macOS
-    # pool is capacity-limited: on 2026-12-21 and 2026-12-22 one of the two was
-    # cancelled after queueing 902s (15 min) with zero steps run while the other
-    # went green — the two legs were competing for the same slot and one
-    # starved. Serializing lets the first leg finish and release its slot
-    # before the second starts queueing, so they stop stealing from each other.
+    # Serialized behind `test` on purpose. The account's hosted macOS runner
+    # pool is capacity-limited: on 2026-12-21/22 and again on 2026-12-29 one
+    # of the two macOS legs was cancelled after queueing 902s (15 min) with
+    # zero steps run while the other went green. Serializing lets the first
+    # leg finish and release its slot before the second starts queueing.
+    # The macOS leg moved to release_build_macos below so a push only ever
+    # asks for one macOS slot; keep this job Linux-only.
     # Still `if: always()`: a red `test` leg must not hide a platform build break.
     needs: [test]
     if: always()
@@ -312,8 +313,8 @@ jobs:
       matrix:
         # Keep in sync with release.yml's darwin-arm64 entry. macOS 14
         # retired 2026-11-02; macos-15 is the pinned arm64 GA label.
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
-    steps:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps: &release_build_steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
       - name: Install Linux build deps
         if: runner.os == 'Linux'
@@ -327,3 +328,15 @@ jobs:
           sudo apt-get install -y libcrypt-dev llvm-dev
       - run: make
       - run: make check
+
+  release_build_macos:
+    # macOS 发布预演。账户的托管 macOS runner 池是共享且容量受限（见
+    # release-build 里 2026-12-21/22 与 2026-12-29 的 902s 零步骤取消记录），
+    # push 时只保留 test 的 macos-latest 一个 macOS 槽位，避免两条腿互相
+    # 挤掉。真正的 Darwin 产物由 release.yml 在 v* tag 上构建；这里在
+    # tag / 手动触发时预演同一套 make / make check。
+    needs: [test]
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps: *release_build_steps

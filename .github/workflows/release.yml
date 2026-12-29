@@ -18,6 +18,7 @@ on:
     tags:
       - 'v*'
   pull_request:
+  workflow_dispatch:
 
 # Only `build` attaches assets, so only `build` gets write.  A top-level
 # contents: write used to grant it to every job on main/PR pushes too.
@@ -110,13 +111,9 @@ jobs:
             asset: lume-core-linux-x64
           - os: ubuntu-24.04-arm
             asset: lume-core-linux-arm64
-          # Pinned arm64 label; keep in sync with ci.yml's release-build
-          # matrix. All macOS 14 images retired 2026-11-02; macos-15 is arm64.
-          - os: macos-15
-            asset: lume-core-darwin-arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    steps:
+    steps: &release_steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
       # Makefile's LUME_CORE_VERSION is the single source for
@@ -345,6 +342,29 @@ jobs:
             dist/lume-core-darwin-x64.tar.gz dist/lume-core-darwin-x64.sha256 \
             --repo "$GITHUB_REPOSITORY" --clobber
 
+  build_macos:
+    # 拆出来的 macOS leg。账户的托管 macOS runner 池共享且容量受限：2026-12-21/22
+    # 与 2026-12-29 都出现过同一批 workflow 里一条 macOS leg 排队 902s（15 分钟）
+    # 零步骤取消、另一条转绿。push main 时只保留 ci.yml 的 test(macos-latest)
+    # 一个 macOS 槽位，本 leg（tag 发布必需，产出 darwin-arm64 + darwin-x64）
+    # 只在 v* tag 和手动触发时跑。非 tag 的 push 由 ci.yml 的
+    # release-build-macos 做 macos-15 的 make / make check 预演。
+    needs: [verify, release-init]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned arm64 label; keep in sync with ci.yml's release-build
+          # matrix. All macOS 14 images retired 2026-11-02; macos-15 is arm64.
+          - os: macos-15
+            asset: lume-core-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps: *release_steps
+
   # fail-fast: false lets one matrix leg fail while the others still upload.
   # install.sh fetches a fixed per-platform name from releases/latest, so a
   # half-set release is a 404 for that platform, not a soft degradation.
@@ -352,7 +372,7 @@ jobs:
   # turns a failed build matrix into a red release run instead of a green
   # one with partial assets.
   finalize:
-    needs: build
+    needs: [build, build_macos]
     if: always() && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -381,6 +401,11 @@ jobs:
           if [ "${{ needs.build.result }}" != "success" ]; then
             echo "build matrix result: ${{ needs.build.result }}"
             echo "the release may contain only a subset of the assets"
+            exit 1
+          fi
+          if [ "${{ needs.build_macos.result }}" != "success" ]; then
+            echo "build-macos result: ${{ needs.build_macos.result }}"
+            echo "the release is missing darwin-arm64 / darwin-x64 assets"
             exit 1
           fi
           assets=$(gh release view "$GITHUB_REF_NAME" \
