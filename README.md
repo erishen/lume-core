@@ -562,5 +562,18 @@ executes it read-only in-process (or `sql_write` when explicitly whitelisted),
 and the agent answers from the real result — no Python, no MCP stdio process,
 no Node sidecar, no second LLM call.
 
+## Verified series gate (used by lume-verified-exec / lume-verified-agent)
+
+`scripts/verify-ai-lume.sh` is the machine gate the Verified series reuses — type check + three-backend stdout pairwise agreement on a fixed corpus + fuzz patrol + `//@semantic` static structural check. It verifies code, not business correctness; the same source agreeing on three backends means "no difference found", not "the result is correct".
+
+```bash
+LC=$PWD; LUME_BIN=$LC/bin/lume-core $LC/scripts/verify-ai-lume.sh path/to/program.lume   # exit 0 = accepted, exit 1 = rejected
+```
+
+- [Verifiable AI Code Execution](https://erishen.cn/lume-verified-exec-en/) — binds this gate's verdict to traceable execution (`lume-verified-exec`)
+- [AI Agent Governance and Auditability](https://erishen.cn/lume-verified-agent-en/) — Agent-level authorization, evidence and independent acceptance (`lume-verified-agent`)
+- [Verifiable AI Agent Architecture](https://erishen.cn/verified-agent-architecture-en/) — Core / Governance / Trust
+- [Verified AI Engineering series](https://erishen.cn/series/verified-en/)
+
 ## Related Articles
 - [Inside the Lume C11 Compiler: From a Tree-Walking Interpreter to Dual LLVM Backends](https://erishen.cn/lume_core-en/)

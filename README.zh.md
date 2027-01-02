@@ -377,5 +377,18 @@ MCP stdio 子进程、没有 Node 边车、也没有第二次 LLM 调用。
 - 宿主树那篇介绍讲的是**服务器形态**的 Lume（agent-httpd、聊天、SQL 工具）：
   [Lume：C11 单二进制的 Agent DSL 服务器](https://erishen.cn/lume/)
 
+## Verified 系列门禁（供 lume-verified-exec / lume-verified-agent 复用）
+
+`scripts/verify-ai-lume.sh` 是 Verified 系列复用的机器 gate——类型检查 + 固定语料上的三后端 stdout 两两一致 + fuzz 巡逻 + `//@semantic` 静态结构核对。它验证的是代码，不是业务正确性；三后端一致只表示「没发现差异」，不表示「结果正确」。
+
+```bash
+LC=$PWD; LUME_BIN=$LC/bin/lume-core $LC/scripts/verify-ai-lume.sh path/to/program.lume   # exit 0 = 通过，exit 1 = 拒绝
+```
+
+- [Verified Execution 落地：AI 写代码之后，怎么证明你跑的就是被验过的那一份](https://erishen.cn/lume-verified-exec/) —— 把这个 gate 的判定绑定到可追溯执行（`lume-verified-exec`）
+- [Verified Agent 落地：让一个 Agent 完成真实任务，而且每一步都可审计](https://erishen.cn/lume-verified-agent/) —— Agent 级授权、证据与独立验收（`lume-verified-agent`）
+- [Verified Agent 架构导读：Core / Governance / Trust（含 5 分钟入口）](https://erishen.cn/verified-agent-architecture/) 
+- [Verified 专题](https://erishen.cn/series/verified/)
+
 ## 相关文章
 - [Lume C11编译器内部架构：从树形解释器到双LLVM后端的设计之旅](https://erishen.cn/lume_core/)
